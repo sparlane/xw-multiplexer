@@ -41,7 +41,8 @@ SERVER_SRCS := server/main.cpp \
                server/output.cpp \
                server/seat.cpp \
                server/xdg_shell.cpp \
-               server/session.cpp
+               server/session.cpp \
+               server/data_device.cpp
 
 # Viewer sources
 VIEWER_SRCS := viewer/main.cpp \

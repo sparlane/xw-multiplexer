@@ -4,17 +4,12 @@
 #include "seat.hpp"
 #include "xdg_shell.hpp"
 #include "session.hpp"
+#include "data_device.hpp"
 #include <signal.h>
 #include <wayland-server.h>
 #include <iostream>
 #include <cstdlib>
 #include <cstring>
-
-// ---------------------------------------------------------------------------
-// wl_data_device_manager (stub — required by GTK but unused for now)
-// ---------------------------------------------------------------------------
-
-static void ddm_bind(wl_client *, void *, uint32_t, uint32_t) {}
 
 // ---------------------------------------------------------------------------
 // main
@@ -69,8 +64,8 @@ int main(int argc, char *argv[])
     // XDG shell
     xdg_shell_global_create(state);
 
-    // Data device manager stub (GTK binds this but we don't need it yet)
-    wl_global_create(display, &wl_data_device_manager_interface, 3, state, ddm_bind);
+    // Data device manager (clipboard/DnD — GTK requires this to start)
+    data_device_global_create(state);
 
     // Session manager: viewer socket (separate from Wayland socket)
     const char *sess_name = socket_name ? socket_name : socket;
