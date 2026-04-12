@@ -126,8 +126,8 @@ static void surface_commit(wl_client *, wl_resource *res)
         }
     }
 
-    // Broadcast the new snapshot to all attached viewers (never for cursor surfaces)
-    if (d->state && !d->snapshot.empty() && !d->is_cursor)
+    // Broadcast the new snapshot to all attached viewers (only for XDG surfaces, never cursors)
+    if (d->state && !d->snapshot.empty() && d->is_xdg_surface && !d->is_cursor)
         session_broadcast_frame(d->state, d);
 
     // Store the frame callback for the 60Hz timer to fire.
@@ -162,7 +162,7 @@ void surface_resource_destroy(wl_resource *res)
     if (!d) return;
 
     if (d->state) {
-        if (!d->is_cursor)
+        if (d->is_xdg_surface && !d->is_cursor)
             session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
         wl_list_remove(&d->link);
     }

@@ -178,10 +178,10 @@ static void accept_viewer(xwm_session *sess, int client_fd, bool use_zlib)
 
     send_hello(client_fd, sess->name.c_str());
 
-    // Send current state of all surfaces
+    // Send current state of all surfaces (only windows)
     xwm_surface_data *surf;
     wl_list_for_each(surf, &sess->state->surfaces, link) {
-        if (!surf->snapshot.empty())
+        if (!surf->snapshot.empty() && surf->is_xdg_surface && !surf->is_cursor)
             send_surface_snapshot(client_fd, surf);
     }
 }

@@ -29,6 +29,7 @@ struct xwm_surface_data {
     xwm_surface_pending    current;
 
     bool                   is_cursor = false; // set by wl_pointer.set_cursor; never broadcast
+    bool                   is_xdg_surface = false; // set by xdg_wm_base.get_xdg_surface
 
     // Last committed pixel snapshot (ARGB8888/XRGB8888)
     std::vector<uint8_t>   snapshot;
