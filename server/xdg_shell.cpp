@@ -265,9 +265,6 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res,
 
     xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
 
-    auto *surf_data = surface_data_from_resource(surface);
-    if (surf_data) surf_data->is_xdg_surface = true;
-
     auto *d = (xdg_surface_data *)calloc(1, sizeof(xdg_surface_data));
     d->surface_res = surface;
     d->state       = state;

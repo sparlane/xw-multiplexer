@@ -22,6 +22,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_NEW = 0x10,  // server→viewer: new surface appeared
     XWM_MSG_SURFACE_DEL = 0x11,  // server→viewer: surface gone
     XWM_MSG_FRAME       = 0x12,  // server→viewer: frame update
+    XWM_MSG_CURSOR      = 0x13,  // server→viewer: cursor image + hotspot
     XWM_MSG_INPUT_KEY   = 0x20,  // viewer→server: key event
     XWM_MSG_INPUT_PTR   = 0x21,  // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK  = 0x30,  // viewer→server: viewer is ready
@@ -50,6 +51,15 @@ struct __attribute__((packed)) xwm_hello {
     char     session_name[64];  // null-terminated session name
 };
 
+// Surface role values.  Values 0-2 are transmitted in xwm_surface_new.role.
+// XWM_SURFACE_ROLE_CURSOR (3) is server-internal and never sent over the wire.
+enum xwm_surface_role : uint32_t {
+    XWM_SURFACE_ROLE_NONE     = 0,  // unroled / treated as toplevel
+    XWM_SURFACE_ROLE_TOPLEVEL = 1,
+    XWM_SURFACE_ROLE_POPUP    = 2,
+    XWM_SURFACE_ROLE_CURSOR   = 3,  // server-internal: wl_pointer.set_cursor surface
+};
+
 // ---------------------------------------------------------------------------
 // XWM_MSG_SURFACE_NEW payload
 // ---------------------------------------------------------------------------
@@ -58,6 +68,10 @@ struct __attribute__((packed)) xwm_surface_new {
     uint32_t width;
     uint32_t height;
     uint32_t format;            // WL_SHM_FORMAT_*
+    uint32_t role;              // xwm_surface_role
+    uint32_t parent_id;         // popup: parent surface_id (0 otherwise)
+    int32_t  popup_x;           // popup: x position relative to parent
+    int32_t  popup_y;           // popup: y position relative to parent
 };
 
 // ---------------------------------------------------------------------------
@@ -120,6 +134,17 @@ struct __attribute__((packed)) xwm_input_ptr {
     int32_t  y;
     uint32_t button;            // for BUTTON events (Linux BTN_*)
     uint32_t button_state;      // WL_POINTER_BUTTON_STATE_*
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_CURSOR payload (followed by width*height*4 bytes ARGB8888)
+// width=0 / height=0 means hide cursor.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_cursor {
+    int32_t  hotspot_x;
+    int32_t  hotspot_y;
+    uint32_t width;
+    uint32_t height;
 };
 
 // ---------------------------------------------------------------------------

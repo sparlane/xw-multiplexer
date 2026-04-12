@@ -217,6 +217,49 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs,
 }
 
 // ---------------------------------------------------------------------------
+// Cursor management
+// ---------------------------------------------------------------------------
+static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
+                              const uint8_t *pixels)
+{
+    if (!impl->pointer) return;
+
+    if (hdr.width == 0 || hdr.height == 0) {
+        wl_pointer_set_cursor(impl->pointer, impl->pointer_serial, nullptr, 0, 0);
+        return;
+    }
+
+    if (!impl->cursor_surf)
+        impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
+
+    size_t size = hdr.width * hdr.height * 4;
+    if (size > impl->cursor_size) {
+        if (impl->cursor_buf)  wl_buffer_destroy(impl->cursor_buf);
+        if (impl->cursor_shm)  munmap(impl->cursor_shm, impl->cursor_size);
+        if (impl->cursor_fd >= 0) close(impl->cursor_fd);
+
+        impl->cursor_size = size;
+        impl->cursor_fd   = memfd_create("xwm-cursor", MFD_CLOEXEC);
+        ftruncate(impl->cursor_fd, (off_t)size);
+        impl->cursor_shm  = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                  MAP_SHARED, impl->cursor_fd, 0);
+
+        struct wl_shm_pool *pool = wl_shm_create_pool(impl->shm, impl->cursor_fd, (int32_t)size);
+        impl->cursor_buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)hdr.width, (int32_t)hdr.height,
+                                                      (int32_t)hdr.width * 4, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+    }
+
+    memcpy(impl->cursor_shm, pixels, size);
+    wl_surface_attach(impl->cursor_surf, impl->cursor_buf, 0, 0);
+    wl_surface_damage_buffer(impl->cursor_surf, 0, 0, (int32_t)hdr.width, (int32_t)hdr.height);
+    wl_surface_commit(impl->cursor_surf);
+
+    wl_pointer_set_cursor(impl->pointer, impl->pointer_serial,
+                           impl->cursor_surf, hdr.hotspot_x, hdr.hotspot_y);
+}
+
+// ---------------------------------------------------------------------------
 // ViewerDisplay public API
 // ---------------------------------------------------------------------------
 ViewerDisplay::ViewerDisplay() : impl_(new ViewerDisplayImpl{}) {}
@@ -225,6 +268,12 @@ ViewerDisplay::~ViewerDisplay()
 {
     for (auto &[id, vs] : impl_->surfaces)
         vs_destroy(vs);
+
+    if (impl_->cursor_buf)  wl_buffer_destroy(impl_->cursor_buf);
+    if (impl_->cursor_shm)  munmap(impl_->cursor_shm, impl_->cursor_size);
+    if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
+    if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
+
     if (impl_->wm_base)   xdg_wm_base_destroy(impl_->wm_base);
     if (impl_->shm)       wl_shm_destroy(impl_->shm);
     if (impl_->compositor) wl_compositor_destroy(impl_->compositor);
@@ -341,6 +390,13 @@ void ViewerDisplay::run(ViewerConnection &conn)
             } else {
                 vs_render_frame(impl_, it->second, *fr, pixels);
             }
+            break;
+        }
+        case XWM_MSG_CURSOR: {
+            if (payload.size() < sizeof(xwm_cursor)) break;
+            auto *hdr = (const xwm_cursor *)payload.data();
+            const uint8_t *pixels = payload.data() + sizeof(xwm_cursor);
+            vs_update_cursor(impl_, *hdr, pixels);
             break;
         }
         default:

@@ -97,12 +97,31 @@ static void send_surface_snapshot(int fd, xwm_surface_data *surf)
 {
     if (surf->snapshot.empty()) return;
 
-    // XWM_MSG_SURFACE_NEW
+    // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular surfaces
+    if (surf->role == XWM_SURFACE_ROLE_CURSOR) {
+        xwm_cursor hdr{};
+        hdr.hotspot_x = surf->state->cursor_hotspot_x;
+        hdr.hotspot_y = surf->state->cursor_hotspot_y;
+        hdr.width     = (uint32_t)surf->snapshot_width;
+        hdr.height    = (uint32_t)surf->snapshot_height;
+        uint32_t pixel_bytes = (uint32_t)surf->snapshot.size();
+        std::vector<uint8_t> payload(sizeof(hdr) + pixel_bytes);
+        memcpy(payload.data(), &hdr, sizeof(hdr));
+        memcpy(payload.data() + sizeof(hdr), surf->snapshot.data(), pixel_bytes);
+        xwm_send(fd, XWM_MSG_CURSOR, payload.data(), (uint32_t)payload.size());
+        return;
+    }
+
+    // XWM_MSG_SURFACE_NEW with role info
     xwm_surface_new sn{};
     sn.surface_id = (uint32_t)(uintptr_t)surf->self; // use resource pointer as id
     sn.width      = (uint32_t)surf->snapshot_width;
     sn.height     = (uint32_t)surf->snapshot_height;
     sn.format     = surf->snapshot_format;
+    sn.role         = surf->role;
+    sn.parent_id  = surf->popup_parent;
+    sn.popup_x    = surf->popup_x;
+    sn.popup_y    = surf->popup_y;
     xwm_send(fd, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn));
 
     // XWM_MSG_FRAME
@@ -181,7 +200,7 @@ static void accept_viewer(xwm_session *sess, int client_fd, bool use_zlib)
     // Send current state of all surfaces (only windows)
     xwm_surface_data *surf;
     wl_list_for_each(surf, &sess->state->surfaces, link) {
-        if (!surf->snapshot.empty() && surf->is_xdg_surface && !surf->is_cursor)
+        if (!surf->snapshot.empty())
             send_surface_snapshot(client_fd, surf);
     }
 }
@@ -498,4 +517,30 @@ const char *session_socket_path(struct xwm_state *state)
 {
     if (!state->session) return nullptr;
     return state->session->sock_path;
+}
+
+void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
+                         int32_t hotspot_x, int32_t hotspot_y)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+
+    xwm_cursor hdr{};
+    hdr.hotspot_x = hotspot_x;
+    hdr.hotspot_y = hotspot_y;
+    hdr.width     = surf ? (uint32_t)surf->snapshot_width : 0;
+    hdr.height    = surf ? (uint32_t)surf->snapshot_height : 0;
+
+    uint32_t pixel_bytes = (surf && !surf->snapshot.empty()) ? (uint32_t)surf->snapshot.size() : 0;
+    std::vector<uint8_t> payload(sizeof(hdr) + pixel_bytes);
+    memcpy(payload.data(), &hdr, sizeof(hdr));
+    if (pixel_bytes > 0)
+        memcpy(payload.data() + sizeof(hdr), surf->snapshot.data(), pixel_bytes);
+
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        auto &v = sess->viewers[i];
+        if (v.dead) continue;
+        if (!xwm_send(v.fd, XWM_MSG_CURSOR, payload.data(), (uint32_t)payload.size()))
+            viewer_disconnect(sess, i);
+    }
 }

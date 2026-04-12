@@ -1,6 +1,7 @@
 #include "seat.hpp"
 #include "state.hpp"
 #include "compositor.hpp"
+#include "session.hpp"
 #include <wayland-server.h>
 #include <xkbcommon/xkbcommon.h>
 #include <sys/mman.h>
@@ -71,13 +72,33 @@ static void keyboard_resource_destroy(wl_resource *res)
 // Pointer
 // ---------------------------------------------------------------------------
 
-static void pointer_set_cursor(wl_client *, wl_resource *, uint32_t,
-                                wl_resource *surface_res, int32_t, int32_t)
+static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t,
+                                wl_resource *surface_res,
+                                int32_t hotspot_x, int32_t hotspot_y)
 {
-    if (!surface_res) return;
-    auto *d = (xwm_surface_data *)wl_resource_get_user_data(surface_res);
-    if (d) d->is_cursor = true;
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+
+    // Clear the cursor role from the old cursor surface
+    if (state->cursor_surface) {
+        auto *old = surface_data_from_resource(state->cursor_surface);
+        if (old) old->role = XWM_SURFACE_ROLE_NONE;
+    }
+
+    state->cursor_surface   = surface_res; // nullptr = hide cursor
+    state->cursor_hotspot_x = hotspot_x;
+    state->cursor_hotspot_y = hotspot_y;
+
+    // Mark new surface as cursor and broadcast if it already has pixels
+    if (surface_res) {
+        auto *d = surface_data_from_resource(surface_res);
+        if (d) {
+            d->role = XWM_SURFACE_ROLE_CURSOR;
+            if (!d->snapshot.empty())
+                session_send_cursor(state, d, hotspot_x, hotspot_y);
+        }
+    }
 }
+
 static void pointer_release(wl_client *, wl_resource *res)
 {
     wl_resource_destroy(res);
@@ -98,7 +119,7 @@ static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t 
 
     auto *res = wl_resource_create(client, &wl_pointer_interface,
                     std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
-    wl_resource_set_implementation(res, &pointer_implementation, nullptr, nullptr);
+    wl_resource_set_implementation(res, &pointer_implementation, state, nullptr);
     state->pointer_resource = res;
 }
 

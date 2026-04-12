@@ -3,6 +3,7 @@
 #include <wayland-server.h>
 #include <stdint.h>
 #include <vector>
+#include "../common/wire.hpp"
 
 struct xwm_state;
 
@@ -28,14 +29,17 @@ struct xwm_surface_data {
     xwm_surface_pending    pending;
     xwm_surface_pending    current;
 
-    bool                   is_cursor = false; // set by wl_pointer.set_cursor; never broadcast
-    bool                   is_xdg_surface = false; // set by xdg_wm_base.get_xdg_surface
-
     // Last committed pixel snapshot (ARGB8888/XRGB8888)
     std::vector<uint8_t>   snapshot;
-    int32_t                snapshot_width;
-    int32_t                snapshot_height;
-    uint32_t               snapshot_format;
+    int32_t                snapshot_width = 0;
+    int32_t                snapshot_height = 0;
+    uint32_t               snapshot_format = 0;
+
+    // Surface role and popup positioning
+    xwm_surface_role       role         = XWM_SURFACE_ROLE_NONE;
+    uint32_t               popup_parent = 0;  // parent surface_id for POPUP role
+    int32_t                popup_x      = 0;
+    int32_t                popup_y      = 0;
 };
 
 void compositor_global_create(struct xwm_state *state);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "../common/wire.hpp"
 
 struct xwm_state;
 struct xwm_surface_data;
@@ -19,6 +20,10 @@ void session_broadcast_frame(struct xwm_state *state,
 
 // Called when a surface is destroyed.
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id);
+
+// Send cursor image + hotspot to all viewers.
+void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
+                         int32_t hotspot_x, int32_t hotspot_y);
 
 // Returns the viewer socket path (for display to the user).
 const char *session_socket_path(struct xwm_state *state);

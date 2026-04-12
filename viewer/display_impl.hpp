@@ -14,6 +14,15 @@ struct ViewerDisplayImpl {
     struct wl_shm        *shm       = nullptr;
     struct xdg_wm_base   *wm_base   = nullptr;
 
+    // Pointer and cursor state
+    struct wl_pointer    *pointer   = nullptr;
+    struct wl_surface    *cursor_surf = nullptr;
+    struct wl_buffer     *cursor_buf  = nullptr;
+    void                 *cursor_shm  = nullptr;
+    size_t                cursor_size = 0;
+    int                   cursor_fd   = -1;
+    uint32_t              pointer_serial = 0;
+
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id
     std::unordered_map<struct wl_surface *, uint32_t> wl_to_xwm_id;

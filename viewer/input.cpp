@@ -92,10 +92,11 @@ struct PointerState {
     uint32_t   focused_surface_id;
 };
 
-static void ptr_enter(void *data, struct wl_pointer *, uint32_t,
+static void ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
                        struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y)
 {
     auto *ps = (PointerState *)data;
+    ps->in->impl->pointer_serial = serial;
 
     // Translate the real-compositor wl_surface* to the XWM surface_id
     auto &map = ps->in->impl->wl_to_xwm_id;
@@ -109,6 +110,7 @@ static void ptr_enter(void *data, struct wl_pointer *, uint32_t,
     msg.x = x; msg.y = y;
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
+
 
 static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surface *)
 {
@@ -181,6 +183,7 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
         // Use a separate PointerState so the pointer listener has its own focus
         auto *ps = new PointerState{ in, 0 };
         in->pointer = wl_seat_get_pointer(seat);
+        in->impl->pointer = in->pointer;
         wl_pointer_add_listener(in->pointer, &ptr_listener, ps);
     }
 }

@@ -17,6 +17,9 @@ struct xwm_state {
     struct wl_resource *output_resource;
     struct xwm_session *session;    // session manager (viewer socket)
     struct wl_event_source *frame_timer; // 60Hz frame pacing
+    struct wl_resource *cursor_surface; // current cursor wl_surface (or nullptr)
+    int32_t             cursor_hotspot_x;
+    int32_t             cursor_hotspot_y;
 };
 
 static inline uint32_t xwm_next_serial(struct xwm_state *state)
