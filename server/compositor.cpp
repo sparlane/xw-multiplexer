@@ -2,6 +2,7 @@
 #include "state.hpp"
 #include "session.hpp"
 #include <wayland-server.h>
+#include <wayland-server-protocol.h>
 #include <string.h>
 #include <iostream>
 
@@ -230,6 +231,110 @@ static const struct wl_compositor_interface compositor_implementation = {
     .create_region  = compositor_create_region,
 };
 
+struct xwm_subsurface_data {
+    wl_resource *subsurface_res;
+    wl_resource *surface_res;
+    wl_resource *parent_res;
+    int32_t      x = 0;
+    int32_t      y = 0;
+};
+
+static void subsurface_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static void subsurface_set_position(wl_client *, wl_resource *res,
+                                   int32_t x, int32_t y)
+{
+    auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
+    d->x = x;
+    d->y = y;
+    if (d->surface_res) {
+        auto *surf_d = surface_data_from_resource(d->surface_res);
+        if (surf_d) {
+            surf_d->popup_x = x;
+            surf_d->popup_y = y;
+        }
+    }
+}
+
+static void subsurface_place_above(wl_client *, wl_resource *, wl_resource *) {}
+static void subsurface_place_below(wl_client *, wl_resource *, wl_resource *) {}
+static void subsurface_set_sync(wl_client *, wl_resource *) {}
+static void subsurface_set_desync(wl_client *, wl_resource *) {}
+
+static void subsurface_resource_destroy(wl_resource *res)
+{
+    auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
+    delete d;
+}
+
+static const struct wl_subsurface_interface subsurface_implementation = {
+    .destroy       = subsurface_destroy,
+    .set_position  = subsurface_set_position,
+    .place_above   = subsurface_place_above,
+    .place_below   = subsurface_place_below,
+    .set_sync      = subsurface_set_sync,
+    .set_desync    = subsurface_set_desync,
+};
+
+static void subcompositor_get_subsurface(wl_client *client,
+                                         wl_resource *res,
+                                         uint32_t id,
+                                         wl_resource *surface,
+                                         wl_resource *parent)
+{
+    if (!surface || !parent) {
+        wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
+                               "surface and parent must be valid");
+        return;
+    }
+    if (wl_resource_get_client(surface) != client ||
+        wl_resource_get_client(parent) != client) {
+        wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
+                               "surface and parent must belong to the same client");
+        return;
+    }
+
+    auto *surf_d = surface_data_from_resource(surface);
+    if (!surf_d || surf_d->role != XWM_SURFACE_ROLE_NONE) {
+        wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
+                               "surface already has a role");
+        return;
+    }
+
+    auto *sub = new xwm_subsurface_data{};
+    sub->surface_res = surface;
+    sub->parent_res  = parent;
+    sub->subsurface_res = wl_resource_create(client, &wl_subsurface_interface,
+                                             1, id);
+    wl_resource_set_implementation(sub->subsurface_res,
+                                   &subsurface_implementation,
+                                   sub, subsurface_resource_destroy);
+
+    surf_d->role = XWM_SURFACE_ROLE_POPUP;
+    surf_d->popup_parent = (uint32_t)(uintptr_t)parent;
+    surf_d->popup_x = 0;
+    surf_d->popup_y = 0;
+}
+
+static const struct wl_subcompositor_interface subcompositor_implementation = {
+    .destroy = [](wl_client *client, wl_resource *resource) {
+        wl_resource_destroy(resource);
+    },
+    .get_subsurface = subcompositor_get_subsurface,
+};
+
+static void subcompositor_bind(wl_client *client, void *data,
+                               uint32_t version, uint32_t id)
+{
+    (void)data;
+    uint32_t v = std::min(version, 1u);
+    auto *res = wl_resource_create(client, &wl_subcompositor_interface, v, id);
+    wl_resource_set_implementation(res, &subcompositor_implementation, nullptr, nullptr);
+}
+
 struct client_destroy_listener {
     struct wl_listener listener;
     xwm_state         *state;
@@ -266,6 +371,11 @@ void compositor_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->surfaces);
     wl_global_create(state->display, &wl_compositor_interface, 5, state, compositor_bind);
+}
+
+void subcompositor_global_create(struct xwm_state *state)
+{
+    wl_global_create(state->display, &wl_subcompositor_interface, 1, state, subcompositor_bind);
 }
 
 void compositor_tick(struct xwm_state *state)

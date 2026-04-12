@@ -45,6 +45,7 @@ struct xwm_surface_data {
 };
 
 void compositor_global_create(struct xwm_state *state);
+void subcompositor_global_create(struct xwm_state *state);
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);

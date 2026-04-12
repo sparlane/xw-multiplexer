@@ -64,6 +64,9 @@ int main(int argc, char *argv[])
     // XDG shell
     xdg_shell_global_create(state);
 
+    // wl_subcompositor support for subsurface-based GTK windows
+    subcompositor_global_create(state);
+
     // Data device manager (clipboard/DnD — GTK requires this to start)
     data_device_global_create(state);
 
