@@ -6,6 +6,9 @@
 
 struct xwm_state;
 
+// Called by the 60Hz frame timer to fire pending frame callbacks
+void compositor_tick(struct xwm_state *state);
+
 // Pending/current double-buffer state for a wl_surface
 struct xwm_surface_pending {
     wl_resource *buffer;        // wl_buffer resource (nullptr = detach)

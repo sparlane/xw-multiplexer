@@ -130,13 +130,19 @@ static void surface_commit(wl_client *, wl_resource *res)
     if (d->state && !d->snapshot.empty())
         session_broadcast_frame(d->state, d);
 
-    // Fire frame callback
+    // Store the frame callback for the 60Hz timer to fire.
+    // If there's no frame timer yet (e.g. early startup), fire immediately.
     if (frame_cb) {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        uint32_t ms = ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
-        wl_callback_send_done(frame_cb, ms);
-        wl_resource_destroy(frame_cb);
+        if (d->state && d->state->frame_timer) {
+            // Keep in current: compositor_tick() will fire it
+            d->current.frame_callback = frame_cb;
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint32_t ms = ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
+            wl_callback_send_done(frame_cb, ms);
+            wl_resource_destroy(frame_cb);
+        }
     }
 }
 
@@ -217,6 +223,21 @@ static const struct wl_compositor_interface compositor_implementation = {
     .create_region  = compositor_create_region,
 };
 
+struct client_destroy_listener {
+    struct wl_listener listener;
+    xwm_state         *state;
+};
+
+static void on_client_destroy(struct wl_listener *listener, void * /*data*/)
+{
+    client_destroy_listener *cdl =
+        wl_container_of(listener, cdl, listener);
+    std::cout << "compositor: client disconnected\n";
+    // Surfaces owned by this client are destroyed by libwayland automatically;
+    // their surface_resource_destroy callbacks will fire and clean up.
+    delete cdl;
+}
+
 static void compositor_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     // Pass state as user data so create_surface can access the surface list.
@@ -225,6 +246,12 @@ static void compositor_bind(wl_client *client, void *data, uint32_t version, uin
     auto *res = wl_resource_create(client, &wl_compositor_interface, v, id);
     wl_resource_set_implementation(res, &compositor_implementation, data, nullptr);
 
+    // Register client death notification (once per client connection)
+    auto *cdl = new client_destroy_listener{};
+    cdl->state = (xwm_state *)data;
+    cdl->listener.notify = on_client_destroy;
+    wl_client_add_destroy_listener(client, &cdl->listener);
+
     std::cout << "compositor: bind version=" << v << std::endl;
 }
 
@@ -232,4 +259,20 @@ void compositor_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->surfaces);
     wl_global_create(state->display, &wl_compositor_interface, 5, state, compositor_bind);
+}
+
+void compositor_tick(struct xwm_state *state)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint32_t ms = (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link) {
+        wl_resource *cb = surf->current.frame_callback;
+        if (!cb) continue;
+        surf->current.frame_callback = nullptr;
+        wl_callback_send_done(cb, ms);
+        wl_resource_destroy(cb);
+    }
 }

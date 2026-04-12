@@ -4,6 +4,7 @@
 #include "seat.hpp"
 #include "xdg_shell.hpp"
 #include "session.hpp"
+#include <signal.h>
 #include <wayland-server.h>
 #include <iostream>
 #include <cstdlib>
@@ -80,6 +81,20 @@ int main(int argc, char *argv[])
         if (!session_listen_tcp(state, tcp_host, tcp_port))
             std::cerr << "xw-server: failed to open TCP port " << tcp_port << "\n";
     }
+
+    // 60Hz frame pacing timer — fires compositor_tick every ~16ms
+    state->frame_timer = wl_event_loop_add_timer(
+        wl_display_get_event_loop(display),
+        [](void *data) -> int {
+            auto *s = (xwm_state *)data;
+            compositor_tick(s);
+            wl_event_source_timer_update(s->frame_timer, 16);
+            return 0;
+        }, state);
+    wl_event_source_timer_update(state->frame_timer, 16);
+
+    // Reap child processes launched via "xw-server -- <app>"
+    signal(SIGCHLD, SIG_DFL);
 
     std::cout << "xw-server running, waiting for clients...\n";
     wl_display_run(display);

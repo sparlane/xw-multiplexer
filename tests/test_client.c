@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/poll.h>
 #include <errno.h>
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
@@ -177,9 +178,18 @@ int main(void)
     wl_surface_commit(surface);
     wl_display_flush(display);
 
-    tries = 0;
-    while (!frame_done && tries++ < 100)
-        wl_display_roundtrip(display);
+    // Use poll to wait for events — frame callback fires after 16ms (60Hz timer)
+    {
+        int wl_fd = wl_display_get_fd(display);
+        int ms_left = 2000;
+        while (!frame_done && ms_left > 0) {
+            wl_display_flush(display);
+            struct pollfd pfd = { wl_fd, POLLIN, 0 };
+            int r = poll(&pfd, 1, 50);
+            if (r > 0) wl_display_dispatch(display);
+            ms_left -= 50;
+        }
+    }
 
     if (!frame_done) {
         fprintf(stderr, "FAIL: frame callback never fired\n");
