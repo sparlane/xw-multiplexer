@@ -21,10 +21,19 @@ static void ddm_bind(wl_client *, void *, uint32_t, uint32_t) {}
 
 int main(int argc, char *argv[])
 {
-    const char *socket_name = nullptr;
-    for (int i = 1; i < argc - 1; ++i) {
-        if (strcmp(argv[i], "--socket") == 0)
-            socket_name = argv[i + 1];
+    const char *socket_name  = nullptr;
+    const char *tcp_host     = nullptr;
+    uint16_t    tcp_port     = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
+            socket_name = argv[++i];
+        else if (strcmp(argv[i], "--listen-tcp") == 0 && i + 1 < argc) {
+            // Accept "host:port" or just "port"
+            char *arg = argv[++i];
+            char *colon = strrchr(arg, ':');
+            if (colon) { *colon = '\0'; tcp_host = arg; tcp_port = (uint16_t)atoi(colon + 1); }
+            else        { tcp_port = (uint16_t)atoi(arg); }
+        }
     }
 
     auto *display = wl_display_create();
@@ -66,7 +75,10 @@ int main(int argc, char *argv[])
     const char *sess_name = socket_name ? socket_name : socket;
     if (!session_init(state, sess_name)) {
         std::cerr << "xw-server: failed to create viewer socket\n";
-        // Non-fatal: continue without viewer support
+    }
+    if (tcp_port > 0) {
+        if (!session_listen_tcp(state, tcp_host, tcp_port))
+            std::cerr << "xw-server: failed to open TCP port " << tcp_port << "\n";
     }
 
     std::cout << "xw-server running, waiting for clients...\n";

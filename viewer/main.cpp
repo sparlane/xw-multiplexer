@@ -11,27 +11,44 @@
 int main(int argc, char *argv[])
 {
     const char *server_path = nullptr;
+    const char *remote_host = nullptr;
+    uint16_t    remote_port = 0;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--server") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server_path = argv[++i];
+        } else if (strcmp(argv[i], "--remote") == 0 && i + 1 < argc) {
+            char *arg = argv[++i];
+            char *colon = strrchr(arg, ':');
+            if (colon) {
+                *colon     = '\0';
+                remote_host = arg;
+                remote_port = (uint16_t)atoi(colon + 1);
+            }
+        }
     }
-
-    if (!server_path) {
-        // Try default: $XDG_RUNTIME_DIR/xwm-wayland-0.viewer.sock
-        const char *rt = getenv("XDG_RUNTIME_DIR");
-        if (!rt) rt = "/tmp";
-        static char def[256];
-        snprintf(def, sizeof(def), "%s/xwm-wayland-0.viewer.sock", rt);
-        server_path = def;
-    }
-
-    std::cout << "xw-view: connecting to " << server_path << "\n";
 
     ViewerConnection conn;
-    if (!conn.connect_unix(server_path)) {
-        std::cerr << "xw-view: failed to connect to server\n";
-        return 1;
+
+    if (remote_host && remote_port) {
+        std::cout << "xw-view: connecting to " << remote_host << ":" << remote_port << "\n";
+        if (!conn.connect_tcp(remote_host, remote_port)) {
+            std::cerr << "xw-view: TCP connect failed\n";
+            return 1;
+        }
+    } else {
+        if (!server_path) {
+            const char *rt = getenv("XDG_RUNTIME_DIR");
+            if (!rt) rt = "/tmp";
+            static char def[256];
+            snprintf(def, sizeof(def), "%s/xwm-wayland-0.viewer.sock", rt);
+            server_path = def;
+        }
+        std::cout << "xw-view: connecting to " << server_path << "\n";
+        if (!conn.connect_unix(server_path)) {
+            std::cerr << "xw-view: failed to connect to server\n";
+            return 1;
+        }
     }
 
     ViewerDisplay disp;

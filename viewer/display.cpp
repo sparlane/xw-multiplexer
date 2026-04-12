@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <zlib.h>
 
 #include <vector>
 #include <unordered_map>
@@ -305,10 +306,23 @@ void ViewerDisplay::run(ViewerConnection &conn)
             if (payload.size() < sizeof(xwm_frame)) break;
             auto *fr = (const xwm_frame *)payload.data();
             const uint8_t *pixels = payload.data() + sizeof(xwm_frame);
+            std::vector<uint8_t> decompressed;
+
+            if (fr->encoding == XWM_ENC_ZLIB) {
+                // Decompress zlib payload
+                uLongf expected = fr->width * fr->height * 4;
+                decompressed.resize(expected);
+                uLongf got = expected;
+                if (uncompress(decompressed.data(), &got, pixels,
+                               (uLong)fr->pixel_data_bytes) != Z_OK) {
+                    std::cerr << "xw-view: zlib decompress failed\n";
+                    break;
+                }
+                pixels = decompressed.data();
+            }
 
             auto it = impl_->surfaces.find(fr->surface_id);
             if (it == impl_->surfaces.end()) {
-                // Surface not yet seen — create it now
                 xwm_surface_new sn{ fr->surface_id, fr->width, fr->height, fr->format };
                 auto *vs = vs_create(impl_, sn);
                 if (vs) {

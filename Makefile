@@ -1,5 +1,5 @@
-PC_FILES        := wayland-server xkbcommon pixman-1
-PC_FILES_VIEWER := wayland-client
+PC_FILES        := wayland-server xkbcommon pixman-1 zlib
+PC_FILES_VIEWER := wayland-client zlib
 
 CC  := gcc
 CXX := g++
