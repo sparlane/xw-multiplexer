@@ -28,5 +28,20 @@ void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, con
 void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
                          int32_t hotspot_x, int32_t hotspot_y);
 
+// Notify the primary viewer that a surface requested an interactive move.
+void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id);
+
+// Notify the primary viewer that a surface requested an interactive resize.
+void session_surface_resize_requested(struct xwm_state *state,
+                                      uint32_t surface_id,
+                                      uint32_t edges);
+
+// Notify the primary viewer that a surface requested maximize.
+void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id);
+
+// Notify the primary viewer that a surface requested unmaximize.
+void session_surface_unmaximize_requested(struct xwm_state *state,
+                                           uint32_t surface_id);
+
 // Returns the viewer socket path (for display to the user).
 const char *session_socket_path(struct xwm_state *state);

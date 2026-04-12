@@ -2,7 +2,9 @@
 #include "state.hpp"
 #include "compositor.hpp"
 #include "seat.hpp"
+#include "xdg_shell.hpp"
 #include "../common/wire.hpp"
+#include "../xdg-shell-server.h"
 #include <wayland-server.h>
 
 #include <sys/socket.h>
@@ -85,12 +87,88 @@ static void viewer_disconnect(xwm_session *sess, size_t idx)
     }
 }
 
+static void handle_surface_configure(xwm_state *state, const xwm_surface_configure *msg)
+{
+    xdg_shell_handle_surface_configure(state, msg);
+}
+
 static void send_hello(int fd, const char *session_name)
 {
     xwm_hello hello{};
     hello.version = 1;
     strncpy(hello.session_name, session_name, sizeof(hello.session_name) - 1);
     xwm_send(fd, XWM_MSG_HELLO, &hello, sizeof(hello));
+}
+
+static void send_surface_move(int fd, uint32_t surface_id)
+{
+    xwm_surface_move msg{};
+    msg.surface_id = surface_id;
+    xwm_send(fd, XWM_MSG_SURFACE_MOVE, &msg, sizeof(msg));
+}
+
+static void send_surface_resize(int fd, uint32_t surface_id, uint32_t edges)
+{
+    xwm_surface_resize msg{};
+    msg.surface_id = surface_id;
+    msg.edges = edges;
+    xwm_send(fd, XWM_MSG_SURFACE_RESIZE, &msg, sizeof(msg));
+}
+
+static void send_surface_maximize(int fd, uint32_t surface_id)
+{
+    xwm_surface_maximize msg{};
+    msg.surface_id = surface_id;
+    xwm_send(fd, XWM_MSG_SURFACE_MAXIMIZE, &msg, sizeof(msg));
+}
+
+static void send_surface_unmaximize(int fd, uint32_t surface_id)
+{
+    xwm_surface_unmaximize msg{};
+    msg.surface_id = surface_id;
+    xwm_send(fd, XWM_MSG_SURFACE_UNMAXIMIZE, &msg, sizeof(msg));
+}
+
+static void broadcast_surface_move(xwm_session *sess, uint32_t surface_id)
+{
+    for (auto &v : sess->viewers) {
+        if (!v.dead && v.is_primary) {
+            send_surface_move(v.fd, surface_id);
+            break;
+        }
+    }
+}
+
+static void broadcast_surface_resize(xwm_session *sess,
+                                    uint32_t surface_id,
+                                    uint32_t edges)
+{
+    for (auto &v : sess->viewers) {
+        if (!v.dead && v.is_primary) {
+            send_surface_resize(v.fd, surface_id, edges);
+            break;
+        }
+    }
+}
+
+static void broadcast_surface_maximize(xwm_session *sess, uint32_t surface_id)
+{
+    for (auto &v : sess->viewers) {
+        if (!v.dead && v.is_primary) {
+            send_surface_maximize(v.fd, surface_id);
+            break;
+        }
+    }
+}
+
+static void broadcast_surface_unmaximize(xwm_session *sess, uint32_t surface_id)
+{
+    for (auto &v : sess->viewers) {
+        if (!v.dead && v.is_primary) {
+            send_surface_unmaximize(v.fd, surface_id);
+            break;
+        }
+    }
 }
 
 static void send_surface_snapshot(int fd, xwm_surface_data *surf)
@@ -288,6 +366,14 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         std::cout << "session: viewer ack fd=" << fd << std::endl;
         break;
 
+    case XWM_MSG_SURFACE_CONFIGURE: {
+        if (!sender_is_primary) break;
+        if (payload.size() < sizeof(xwm_surface_configure)) break;
+        auto *c = (const xwm_surface_configure *)payload.data();
+        handle_surface_configure(sess->state, c);
+        break;
+    }
+
     case XWM_MSG_INPUT_KEY: {
         if (!sender_is_primary) break;
         if (payload.size() < sizeof(xwm_input_key)) break;
@@ -338,6 +424,33 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id)
+{
+    if (!state || !state->session) return;
+    broadcast_surface_move(state->session, surface_id);
+}
+
+void session_surface_resize_requested(struct xwm_state *state,
+                                      uint32_t surface_id,
+                                      uint32_t edges)
+{
+    if (!state || !state->session) return;
+    broadcast_surface_resize(state->session, surface_id, edges);
+}
+
+void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id)
+{
+    if (!state || !state->session) return;
+    broadcast_surface_maximize(state->session, surface_id);
+}
+
+void session_surface_unmaximize_requested(struct xwm_state *state,
+                                           uint32_t surface_id)
+{
+    if (!state || !state->session) return;
+    broadcast_surface_unmaximize(state->session, surface_id);
+}
+
 bool session_init(struct xwm_state *state, const char *name)
 {
     auto *sess = new xwm_session{};

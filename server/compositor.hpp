@@ -36,6 +36,9 @@ struct xwm_surface_data {
     int32_t                snapshot_height = 0;
     uint32_t               snapshot_format = 0;
 
+    // Linked xdg_surface resource for the top-level role, if any.
+    wl_resource           *xdg_surface_res = nullptr;
+
     // Surface role and popup positioning
     xwm_surface_role       role         = XWM_SURFACE_ROLE_NONE;
     std::string            title;

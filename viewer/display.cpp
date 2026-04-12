@@ -25,6 +25,7 @@ struct ViewerSurface {
     uint32_t width;
     uint32_t height;
     uint32_t format;
+    ViewerDisplayImpl *impl;
 
     // Wayland client objects for rendering
     struct wl_surface  *wl_surf;
@@ -38,6 +39,11 @@ struct ViewerSurface {
 
     bool configured;
     bool needs_resize; // true when width/height changed
+
+    bool         has_pending_config;
+    uint32_t     pending_config_width;
+    uint32_t     pending_config_height;
+    uint32_t     pending_config_state;
 
     // Clean pixel snapshot from the server (before popup compositing)
     std::vector<uint8_t> clean_pixels;
@@ -62,6 +68,16 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
 {
     auto *vs = (ViewerSurface *)data;
     vs->configured = true;
+    if (vs->has_pending_config && vs->impl && vs->impl->conn) {
+        xwm_surface_configure cfg{};
+        cfg.surface_id = vs->id;
+        cfg.width = vs->pending_config_width;
+        cfg.height = vs->pending_config_height;
+        cfg.state = vs->pending_config_state;
+        xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE,
+                 &cfg, sizeof(cfg));
+        vs->has_pending_config = false;
+    }
     xdg_surface_ack_configure(surf, serial);
 }
 static const struct xdg_surface_listener xdg_surf_listener = {
@@ -71,12 +87,25 @@ static const struct xdg_surface_listener xdg_surf_listener = {
 // ---------------------------------------------------------------------------
 // xdg_toplevel listeners (minimal)
 // ---------------------------------------------------------------------------
-static void toplevel_configure(void *, struct xdg_toplevel *,
-                                int32_t, int32_t, struct wl_array *) {}
+static void toplevel_configure(void *data, struct xdg_toplevel *,
+                                int32_t width, int32_t height, struct wl_array *states)
+{
+    auto *vs = (ViewerSurface *)data;
+    vs->pending_config_width = width < 0 ? 0 : (uint32_t)width;
+    vs->pending_config_height = height < 0 ? 0 : (uint32_t)height;
+    vs->pending_config_state = 0;
+    if (states) {
+        uint32_t *state = (uint32_t *)states->data;
+        for (size_t i = 0; i + sizeof(uint32_t) <= states->size; i += sizeof(uint32_t)) {
+            vs->pending_config_state |= state[i / sizeof(uint32_t)];
+        }
+    }
+    vs->has_pending_config = true;
+}
 static void toplevel_close(void *data, struct xdg_toplevel *)
 {
-    auto *impl = (ViewerDisplayImpl *)data;
-    impl->running = false;
+    auto *vs = (ViewerSurface *)data;
+    if (vs && vs->impl) vs->impl->running = false;
 }
 static void toplevel_configure_bounds(void *, struct xdg_toplevel *,
                                        int32_t, int32_t) {}
@@ -222,13 +251,15 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
     vs->format  = sn.format;
     vs->shm_fd  = -1;
     vs->configured = false;
+    vs->impl    = impl;
+    vs->has_pending_config = false;
 
     vs->wl_surf  = wl_compositor_create_surface(impl->compositor);
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
 
     vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
-    xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, impl);
+    xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
     xdg_toplevel_set_title(vs->toplevel, "xw-view");
 
     wl_surface_commit(vs->wl_surf);
@@ -254,6 +285,30 @@ static void vs_destroy(ViewerSurface *vs)
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
     if (vs->wl_surf)  wl_surface_destroy(vs->wl_surf);
     delete vs;
+}
+
+static void vs_start_move(ViewerDisplayImpl *impl, uint32_t surface_id)
+{
+    auto it = impl->surfaces.find(surface_id);
+    if (it == impl->surfaces.end()) return;
+    if (!impl->seat) return;
+    if (impl->last_button_serial == 0) return;
+    std::cout << "xw-view: starting move for surface " << surface_id << std::endl;
+    xdg_toplevel_move(it->second->toplevel, impl->seat,
+                      impl->last_button_serial);
+}
+
+static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id,
+                            uint32_t edges)
+{
+    auto it = impl->surfaces.find(surface_id);
+    if (it == impl->surfaces.end()) return;
+    if (!impl->seat) return;
+    if (impl->last_button_serial == 0) return;
+    std::cout << "xw-view: starting resize for surface " << surface_id
+              << " edges=" << edges << std::endl;
+    xdg_toplevel_resize(it->second->toplevel, impl->seat,
+                        impl->last_button_serial, edges);
 }
 
 // ---------------------------------------------------------------------------
@@ -363,6 +418,7 @@ bool ViewerDisplay::init()
 
 void ViewerDisplay::run(ViewerConnection &conn)
 {
+    impl_->conn = &conn;
     int wl_fd  = wl_display_get_fd(impl_->display);
     int srv_fd = conn.fd();
 
@@ -444,6 +500,36 @@ void ViewerDisplay::run(ViewerConnection &conn)
                 impl_->wl_to_xwm_id.erase(it->second->wl_surf);
                 vs_destroy(it->second);
                 impl_->surfaces.erase(it);
+            }
+            break;
+        }
+        case XWM_MSG_SURFACE_MOVE: {
+            if (payload.size() < sizeof(xwm_surface_move)) break;
+            auto *sm = (const xwm_surface_move *)payload.data();
+            vs_start_move(impl_, sm->surface_id);
+            break;
+        }
+        case XWM_MSG_SURFACE_RESIZE: {
+            if (payload.size() < sizeof(xwm_surface_resize)) break;
+            auto *sr = (const xwm_surface_resize *)payload.data();
+            vs_start_resize(impl_, sr->surface_id, sr->edges);
+            break;
+        }
+        case XWM_MSG_SURFACE_MAXIMIZE: {
+            if (payload.size() < sizeof(xwm_surface_maximize)) break;
+            auto *sm = (const xwm_surface_maximize *)payload.data();
+            auto it = impl_->surfaces.find(sm->surface_id);
+            if (it != impl_->surfaces.end()) {
+                xdg_toplevel_set_maximized(it->second->toplevel);
+            }
+            break;
+        }
+        case XWM_MSG_SURFACE_UNMAXIMIZE: {
+            if (payload.size() < sizeof(xwm_surface_unmaximize)) break;
+            auto *su = (const xwm_surface_unmaximize *)payload.data();
+            auto it = impl_->surfaces.find(su->surface_id);
+            if (it != impl_->surfaces.end()) {
+                xdg_toplevel_unset_maximized(it->second->toplevel);
             }
             break;
         }

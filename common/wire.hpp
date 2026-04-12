@@ -19,14 +19,19 @@
 // ---------------------------------------------------------------------------
 enum xwm_msg_type : uint32_t {
     XWM_MSG_HELLO       = 0x01,  // server→viewer: version + session name
-    XWM_MSG_SURFACE_NEW = 0x10,  // server→viewer: new surface appeared
-    XWM_MSG_SURFACE_DEL = 0x11,  // server→viewer: surface gone
-    XWM_MSG_FRAME       = 0x12,  // server→viewer: frame update
-    XWM_MSG_CURSOR      = 0x13,  // server→viewer: cursor image + hotspot
-    XWM_MSG_SURFACE_TITLE = 0x14, // server→viewer: surface title changed
-    XWM_MSG_INPUT_KEY   = 0x20,  // viewer→server: key event
-    XWM_MSG_INPUT_PTR   = 0x21,  // viewer→server: pointer event
-    XWM_MSG_ATTACH_ACK  = 0x30,  // viewer→server: viewer is ready
+    XWM_MSG_SURFACE_NEW    = 0x10,  // server→viewer: new surface appeared
+    XWM_MSG_SURFACE_DEL    = 0x11,  // server→viewer: surface gone
+    XWM_MSG_SURFACE_MOVE        = 0x15,  // server→viewer: interactive move request
+    XWM_MSG_SURFACE_RESIZE      = 0x16,  // server→viewer: interactive resize request
+    XWM_MSG_SURFACE_MAXIMIZE    = 0x17,  // server→viewer: interactive maximize request
+    XWM_MSG_SURFACE_UNMAXIMIZE  = 0x18,  // server→viewer: interactive unmaximize request
+    XWM_MSG_SURFACE_CONFIGURE   = 0x19,  // viewer→server: local configure event
+    XWM_MSG_FRAME               = 0x12,  // server→viewer: frame update
+    XWM_MSG_CURSOR              = 0x13,  // server→viewer: cursor image + hotspot
+    XWM_MSG_SURFACE_TITLE       = 0x14, // server→viewer: surface title changed
+    XWM_MSG_INPUT_KEY           = 0x20,  // viewer→server: key event
+    XWM_MSG_INPUT_PTR           = 0x21,  // viewer→server: pointer event
+    XWM_MSG_ATTACH_ACK          = 0x30,  // viewer→server: viewer is ready
 };
 
 // Encoding values in XWM_MSG_FRAME
@@ -80,6 +85,45 @@ struct __attribute__((packed)) xwm_surface_new {
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_surface_del {
     uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_MOVE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_move {
+    uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_RESIZE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_resize {
+    uint32_t surface_id;
+    uint32_t edges;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_MAXIMIZE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_maximize {
+    uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_UNMAXIMIZE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_unmaximize {
+    uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_CONFIGURE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_configure {
+    uint32_t surface_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t state; // XDG_TOPLEVEL_STATE_* flags
 };
 
 // ---------------------------------------------------------------------------

@@ -92,6 +92,9 @@ struct xdg_surface_data {
 struct xdg_toplevel_data {
     wl_resource *toplevel_res;
     wl_resource *xdg_surface_res; // parent xdg_surface
+    bool         moving;
+    bool         resizing;
+    uint32_t     resize_edges;
 };
 
 static void toplevel_destroy(wl_client *, wl_resource *res)
@@ -116,13 +119,129 @@ static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_i
 }
 static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,
                                        uint32_t, int32_t, int32_t) {}
-static void toplevel_move(wl_client *, wl_resource *, wl_resource *, uint32_t) {}
-static void toplevel_resize(wl_client *, wl_resource *, wl_resource *,
-                             uint32_t, uint32_t) {}
+
+static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t height, uint32_t states)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+
+    struct wl_array state_array;
+    wl_array_init(&state_array);
+    if (states != 0) {
+        uint32_t *state = (uint32_t *)wl_array_add(&state_array, sizeof(*state));
+        if (state) *state = states;
+    }
+    xdg_toplevel_send_configure(res, width, height, &state_array);
+    wl_array_release(&state_array);
+
+    if (sd && sd->state) {
+        uint32_t serial = xwm_next_serial(sd->state);
+        xdg_surface_send_configure(d->xdg_surface_res, serial);
+        sd->configured = true;
+    }
+}
+
+static void broadcast_surface_move(wl_resource *xdg_surface_res)
+{
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->state) return;
+    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
+    session_surface_move_requested(sd->state, surface_id);
+}
+
+static void broadcast_surface_resize(wl_resource *xdg_surface_res, uint32_t edges)
+{
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->state) return;
+    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
+    session_surface_resize_requested(sd->state, surface_id, edges);
+}
+
+static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
+{
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->state) return;
+    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
+    session_surface_maximize_requested(sd->state, surface_id);
+}
+
+static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surface_id)
+{
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link) {
+        if ((uint32_t)(uintptr_t)surf->self == surface_id)
+            return surf->self;
+    }
+    return nullptr;
+}
+
+static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
+{
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->state) return;
+    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
+    session_surface_unmaximize_requested(sd->state, surface_id);
+}
+
+void xdg_shell_handle_surface_configure(struct xwm_state *state,
+                                        const xwm_surface_configure *msg)
+{
+    wl_resource *surface_res = find_surface_resource_by_id(state, msg->surface_id);
+    if (!surface_res) return;
+    auto *surf_d = surface_data_from_resource(surface_res);
+    if (!surf_d || !surf_d->xdg_surface_res) return;
+    auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf_d->xdg_surface_res);
+    if (!xdg_d || !xdg_d->toplevel_res) return;
+    struct wl_array states;
+    wl_array_init(&states);
+    if (msg->state != 0) {
+        uint32_t *state_entry = (uint32_t *)wl_array_add(&states, sizeof(*state_entry));
+        if (state_entry) *state_entry = msg->state;
+    }
+    xdg_toplevel_send_configure(xdg_d->toplevel_res, (int32_t)msg->width,
+                                (int32_t)msg->height, &states);
+    wl_array_release(&states);
+    uint32_t serial = xwm_next_serial(state);
+    xdg_surface_send_configure(surf_d->xdg_surface_res, serial);
+    xdg_d->configured = true;
+}
+
+static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t serial)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    d->moving = true;
+    send_toplevel_configure(res, 0, 0, 0);
+    if (d->xdg_surface_res)
+        broadcast_surface_move(d->xdg_surface_res);
+}
+
+static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *,
+                             uint32_t serial, uint32_t edges)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    d->resizing = true;
+    d->resize_edges = edges;
+    send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_RESIZING);
+    if (d->xdg_surface_res)
+        broadcast_surface_resize(d->xdg_surface_res, edges);
+}
+
 static void toplevel_set_max_size(wl_client *, wl_resource *, int32_t, int32_t) {}
 static void toplevel_set_min_size(wl_client *, wl_resource *, int32_t, int32_t) {}
-static void toplevel_set_maximized(wl_client *, wl_resource *) {}
-static void toplevel_unset_maximized(wl_client *, wl_resource *) {}
+static void toplevel_set_maximized(wl_client *, wl_resource *res)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_MAXIMIZED);
+    if (d->xdg_surface_res)
+        broadcast_surface_maximize(d->xdg_surface_res);
+}
+static void toplevel_unset_maximized(wl_client *, wl_resource *res)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    send_toplevel_configure(res, 0, 0, 0);
+    if (d->xdg_surface_res)
+        broadcast_surface_unmaximize(d->xdg_surface_res);
+}
 static void toplevel_set_fullscreen(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_unset_fullscreen(wl_client *, wl_resource *) {}
 static void toplevel_set_minimized(wl_client *, wl_resource *) {}
@@ -412,6 +531,12 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res,
                   std::min((uint32_t)wl_resource_get_version(res), 6U), id);
     wl_resource_set_implementation(r, &xdg_surface_implementation, d,
                                    xdg_surface_resource_destroy);
+
+    if (d->surface_res) {
+        auto *surf_d = surface_data_from_resource(d->surface_res);
+        if (surf_d)
+            surf_d->xdg_surface_res = r;
+    }
 
     std::cout << "xdg_wm_base: get_xdg_surface" << std::endl;
 }

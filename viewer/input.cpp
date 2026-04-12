@@ -133,10 +133,13 @@ static void ptr_motion(void *data, struct wl_pointer *, uint32_t time,
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_button(void *data, struct wl_pointer *, uint32_t,
+static void ptr_button(void *data, struct wl_pointer *, uint32_t serial,
                         uint32_t time, uint32_t button, uint32_t state)
 {
     auto *ps = (PointerState *)data;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        ps->in->impl->last_button_serial = serial;
+    }
     xwm_input_ptr msg{};
     msg.surface_id  = ps->focused_surface_id;
     msg.event_type  = XWM_PTR_BUTTON;
@@ -195,6 +198,7 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
         auto *ps = new PointerState{ in, 0 };
         in->pointer = wl_seat_get_pointer(seat);
         in->impl->pointer = in->pointer;
+        in->impl->seat = seat;
         wl_pointer_add_listener(in->pointer, &ptr_listener, ps);
     }
 }

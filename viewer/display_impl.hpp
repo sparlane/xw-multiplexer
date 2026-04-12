@@ -7,6 +7,7 @@
 #include <vector>
 
 struct ViewerSurface;
+class ViewerConnection;
 
 // A popup overlay: pixel data composited onto the parent surface by the viewer.
 struct ViewerPopup {
@@ -26,12 +27,15 @@ struct ViewerDisplayImpl {
 
     // Pointer and cursor state
     struct wl_pointer    *pointer   = nullptr;
+    struct wl_seat       *seat      = nullptr;
     struct wl_surface    *cursor_surf = nullptr;
     struct wl_buffer     *cursor_buf  = nullptr;
     void                 *cursor_shm  = nullptr;
     size_t                cursor_size = 0;
     int                   cursor_fd   = -1;
     uint32_t              pointer_serial = 0;
+    uint32_t              last_button_serial = 0;
+    ViewerConnection     *conn       = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id
