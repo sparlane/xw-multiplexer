@@ -124,6 +124,14 @@ static void send_surface_snapshot(int fd, xwm_surface_data *surf)
     sn.popup_y    = surf->popup_y;
     xwm_send(fd, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn));
 
+    // XWM_MSG_SURFACE_TITLE if not empty
+    if (!surf->title.empty()) {
+        xwm_surface_title st{};
+        st.surface_id = sn.surface_id;
+        strncpy(st.title, surf->title.c_str(), sizeof(st.title) - 1);
+        xwm_send(fd, XWM_MSG_SURFACE_TITLE, &st, sizeof(st));
+    }
+
     // XWM_MSG_FRAME
     uint32_t pixel_bytes = (uint32_t)surf->snapshot.size();
     xwm_frame fr{};
@@ -509,6 +517,22 @@ void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
         auto &v = sess->viewers[i];
         if (v.dead) continue;
         if (!xwm_send(v.fd, XWM_MSG_SURFACE_DEL, &sd, sizeof(sd)))
+            viewer_disconnect(sess, i);
+    }
+}
+
+void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, const char *title)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+
+    xwm_surface_title st{ surface_id };
+    strncpy(st.title, title, sizeof(st.title) - 1);
+
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        auto &v = sess->viewers[i];
+        if (v.dead) continue;
+        if (!xwm_send(v.fd, XWM_MSG_SURFACE_TITLE, &st, sizeof(st)))
             viewer_disconnect(sess, i);
     }
 }

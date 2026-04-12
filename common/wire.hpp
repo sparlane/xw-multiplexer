@@ -23,6 +23,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_DEL = 0x11,  // server→viewer: surface gone
     XWM_MSG_FRAME       = 0x12,  // server→viewer: frame update
     XWM_MSG_CURSOR      = 0x13,  // server→viewer: cursor image + hotspot
+    XWM_MSG_SURFACE_TITLE = 0x14, // server→viewer: surface title changed
     XWM_MSG_INPUT_KEY   = 0x20,  // viewer→server: key event
     XWM_MSG_INPUT_PTR   = 0x21,  // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK  = 0x30,  // viewer→server: viewer is ready
@@ -134,6 +135,14 @@ struct __attribute__((packed)) xwm_input_ptr {
     int32_t  y;
     uint32_t button;            // for BUTTON events (Linux BTN_*)
     uint32_t button_state;      // WL_POINTER_BUTTON_STATE_*
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_TITLE payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_title {
+    uint32_t surface_id;
+    char     title[256]; // null-terminated UTF-8
 };
 
 // ---------------------------------------------------------------------------

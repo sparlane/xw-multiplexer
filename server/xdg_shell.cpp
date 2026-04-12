@@ -2,6 +2,7 @@
 #include "state.hpp"
 #include "seat.hpp"
 #include "compositor.hpp"
+#include "session.hpp"
 #include "../xdg-shell-server.h"
 #include <wayland-server.h>
 #include <algorithm>
@@ -74,6 +75,17 @@ static const struct xdg_positioner_interface positioner_implementation = {
 };
 
 // ---------------------------------------------------------------------------
+// xdg_surface data (defined here so xdg_toplevel handlers can access it)
+// ---------------------------------------------------------------------------
+
+struct xdg_surface_data {
+    wl_resource  *surface_res;   // underlying wl_surface
+    wl_resource  *toplevel_res;  // if role is toplevel
+    xwm_state    *state;
+    bool          configured;
+};
+
+// ---------------------------------------------------------------------------
 // xdg_toplevel
 // ---------------------------------------------------------------------------
 
@@ -89,6 +101,13 @@ static void toplevel_destroy(wl_client *, wl_resource *res)
 static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 {
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (surf) {
+        surf->title = title;
+        session_surface_set_title(surf->state, (uint32_t)(uintptr_t)sd->surface_res, title);
+    }
     std::cout << "xdg_toplevel: title=" << title << std::endl;
 }
 static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
@@ -134,13 +153,6 @@ static const struct xdg_toplevel_interface toplevel_implementation = {
 // ---------------------------------------------------------------------------
 // xdg_surface
 // ---------------------------------------------------------------------------
-
-struct xdg_surface_data {
-    wl_resource  *surface_res;   // underlying wl_surface
-    wl_resource  *toplevel_res;  // if role is toplevel
-    xwm_state    *state;
-    bool          configured;
-};
 
 static void xdg_surface_destroy(wl_client *, wl_resource *res)
 {
