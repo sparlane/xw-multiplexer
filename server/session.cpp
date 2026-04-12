@@ -319,6 +319,10 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
             seat_send_pointer_button(sess->state, p->time_ms,
                                      p->button, p->button_state);
             break;
+        case XWM_PTR_AXIS:
+            seat_send_pointer_axis(sess->state, p->time_ms,
+                                   p->button, (wl_fixed_t)p->x);
+            break;
         default:
             break;
         }

@@ -239,6 +239,15 @@ void seat_send_pointer_leave(struct xwm_state *state, uint32_t surface_id)
         wl_pointer_send_frame(state->pointer_resource);
 }
 
+void seat_send_pointer_axis(struct xwm_state *state, uint32_t time_ms,
+                             uint32_t axis, wl_fixed_t value)
+{
+    if (!state->pointer_resource) return;
+    wl_pointer_send_axis(state->pointer_resource, time_ms, axis, value);
+    if (wl_resource_get_version(state->pointer_resource) >= 5)
+        wl_pointer_send_frame(state->pointer_resource);
+}
+
 void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms,
                                wl_fixed_t sx, wl_fixed_t sy)
 {

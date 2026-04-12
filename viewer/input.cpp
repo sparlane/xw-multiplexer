@@ -146,8 +146,19 @@ static void ptr_button(void *data, struct wl_pointer *, uint32_t,
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_axis(void *, struct wl_pointer *, uint32_t, uint32_t,
-                      wl_fixed_t) {}
+static void ptr_axis(void *data, struct wl_pointer *, uint32_t time,
+                      uint32_t axis, wl_fixed_t value)
+{
+    auto *ps = (PointerState *)data;
+    xwm_input_ptr msg{};
+    msg.surface_id  = ps->focused_surface_id;
+    msg.event_type  = XWM_PTR_AXIS;
+    msg.time_ms     = time;
+    msg.button      = axis;   // repurpose: 0=vertical, 1=horizontal
+    msg.x           = value;  // wl_fixed_t scroll amount
+    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+}
+
 static void ptr_frame(void *, struct wl_pointer *) {}
 static void ptr_axis_source(void *, struct wl_pointer *, uint32_t) {}
 static void ptr_axis_stop(void *, struct wl_pointer *, uint32_t, uint32_t) {}
