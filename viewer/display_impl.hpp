@@ -15,6 +15,8 @@ struct ViewerDisplayImpl {
     struct xdg_wm_base   *wm_base   = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
+    // reverse map: real-compositor wl_surface* → XWM surface_id
+    std::unordered_map<struct wl_surface *, uint32_t> wl_to_xwm_id;
 
     bool running = false;
 };

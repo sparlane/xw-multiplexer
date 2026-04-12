@@ -96,7 +96,12 @@ static void ptr_enter(void *data, struct wl_pointer *, uint32_t,
                        struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y)
 {
     auto *ps = (PointerState *)data;
-    ps->focused_surface_id = (uint32_t)(uintptr_t)surf;
+
+    // Translate the real-compositor wl_surface* to the XWM surface_id
+    auto &map = ps->in->impl->wl_to_xwm_id;
+    auto it = map.find(surf);
+    if (it == map.end()) return; // not one of our surfaces
+    ps->focused_surface_id = it->second;
 
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;

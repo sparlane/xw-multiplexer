@@ -275,6 +275,13 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         if (payload.size() < sizeof(xwm_input_ptr)) break;
         auto *p = (const xwm_input_ptr *)payload.data();
         switch ((xwm_ptr_event)p->event_type) {
+        case XWM_PTR_ENTER:
+            seat_send_pointer_enter(sess->state, p->surface_id,
+                                    (wl_fixed_t)p->x, (wl_fixed_t)p->y);
+            break;
+        case XWM_PTR_LEAVE:
+            seat_send_pointer_leave(sess->state, p->surface_id);
+            break;
         case XWM_PTR_MOTION:
             seat_send_pointer_motion(sess->state, p->time_ms,
                                      (wl_fixed_t)p->x, (wl_fixed_t)p->y);

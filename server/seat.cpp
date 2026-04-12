@@ -1,5 +1,6 @@
 #include "seat.hpp"
 #include "state.hpp"
+#include "compositor.hpp"
 #include <wayland-server.h>
 #include <xkbcommon/xkbcommon.h>
 #include <sys/mman.h>
@@ -176,6 +177,40 @@ void seat_send_modifiers(struct xwm_state *state, uint32_t depressed,
     uint32_t serial = xwm_next_serial(state);
     wl_keyboard_send_modifiers(state->keyboard_resource, serial,
                                depressed, latched, locked, group);
+}
+
+static struct wl_resource *find_surface_by_id(struct xwm_state *state,
+                                               uint32_t surface_id)
+{
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link) {
+        if ((uint32_t)(uintptr_t)surf->self == surface_id)
+            return surf->self;
+    }
+    return nullptr;
+}
+
+void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id,
+                              wl_fixed_t sx, wl_fixed_t sy)
+{
+    if (!state->pointer_resource) return;
+    struct wl_resource *surface = find_surface_by_id(state, surface_id);
+    if (!surface) return;
+    uint32_t serial = xwm_next_serial(state);
+    wl_pointer_send_enter(state->pointer_resource, serial, surface, sx, sy);
+    if (wl_resource_get_version(state->pointer_resource) >= 5)
+        wl_pointer_send_frame(state->pointer_resource);
+}
+
+void seat_send_pointer_leave(struct xwm_state *state, uint32_t surface_id)
+{
+    if (!state->pointer_resource) return;
+    struct wl_resource *surface = find_surface_by_id(state, surface_id);
+    if (!surface) return;
+    uint32_t serial = xwm_next_serial(state);
+    wl_pointer_send_leave(state->pointer_resource, serial, surface);
+    if (wl_resource_get_version(state->pointer_resource) >= 5)
+        wl_pointer_send_frame(state->pointer_resource);
 }
 
 void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms,

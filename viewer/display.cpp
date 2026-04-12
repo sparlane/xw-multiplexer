@@ -179,6 +179,8 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
         delete vs;
         return nullptr;
     }
+
+    impl->wl_to_xwm_id[vs->wl_surf] = vs->id;
     return vs;
 }
 
@@ -303,6 +305,7 @@ void ViewerDisplay::run(ViewerConnection &conn)
             auto *sd = (const xwm_surface_del *)payload.data();
             auto it = impl_->surfaces.find(sd->surface_id);
             if (it != impl_->surfaces.end()) {
+                impl_->wl_to_xwm_id.erase(it->second->wl_surf);
                 vs_destroy(it->second);
                 impl_->surfaces.erase(it);
             }
