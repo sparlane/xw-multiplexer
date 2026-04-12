@@ -119,8 +119,10 @@ static void send_surface_snapshot(int fd, xwm_surface_data *surf)
     // Build combined payload: frame header + pixel data
     std::vector<uint8_t> payload(sizeof(fr) + pixel_bytes);
     memcpy(payload.data(), &fr, sizeof(fr));
-    memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), pixel_bytes);
-    xwm_send(fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size());
+    if (pixel_bytes > 0)
+        memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), pixel_bytes);
+    if (!xwm_send(fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
+        return;
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +421,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
                 fr.pixel_data_bytes = raw_bytes;
                 std::vector<uint8_t> payload(sizeof(fr) + raw_bytes);
                 memcpy(payload.data(), &fr, sizeof(fr));
-                memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
+                if (raw_bytes > 0)
+                    memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
                 if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
                     viewer_disconnect(sess, i);
             } else {
@@ -427,7 +430,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
                 fr.pixel_data_bytes = (uint32_t)zlib_data.size();
                 std::vector<uint8_t> payload(sizeof(fr) + zlib_data.size());
                 memcpy(payload.data(), &fr, sizeof(fr));
-                memcpy(payload.data() + sizeof(fr), zlib_data.data(), zlib_data.size());
+                if (!zlib_data.empty())
+                    memcpy(payload.data() + sizeof(fr), zlib_data.data(), zlib_data.size());
                 if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
                     viewer_disconnect(sess, i);
             }
@@ -436,7 +440,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
             fr.pixel_data_bytes = raw_bytes;
             std::vector<uint8_t> payload(sizeof(fr) + raw_bytes);
             memcpy(payload.data(), &fr, sizeof(fr));
-            memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
+            if (raw_bytes > 0)
+                memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
             if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
                 viewer_disconnect(sess, i);
         }
