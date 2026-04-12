@@ -75,9 +75,15 @@ static void toplevel_close(void *data, struct xdg_toplevel *)
     auto *impl = (ViewerDisplayImpl *)data;
     impl->running = false;
 }
+static void toplevel_configure_bounds(void *, struct xdg_toplevel *,
+                                       int32_t, int32_t) {}
+static void toplevel_wm_capabilities(void *, struct xdg_toplevel *,
+                                      struct wl_array *) {}
 static const struct xdg_toplevel_listener toplevel_listener = {
-    .configure = toplevel_configure,
-    .close     = toplevel_close,
+    .configure        = toplevel_configure,
+    .close            = toplevel_close,
+    .configure_bounds = toplevel_configure_bounds,
+    .wm_capabilities  = toplevel_wm_capabilities,
 };
 
 // ---------------------------------------------------------------------------
