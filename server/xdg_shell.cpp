@@ -176,17 +176,32 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
         seat_set_keyboard_focus(d->state, d->surface_res);
 }
 
+// ---------------------------------------------------------------------------
+// xdg_popup — minimal stub; enough to not crash on grab/destroy/reposition
+// ---------------------------------------------------------------------------
+
+static void popup_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+static void popup_grab(wl_client *, wl_resource *, wl_resource *, uint32_t) {}
+static void popup_reposition(wl_client *, wl_resource *, wl_resource *, uint32_t) {}
+
+static const struct xdg_popup_interface popup_implementation = {
+    .destroy    = popup_destroy,
+    .grab       = popup_grab,
+    .reposition = popup_reposition,
+};
+
 static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
                                    wl_resource *parent, wl_resource *positioner)
 {
-    // Basic popup stub: create resource but send minimal configure
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
     (void)parent; (void)positioner;
 
     auto *popup_res = wl_resource_create(client, &xdg_popup_interface,
                           std::min((uint32_t)wl_resource_get_version(res), 6U), id);
-    // minimal implementation — no events for now; will be fleshed out in milestone 6
-    wl_resource_set_implementation(popup_res, nullptr, nullptr, nullptr);
+    wl_resource_set_implementation(popup_res, &popup_implementation, nullptr, nullptr);
 
     xdg_popup_send_configure(popup_res, 0, 0, 1, 1);
     uint32_t serial = xwm_next_serial(d->state);
