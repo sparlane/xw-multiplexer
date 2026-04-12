@@ -5,4 +5,5 @@ xw-view
 xdg-shell-server.*
 xdg-shell-client.*
 tests/test_client
+tests/test_viewer_connect
 
