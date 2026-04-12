@@ -38,6 +38,9 @@ struct ViewerSurface {
 
     bool configured;
     bool needs_resize; // true when width/height changed
+
+    // Clean pixel snapshot from the server (before popup compositing)
+    std::vector<uint8_t> clean_pixels;
 };
 
 // ViewerDisplayImpl is defined in display_impl.hpp
@@ -152,6 +155,63 @@ static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs,
 }
 
 // ---------------------------------------------------------------------------
+// Alpha-blit src onto dst at offset (ox, oy), clipped to dst bounds.
+// Both buffers are ARGB8888.
+// ---------------------------------------------------------------------------
+static void alpha_blit(uint32_t *dst, int dst_w, int dst_h,
+                        const uint32_t *src, int src_w, int src_h,
+                        int ox, int oy)
+{
+    for (int sy = 0; sy < src_h; ++sy) {
+        int dy = oy + sy;
+        if (dy < 0 || dy >= dst_h) continue;
+        for (int sx = 0; sx < src_w; ++sx) {
+            int dx = ox + sx;
+            if (dx < 0 || dx >= dst_w) continue;
+            uint32_t s = src[sy * src_w + sx];
+            uint32_t a = (s >> 24) & 0xFF;
+            if (a == 0xFF) {
+                dst[dy * dst_w + dx] = s;
+            } else if (a > 0) {
+                uint32_t d = dst[dy * dst_w + dx];
+                uint32_t rb = ((s & 0x00FF00FFu) * a + (d & 0x00FF00FFu) * (255 - a)) >> 8;
+                uint32_t g  = ((s & 0x0000FF00u) * a + (d & 0x0000FF00u) * (255 - a)) >> 8;
+                dst[dy * dst_w + dx] = 0xFF000000u
+                                     | (rb & 0x00FF00FFu)
+                                     | (g  & 0x0000FF00u);
+            }
+        }
+    }
+}
+
+// Composite clean_pixels + all popups for this surface, then commit to Wayland.
+static void vs_composite_and_render(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (vs->clean_pixels.empty() || !vs->shm_data) return;
+
+    // Start from clean (popup-free) pixels
+    memcpy(vs->shm_data, vs->clean_pixels.data(),
+           std::min(vs->clean_pixels.size(), vs->shm_size));
+
+    // Overlay each popup whose parent is this surface
+    uint32_t *dst = (uint32_t *)vs->shm_data;
+    for (auto &[pid, pop] : impl->popups) {
+        if (pop.parent_id != vs->id) continue;
+        if (pop.pixels.empty()) continue;
+        alpha_blit(dst, (int)vs->width, (int)vs->height,
+                   (const uint32_t *)pop.pixels.data(),
+                   (int)pop.width, (int)pop.height,
+                   pop.x, pop.y);
+    }
+
+    wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
+    wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
+    wl_surface_commit(vs->wl_surf);
+    wl_display_flush(impl->display);
+}
+
+
+// ---------------------------------------------------------------------------
 // Create a viewer window for a new surface
 // ---------------------------------------------------------------------------
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
@@ -207,13 +267,11 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs,
         if (!vs_alloc_shm(impl, vs, fr.width, fr.height)) return;
     }
 
-    memcpy(vs->shm_data, pixels, fr.pixel_data_bytes < vs->shm_size
-                                 ? fr.pixel_data_bytes : vs->shm_size);
+    // Store clean (popup-free) pixels then composite popups on top
+    size_t pixel_bytes = std::min((size_t)fr.pixel_data_bytes, vs->shm_size);
+    vs->clean_pixels.assign(pixels, pixels + pixel_bytes);
 
-    wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
-    wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
-    wl_surface_commit(vs->wl_surf);
-    wl_display_flush(impl->display);
+    vs_composite_and_render(impl, vs);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,15 +401,44 @@ void ViewerDisplay::run(ViewerConnection &conn)
             break;
         }
         case XWM_MSG_SURFACE_NEW: {
+            if (payload.size() < sizeof(xwm_surface_new)) break;
             auto *sn = (const xwm_surface_new *)payload.data();
-            std::cout << "xw-view: new surface id=" << sn->surface_id
-                      << " " << sn->width << "x" << sn->height << "\n";
-            auto *vs = vs_create(impl_, *sn);
-            if (vs) impl_->surfaces[sn->surface_id] = vs;
+            if (sn->role == XWM_SURFACE_ROLE_POPUP) {
+                // Create a popup overlay — not a separate window
+                ViewerPopup pop{};
+                pop.id        = sn->surface_id;
+                pop.parent_id = sn->parent_id;
+                pop.x         = sn->popup_x;
+                pop.y         = sn->popup_y;
+                pop.width     = sn->width;
+                pop.height    = sn->height;
+                impl_->popups[sn->surface_id] = std::move(pop);
+                std::cout << "xw-view: new popup id=" << sn->surface_id
+                          << " parent=" << sn->parent_id
+                          << " at " << sn->popup_x << "," << sn->popup_y << "\n";
+            } else {
+                std::cout << "xw-view: new surface id=" << sn->surface_id
+                         << " " << sn->width << "x" << sn->height << "\n";
+                auto *vs = vs_create(impl_, *sn);
+                if (vs) {
+                    impl_->surfaces[sn->surface_id] = vs;
+                }
+            }
             break;
         }
         case XWM_MSG_SURFACE_DEL: {
             auto *sd = (const xwm_surface_del *)payload.data();
+            // Check popups first
+            auto pop_it = impl_->popups.find(sd->surface_id);
+            if (pop_it != impl_->popups.end()) {
+                uint32_t parent_id = pop_it->second.parent_id;
+                impl_->popups.erase(pop_it);
+                // Re-render parent without this popup
+                auto parent_it = impl_->surfaces.find(parent_id);
+                if (parent_it != impl_->surfaces.end())
+                   vs_composite_and_render(impl_, parent_it->second);
+                break;
+            }
             auto it = impl_->surfaces.find(sd->surface_id);
             if (it != impl_->surfaces.end()) {
                 impl_->wl_to_xwm_id.erase(it->second->wl_surf);
@@ -379,6 +466,20 @@ void ViewerDisplay::run(ViewerConnection &conn)
                 pixels = decompressed.data();
             }
 
+            // Popup frame: update popup pixels and re-render parent
+            auto pop_it = impl_->popups.find(fr->surface_id);
+            if (pop_it != impl_->popups.end()) {
+                auto &pop = pop_it->second;
+                pop.width  = fr->width;
+                pop.height = fr->height;
+                pop.pixels.assign(pixels, pixels + fr->width * fr->height * 4);
+                auto parent_it = impl_->surfaces.find(pop.parent_id);
+                if (parent_it != impl_->surfaces.end())
+                    vs_composite_and_render(impl_, parent_it->second);
+                break;
+            }
+
+            // Toplevel frame
             auto it = impl_->surfaces.find(fr->surface_id);
             if (it == impl_->surfaces.end()) {
                 xwm_surface_new sn{ fr->surface_id, fr->width, fr->height, fr->format };

@@ -4,8 +4,18 @@
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
 #include <unordered_map>
+#include <vector>
 
 struct ViewerSurface;
+
+// A popup overlay: pixel data composited onto the parent surface by the viewer.
+struct ViewerPopup {
+    uint32_t id;
+    uint32_t parent_id;
+    int32_t  x, y;
+    uint32_t width, height;
+    std::vector<uint8_t> pixels; // ARGB8888
+};
 
 struct ViewerDisplayImpl {
     struct wl_display    *display   = nullptr;
@@ -26,6 +36,8 @@ struct ViewerDisplayImpl {
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id
     std::unordered_map<struct wl_surface *, uint32_t> wl_to_xwm_id;
+    // Popup overlays keyed by server surface_id
+    std::unordered_map<uint32_t, ViewerPopup> popups;
 
     bool running = false;
 };
