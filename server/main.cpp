@@ -3,6 +3,7 @@
 #include "output.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
+#include "session.hpp"
 #include <wayland-server.h>
 #include <iostream>
 #include <cstdlib>
@@ -60,6 +61,13 @@ int main(int argc, char *argv[])
 
     // Data device manager stub (GTK binds this but we don't need it yet)
     wl_global_create(display, &wl_data_device_manager_interface, 3, state, ddm_bind);
+
+    // Session manager: viewer socket (separate from Wayland socket)
+    const char *sess_name = socket_name ? socket_name : socket;
+    if (!session_init(state, sess_name)) {
+        std::cerr << "xw-server: failed to create viewer socket\n";
+        // Non-fatal: continue without viewer support
+    }
 
     std::cout << "xw-server running, waiting for clients...\n";
     wl_display_run(display);

@@ -1,4 +1,5 @@
-PC_FILES := wayland-server xkbcommon pixman-1
+PC_FILES        := wayland-server xkbcommon pixman-1
+PC_FILES_VIEWER := wayland-client
 
 CC  := gcc
 CXX := g++
@@ -7,7 +8,10 @@ BASE_FLAGS := -O2 -g -ggdb -Wall -Werror -fsanitize=undefined \
               $(shell pkg-config --cflags $(PC_FILES))
 CFLAGS     := $(BASE_FLAGS)
 CXXFLAGS   := $(BASE_FLAGS) -std=c++17
-LIBS       := $(shell pkg-config --libs $(PC_FILES))
+LIBS            := $(shell pkg-config --libs $(PC_FILES))
+CXXFLAGS_VIEWER := $(BASE_FLAGS) -std=c++17 \
+                   $(shell pkg-config --cflags $(PC_FILES_VIEWER))
+LIBS_VIEWER     := $(shell pkg-config --libs $(PC_FILES_VIEWER))
 
 # Generated protocol files (kept at repo root for simplicity)
 GEN_SERVER_C := xdg-shell-server.c
@@ -36,14 +40,26 @@ SERVER_SRCS := server/main.cpp \
                server/compositor.cpp \
                server/output.cpp \
                server/seat.cpp \
-               server/xdg_shell.cpp
+               server/xdg_shell.cpp \
+               server/session.cpp
+
+# Viewer sources
+VIEWER_SRCS := viewer/main.cpp \
+               viewer/connection.cpp \
+               viewer/display.cpp
+
+VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 
 SERVER_OBJS := $(SERVER_SRCS:.cpp=.o) $(GEN_SERVER_C:.c=.o)
 
-# Server objects need the generated server header
+# Server objects need the server header; viewer objects need the client header
 $(SERVER_SRCS:.cpp=.o) xdg-shell-server.o: $(GEN_SERVER_H)
+$(VIEWER_SRCS:.cpp=.o) xdg-shell-client.o: $(GEN_CLIENT_H)
 
-# Pattern rules
+# Pattern rules — viewer uses wayland-client flags, server uses wayland-server
+viewer/%.o: viewer/%.cpp
+	$(CXX) $(CXXFLAGS_VIEWER) -I. -c $< -o $@
+
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -I. -c $< -o $@
 
@@ -55,7 +71,10 @@ xw-server: $(SERVER_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(LIBS)
 
 
-all: xw-server
+xw-view: $(VIEWER_OBJS)
+	$(CXX) $(CXXFLAGS_VIEWER) -o $@ $^ $(LIBS_VIEWER)
+
+all: xw-server xw-view
 
 # Minimal test client (plain C, wayland-client only)
 PC_CLIENT := wayland-client
@@ -77,6 +96,7 @@ check: xw-server tests/test_client
 
 clean:
 	rm -f $(SERVER_OBJS) xw-server \
+	      $(VIEWER_OBJS) xw-view \
 	      tests/test_client.o tests/test_client \
 	      $(GEN_C) $(GEN_H)
 

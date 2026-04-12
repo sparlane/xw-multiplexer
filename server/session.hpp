@@ -1,0 +1,20 @@
+#pragma once
+
+#include <stdint.h>
+
+struct xwm_state;
+struct xwm_surface_data;
+
+// Initialise the viewer socket and integrate it into the wl_event_loop.
+// name: short session name used in the socket path (e.g. "0").
+bool session_init(struct xwm_state *state, const char *name);
+
+// Called from compositor.cpp after every surface commit with a fresh snapshot.
+void session_broadcast_frame(struct xwm_state *state,
+                             struct xwm_surface_data *surf);
+
+// Called when a surface is destroyed.
+void session_surface_removed(struct xwm_state *state, uint32_t surface_id);
+
+// Returns the viewer socket path (for display to the user).
+const char *session_socket_path(struct xwm_state *state);

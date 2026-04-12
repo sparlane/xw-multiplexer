@@ -1,5 +1,6 @@
 #include "compositor.hpp"
 #include "state.hpp"
+#include "session.hpp"
 #include <wayland-server.h>
 #include <string.h>
 #include <iostream>
@@ -125,6 +126,10 @@ static void surface_commit(wl_client *, wl_resource *res)
         }
     }
 
+    // Broadcast the new snapshot to all attached viewers
+    if (d->state && !d->snapshot.empty())
+        session_broadcast_frame(d->state, d);
+
     // Fire frame callback
     if (frame_cb) {
         struct timespec ts;
@@ -151,6 +156,7 @@ void surface_resource_destroy(wl_resource *res)
     if (!d) return;
 
     if (d->state) {
+        session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
         wl_list_remove(&d->link);
     }
     if (d->pending.frame_callback)
