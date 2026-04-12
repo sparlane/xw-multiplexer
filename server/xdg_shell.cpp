@@ -1,0 +1,286 @@
+#include "xdg_shell.hpp"
+#include "state.hpp"
+#include "../xdg-shell-server.h"
+#include <wayland-server.h>
+#include <algorithm>
+#include <iostream>
+
+// ---------------------------------------------------------------------------
+// xdg_positioner — stores geometry values, no computation yet
+// ---------------------------------------------------------------------------
+
+struct xdg_positioner_data {
+    int32_t  width, height;
+    int32_t  anchor_rect_x, anchor_rect_y, anchor_rect_w, anchor_rect_h;
+    uint32_t anchor, gravity, constraint_adjustment;
+    int32_t  offset_x, offset_y;
+};
+
+static void positioner_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+static void positioner_set_size(wl_client *, wl_resource *res, int32_t w, int32_t h)
+{
+    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->width = w; d->height = h;
+}
+static void positioner_set_anchor_rect(wl_client *, wl_resource *res,
+    int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->anchor_rect_x = x; d->anchor_rect_y = y;
+    d->anchor_rect_w = w; d->anchor_rect_h = h;
+}
+static void positioner_set_anchor(wl_client *, wl_resource *res, uint32_t anchor)
+{
+    ((xdg_positioner_data *)wl_resource_get_user_data(res))->anchor = anchor;
+}
+static void positioner_set_gravity(wl_client *, wl_resource *res, uint32_t gravity)
+{
+    ((xdg_positioner_data *)wl_resource_get_user_data(res))->gravity = gravity;
+}
+static void positioner_set_constraint_adjustment(wl_client *, wl_resource *res, uint32_t ca)
+{
+    ((xdg_positioner_data *)wl_resource_get_user_data(res))->constraint_adjustment = ca;
+}
+static void positioner_set_offset(wl_client *, wl_resource *res, int32_t x, int32_t y)
+{
+    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->offset_x = x; d->offset_y = y;
+}
+static void positioner_set_reactive(wl_client *, wl_resource *) {}
+static void positioner_set_parent_size(wl_client *, wl_resource *, int32_t, int32_t) {}
+static void positioner_set_parent_configure(wl_client *, wl_resource *, uint32_t) {}
+
+static void positioner_resource_destroy(wl_resource *res)
+{
+    free(wl_resource_get_user_data(res));
+}
+
+static const struct xdg_positioner_interface positioner_implementation = {
+    .destroy                   = positioner_destroy,
+    .set_size                  = positioner_set_size,
+    .set_anchor_rect           = positioner_set_anchor_rect,
+    .set_anchor                = positioner_set_anchor,
+    .set_gravity               = positioner_set_gravity,
+    .set_constraint_adjustment = positioner_set_constraint_adjustment,
+    .set_offset                = positioner_set_offset,
+    .set_reactive              = positioner_set_reactive,
+    .set_parent_size           = positioner_set_parent_size,
+    .set_parent_configure      = positioner_set_parent_configure,
+};
+
+// ---------------------------------------------------------------------------
+// xdg_toplevel
+// ---------------------------------------------------------------------------
+
+struct xdg_toplevel_data {
+    wl_resource *toplevel_res;
+    wl_resource *xdg_surface_res; // parent xdg_surface
+};
+
+static void toplevel_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
+static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
+{
+    std::cout << "xdg_toplevel: title=" << title << std::endl;
+}
+static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
+{
+    std::cout << "xdg_toplevel: app_id=" << app_id << std::endl;
+}
+static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,
+                                       uint32_t, int32_t, int32_t) {}
+static void toplevel_move(wl_client *, wl_resource *, wl_resource *, uint32_t) {}
+static void toplevel_resize(wl_client *, wl_resource *, wl_resource *,
+                             uint32_t, uint32_t) {}
+static void toplevel_set_max_size(wl_client *, wl_resource *, int32_t, int32_t) {}
+static void toplevel_set_min_size(wl_client *, wl_resource *, int32_t, int32_t) {}
+static void toplevel_set_maximized(wl_client *, wl_resource *) {}
+static void toplevel_unset_maximized(wl_client *, wl_resource *) {}
+static void toplevel_set_fullscreen(wl_client *, wl_resource *, wl_resource *) {}
+static void toplevel_unset_fullscreen(wl_client *, wl_resource *) {}
+static void toplevel_set_minimized(wl_client *, wl_resource *) {}
+
+static void toplevel_resource_destroy(wl_resource *res)
+{
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    free(d);
+}
+
+static const struct xdg_toplevel_interface toplevel_implementation = {
+    .destroy            = toplevel_destroy,
+    .set_parent         = toplevel_set_parent,
+    .set_title          = toplevel_set_title,
+    .set_app_id         = toplevel_set_app_id,
+    .show_window_menu   = toplevel_show_window_menu,
+    .move               = toplevel_move,
+    .resize             = toplevel_resize,
+    .set_max_size       = toplevel_set_max_size,
+    .set_min_size       = toplevel_set_min_size,
+    .set_maximized      = toplevel_set_maximized,
+    .unset_maximized    = toplevel_unset_maximized,
+    .set_fullscreen     = toplevel_set_fullscreen,
+    .unset_fullscreen   = toplevel_unset_fullscreen,
+    .set_minimized      = toplevel_set_minimized,
+};
+
+// ---------------------------------------------------------------------------
+// xdg_surface
+// ---------------------------------------------------------------------------
+
+struct xdg_surface_data {
+    wl_resource  *surface_res;   // underlying wl_surface
+    wl_resource  *toplevel_res;  // if role is toplevel
+    xwm_state    *state;
+    bool          configured;
+};
+
+static void xdg_surface_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32_t id)
+{
+    auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
+
+    auto *tl_data = (xdg_toplevel_data *)calloc(1, sizeof(xdg_toplevel_data));
+    auto *tl_res = wl_resource_create(client, &xdg_toplevel_interface,
+                       std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(tl_res, &toplevel_implementation,
+                                   tl_data, toplevel_resource_destroy);
+    tl_data->toplevel_res    = tl_res;
+    tl_data->xdg_surface_res = res;
+    d->toplevel_res          = tl_res;
+
+    // Send configure handshake: width=0,height=0 means client picks its own size
+    struct wl_array states;
+    wl_array_init(&states);
+    xdg_toplevel_send_configure(tl_res, 0, 0, &states);
+    wl_array_release(&states);
+
+    uint32_t serial = xwm_next_serial(d->state);
+    xdg_surface_send_configure(res, serial);
+    d->configured = true;
+
+    std::cout << "xdg_toplevel: created, configure serial=" << serial << std::endl;
+}
+
+static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
+                                   wl_resource *parent, wl_resource *positioner)
+{
+    // Basic popup stub: create resource but send minimal configure
+    auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
+    (void)parent; (void)positioner;
+
+    auto *popup_res = wl_resource_create(client, &xdg_popup_interface,
+                          std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    // minimal implementation — no events for now; will be fleshed out in milestone 6
+    wl_resource_set_implementation(popup_res, nullptr, nullptr, nullptr);
+
+    xdg_popup_send_configure(popup_res, 0, 0, 1, 1);
+    uint32_t serial = xwm_next_serial(d->state);
+    xdg_surface_send_configure(res, serial);
+    std::cout << "xdg_popup: created (stub), configure serial=" << serial << std::endl;
+}
+
+static void xdg_surface_set_window_geometry(wl_client *, wl_resource *,
+    int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    std::cout << "xdg_surface.set_window_geometry " << x << "," << y
+              << " " << w << "x" << h << std::endl;
+}
+
+static void xdg_surface_ack_configure(wl_client *, wl_resource *res, uint32_t serial)
+{
+    std::cout << "xdg_surface.ack_configure serial=" << serial << std::endl;
+}
+
+static void xdg_surface_resource_destroy(wl_resource *res)
+{
+    auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
+    free(d);
+}
+
+static const struct xdg_surface_interface xdg_surface_implementation = {
+    .destroy             = xdg_surface_destroy,
+    .get_toplevel        = xdg_surface_get_toplevel,
+    .get_popup           = xdg_surface_get_popup,
+    .set_window_geometry = xdg_surface_set_window_geometry,
+    .ack_configure       = xdg_surface_ack_configure,
+};
+
+// ---------------------------------------------------------------------------
+// xdg_wm_base
+// ---------------------------------------------------------------------------
+
+static void wm_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static void wm_create_positioner(wl_client *client, wl_resource *res, uint32_t id)
+{
+    auto *d = (xdg_positioner_data *)calloc(1, sizeof(xdg_positioner_data));
+    auto *r = wl_resource_create(client, &xdg_positioner_interface,
+                  std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(r, &positioner_implementation, d,
+                                   positioner_resource_destroy);
+}
+
+static void wm_get_xdg_surface(wl_client *client, wl_resource *res,
+                                uint32_t id, wl_resource *surface)
+{
+    if (wl_resource_get_client(surface) != client) {
+        wl_resource_post_error(res, XDG_WM_BASE_ERROR_INVALID_SURFACE_STATE,
+                               "surface belongs to another client");
+        return;
+    }
+
+    xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
+
+    auto *d = (xdg_surface_data *)calloc(1, sizeof(xdg_surface_data));
+    d->surface_res = surface;
+    d->state       = state;
+
+    auto *r = wl_resource_create(client, &xdg_surface_interface,
+                  std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(r, &xdg_surface_implementation, d,
+                                   xdg_surface_resource_destroy);
+
+    std::cout << "xdg_wm_base: get_xdg_surface" << std::endl;
+}
+
+static void wm_pong(wl_client *, wl_resource *, uint32_t serial)
+{
+    std::cout << "xdg_wm_base: pong serial=" << serial << std::endl;
+}
+
+static const struct xdg_wm_base_interface wm_implementation = {
+    .destroy         = wm_destroy,
+    .create_positioner = wm_create_positioner,
+    .get_xdg_surface = wm_get_xdg_surface,
+    .pong            = wm_pong,
+};
+
+static void xdg_wm_base_bind(wl_client *client, void *data,
+                              uint32_t version, uint32_t id)
+{
+    xwm_state *state = (xwm_state *)data;
+
+    uint32_t v = std::min(version, 6u);
+    auto *res = wl_resource_create(client, &xdg_wm_base_interface, v, id);
+    wl_resource_set_implementation(res, &wm_implementation, state, nullptr);
+
+    std::cout << "xdg_wm_base: bound version=" << v << std::endl;
+}
+
+void xdg_shell_global_create(struct xwm_state *state)
+{
+    wl_global_create(state->display, &xdg_wm_base_interface, 6, state, xdg_wm_base_bind);
+}

@@ -1,0 +1,209 @@
+#include "seat.hpp"
+#include "state.hpp"
+#include <wayland-server.h>
+#include <xkbcommon/xkbcommon.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <string.h>
+#include <algorithm>
+#include <iostream>
+
+// ---------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------
+
+static int create_keymap_fd(size_t *size_out)
+{
+    struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!ctx) return -1;
+
+    struct xkb_rule_names names = {
+        .rules   = "evdev",
+        .model   = "pc105",
+        .layout  = "us",
+        .variant = "",
+        .options = "",
+    };
+    struct xkb_keymap *km = xkb_keymap_new_from_names(ctx, &names,
+                                XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!km) { xkb_context_unref(ctx); return -1; }
+
+    char *km_str = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1);
+    xkb_keymap_unref(km);
+    xkb_context_unref(ctx);
+    if (!km_str) return -1;
+
+    size_t len = strlen(km_str) + 1;
+    *size_out = len;
+
+    int fd = memfd_create("xwm-keymap", MFD_CLOEXEC);
+    if (fd < 0) { free(km_str); return -1; }
+
+    if (ftruncate(fd, len) < 0) { close(fd); free(km_str); return -1; }
+
+    void *ptr = mmap(nullptr, len, PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ptr == MAP_FAILED) { close(fd); free(km_str); return -1; }
+
+    memcpy(ptr, km_str, len);
+    munmap(ptr, len);
+    free(km_str);
+
+    return fd;
+}
+
+static void keyboard_release(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static const struct wl_keyboard_interface keyboard_implementation = {
+    .release = keyboard_release,
+};
+
+static void keyboard_resource_destroy(wl_resource *res)
+{
+    // keyboard_resource is a weak reference in state; clear it if this is the one
+    // (the session manager will handle multi-client later)
+}
+
+// ---------------------------------------------------------------------------
+// Pointer
+// ---------------------------------------------------------------------------
+
+static void pointer_set_cursor(wl_client *, wl_resource *, uint32_t,
+                                wl_resource *, int32_t, int32_t) {}
+static void pointer_release(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static const struct wl_pointer_interface pointer_implementation = {
+    .set_cursor = pointer_set_cursor,
+    .release    = pointer_release,
+};
+
+// ---------------------------------------------------------------------------
+// Seat
+// ---------------------------------------------------------------------------
+
+static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t id)
+{
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(seat_res);
+
+    auto *res = wl_resource_create(client, &wl_pointer_interface,
+                    std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
+    wl_resource_set_implementation(res, &pointer_implementation, nullptr, nullptr);
+    state->pointer_resource = res;
+}
+
+static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t id)
+{
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(seat_res);
+
+    auto *res = wl_resource_create(client, &wl_keyboard_interface,
+                    std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
+    wl_resource_set_implementation(res, &keyboard_implementation, nullptr,
+                                   keyboard_resource_destroy);
+    state->keyboard_resource = res;
+
+    size_t km_size = 0;
+    int km_fd = create_keymap_fd(&km_size);
+    if (km_fd >= 0) {
+        wl_keyboard_send_keymap(res, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+                                km_fd, km_size);
+        close(km_fd);
+    }
+
+    // Send repeat info (no repeat initially)
+    if (wl_resource_get_version(res) >= 4)
+        wl_keyboard_send_repeat_info(res, 25, 600);
+}
+
+static void seat_get_touch(wl_client *, wl_resource *, uint32_t) {}
+
+static void seat_release(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static const struct wl_seat_interface seat_implementation = {
+    .get_pointer  = seat_get_pointer,
+    .get_keyboard = seat_get_keyboard,
+    .get_touch    = seat_get_touch,
+    .release      = seat_release,
+};
+
+static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct xwm_state *state = (struct xwm_state *)data;
+
+    uint32_t v = std::min(version, 9u);
+    auto *res = wl_resource_create(client, &wl_seat_interface, v, id);
+    wl_resource_set_implementation(res, &seat_implementation, state, nullptr);
+    state->seat_resource = res;
+
+    wl_seat_send_capabilities(res,
+        WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
+
+    if (v >= 2)
+        wl_seat_send_name(res, "xwm-seat");
+
+    std::cout << "seat: bound version=" << v << std::endl;
+}
+
+void seat_global_create(struct xwm_state *state)
+{
+    state->seat_global = wl_global_create(
+        state->display, &wl_seat_interface, 9, state, seat_bind);
+}
+
+// ---------------------------------------------------------------------------
+// Event dispatch helpers (called from session when input arrives)
+// ---------------------------------------------------------------------------
+
+void seat_send_key(struct xwm_state *state, uint32_t time_ms,
+                   uint32_t key, uint32_t key_state)
+{
+    if (!state->keyboard_resource) return;
+    uint32_t serial = xwm_next_serial(state);
+    wl_keyboard_send_key(state->keyboard_resource, serial, time_ms, key, key_state);
+}
+
+void seat_send_modifiers(struct xwm_state *state, uint32_t depressed,
+                         uint32_t latched, uint32_t locked, uint32_t group)
+{
+    if (!state->keyboard_resource) return;
+    uint32_t serial = xwm_next_serial(state);
+    wl_keyboard_send_modifiers(state->keyboard_resource, serial,
+                               depressed, latched, locked, group);
+}
+
+void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms,
+                               wl_fixed_t sx, wl_fixed_t sy)
+{
+    if (!state->pointer_resource) return;
+    wl_pointer_send_motion(state->pointer_resource, time_ms, sx, sy);
+    if (wl_resource_get_version(state->pointer_resource) >= 5)
+        wl_pointer_send_frame(state->pointer_resource);
+}
+
+void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms,
+                               uint32_t button, uint32_t button_state)
+{
+    if (!state->pointer_resource) return;
+    uint32_t serial = xwm_next_serial(state);
+    wl_pointer_send_button(state->pointer_resource, serial, time_ms,
+                           button, button_state);
+    if (wl_resource_get_version(state->pointer_resource) >= 5)
+        wl_pointer_send_frame(state->pointer_resource);
+}
+
+void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface)
+{
+    if (!state->keyboard_resource) return;
+    uint32_t serial = xwm_next_serial(state);
+    struct wl_array empty;
+    wl_array_init(&empty);
+    wl_keyboard_send_enter(state->keyboard_resource, serial, surface, &empty);
+    wl_array_release(&empty);
+}
