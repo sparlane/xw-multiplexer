@@ -6,15 +6,18 @@
 #include <cstring>
 #include <cstdlib>
 #include <unistd.h>
+#include <dirent.h>
 #include <vector>
 
 int main(int argc, char *argv[])
 {
-    const char *server_path = nullptr;
-    const char *remote_host = nullptr;
-    uint16_t    remote_port = 0;
+    bool        list_sessions = false;
+    const char *server_path  = nullptr;
+    const char *remote_host  = nullptr;
+    uint16_t    remote_port  = 0;
 
     for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--list") == 0) { list_sessions = true; continue; }
         if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server_path = argv[++i];
         } else if (strcmp(argv[i], "--remote") == 0 && i + 1 < argc) {
@@ -26,6 +29,26 @@ int main(int argc, char *argv[])
                 remote_port = (uint16_t)atoi(colon + 1);
             }
         }
+    }
+
+    if (list_sessions) {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt) rt = "/tmp";
+        DIR *d = opendir(rt);
+        if (d) {
+            struct dirent *e;
+            bool found = false;
+            while ((e = readdir(d))) {
+                if (strncmp(e->d_name, "xwm-", 4) == 0 &&
+                    strstr(e->d_name, ".viewer.sock")) {
+                    std::cout << rt << "/" << e->d_name << "\n";
+                    found = true;
+                }
+            }
+            closedir(d);
+            if (!found) std::cout << "(no active sessions)\n";
+        }
+        return 0;
     }
 
     ViewerConnection conn;

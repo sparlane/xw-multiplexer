@@ -30,6 +30,7 @@ struct viewer_conn {
     int      fd;
     bool     dead;
     bool     use_zlib;   // true for TCP viewers (negotiated in HELLO)
+    bool     is_primary; // owns input (first connected, or explicit claim)
 };
 
 // ---------------------------------------------------------------------------
@@ -62,13 +63,26 @@ static void viewer_disconnect(xwm_session *sess, size_t idx)
 {
     auto &v = sess->viewers[idx];
     if (v.dead) return;
-    std::cout << "session: viewer disconnected fd=" << v.fd << std::endl;
-    if (idx < 16 && sess->viewer_sources[idx]) {
+    bool was_primary = v.is_primary;
+    std::cout << "session: viewer disconnected fd=" << v.fd
+              << (was_primary ? " (was primary)" : "") << std::endl;
+    if (idx < 32 && sess->viewer_sources[idx]) {
         wl_event_source_remove(sess->viewer_sources[idx]);
         sess->viewer_sources[idx] = nullptr;
     }
     close(v.fd);
     v.dead = true;
+
+    // If this was the primary, promote the first surviving viewer
+    if (was_primary) {
+        for (auto &other : sess->viewers) {
+            if (!other.dead) {
+                other.is_primary = true;
+                std::cout << "session: promoted fd=" << other.fd << " to primary\n";
+                break;
+            }
+        }
+    }
 }
 
 static void send_hello(int fd, const char *session_name)
@@ -145,9 +159,14 @@ static void accept_viewer(xwm_session *sess, int client_fd, bool use_zlib)
                        [](const viewer_conn &v){ return v.dead; }),
         sess->viewers.end());
 
+    // Check if there's already a primary viewer alive
+    bool has_primary = false;
+    for (auto &v : sess->viewers)
+        if (!v.dead && v.is_primary) { has_primary = true; break; }
+
     size_t idx = sess->viewers.size();
     if (idx >= 32) { close(client_fd); return; }
-    sess->viewers.push_back({ client_fd, false, use_zlib });
+    sess->viewers.push_back({ client_fd, false, use_zlib, !has_primary });
 
     // Register readable event
     sess->viewer_sources[idx] = wl_event_loop_add_fd(
@@ -230,12 +249,18 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         }
     }
 
+    // Only the primary viewer's input is accepted
+    bool sender_is_primary = false;
+    for (auto &v : sess->viewers)
+        if (v.fd == fd && v.is_primary) { sender_is_primary = true; break; }
+
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_ATTACH_ACK:
         std::cout << "session: viewer ack fd=" << fd << std::endl;
         break;
 
     case XWM_MSG_INPUT_KEY: {
+        if (!sender_is_primary) break;
         if (payload.size() < sizeof(xwm_input_key)) break;
         auto *k = (const xwm_input_key *)payload.data();
         seat_send_key(sess->state, k->time_ms, k->key, k->state);
@@ -246,6 +271,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
     }
 
     case XWM_MSG_INPUT_PTR: {
+        if (!sender_is_primary) break;
         if (payload.size() < sizeof(xwm_input_ptr)) break;
         auto *p = (const xwm_input_ptr *)payload.data();
         switch ((xwm_ptr_event)p->event_type) {

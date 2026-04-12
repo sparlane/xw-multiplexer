@@ -85,15 +85,25 @@ LIBS_CLIENT   := $(shell pkg-config --libs   $(PC_CLIENT))
 tests/test_client: tests/test_client.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
-# Smoke test: start server, run test client, kill server
-check: xw-server tests/test_client
+tests/test_viewer_connect: tests/test_viewer_connect.c
+	$(CC) -O0 -g -Wall $< -o $@
+
+# Smoke tests:
+#  test1: app commits buffer, server reads pixels correctly
+#  test2: viewer connects, app commits frame, viewer receives it
+check: xw-server tests/test_client tests/test_viewer_connect
 	@SOCK=xwm-test-$$$$; \
+	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
 	./xw-server --socket $$SOCK & SPID=$$!; \
 	sleep 0.4; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	RESULT=$$?; \
+	RESULT1=$$?; \
+	./tests/test_viewer_connect $$VSOCK & VPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
+	wait $$VPID; RESULT2=$$?; \
 	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
-	exit $$RESULT
+	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] || exit 1
 
 clean:
 	rm -f $(SERVER_OBJS) xw-server \
