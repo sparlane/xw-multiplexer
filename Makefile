@@ -46,7 +46,8 @@ SERVER_SRCS := server/main.cpp \
 # Viewer sources
 VIEWER_SRCS := viewer/main.cpp \
                viewer/connection.cpp \
-               viewer/display.cpp
+               viewer/display.cpp \
+               viewer/input.cpp
 
 VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 

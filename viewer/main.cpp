@@ -1,5 +1,6 @@
 #include "connection.hpp"
 #include "display.hpp"
+#include "input.hpp"
 #include "../common/wire.hpp"
 #include <iostream>
 #include <cstring>
@@ -42,6 +43,9 @@ int main(int argc, char *argv[])
     // Send ATTACH_ACK
     xwm_msg_header ack{ XWM_MSG_ATTACH_ACK, 0 };
     conn.send_raw(&ack, sizeof(ack));
+
+    // Attach input capture (non-fatal if no seat available)
+    input_init(disp.impl_, &conn);
 
     std::cout << "xw-view: running\n";
     disp.run(conn);

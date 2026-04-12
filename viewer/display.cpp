@@ -39,20 +39,8 @@ struct ViewerSurface {
     bool needs_resize; // true when width/height changed
 };
 
-// ---------------------------------------------------------------------------
-// Implementation struct
-// ---------------------------------------------------------------------------
-struct ViewerDisplayImpl {
-    struct wl_display    *display;
-    struct wl_registry   *registry;
-    struct wl_compositor *compositor;
-    struct wl_shm        *shm;
-    struct xdg_wm_base   *wm_base;
-
-    std::unordered_map<uint32_t, ViewerSurface *> surfaces;
-
-    bool running;
-};
+// ViewerDisplayImpl is defined in display_impl.hpp
+#include "display_impl.hpp"
 
 // ---------------------------------------------------------------------------
 // xdg_wm_base listener

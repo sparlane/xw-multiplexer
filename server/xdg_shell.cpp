@@ -1,5 +1,6 @@
 #include "xdg_shell.hpp"
 #include "state.hpp"
+#include "seat.hpp"
 #include "../xdg-shell-server.h"
 #include <wayland-server.h>
 #include <algorithm>
@@ -169,6 +170,10 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     d->configured = true;
 
     std::cout << "xdg_toplevel: created, configure serial=" << serial << std::endl;
+
+    // Grant keyboard focus to this surface
+    if (d->surface_res)
+        seat_set_keyboard_focus(d->state, d->surface_res);
 }
 
 static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
