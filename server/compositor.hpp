@@ -28,6 +28,8 @@ struct xwm_surface_data {
     xwm_surface_pending    pending;
     xwm_surface_pending    current;
 
+    bool                   is_cursor = false; // set by wl_pointer.set_cursor; never broadcast
+
     // Last committed pixel snapshot (ARGB8888/XRGB8888)
     std::vector<uint8_t>   snapshot;
     int32_t                snapshot_width;

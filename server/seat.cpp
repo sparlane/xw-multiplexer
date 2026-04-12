@@ -72,7 +72,12 @@ static void keyboard_resource_destroy(wl_resource *res)
 // ---------------------------------------------------------------------------
 
 static void pointer_set_cursor(wl_client *, wl_resource *, uint32_t,
-                                wl_resource *, int32_t, int32_t) {}
+                                wl_resource *surface_res, int32_t, int32_t)
+{
+    if (!surface_res) return;
+    auto *d = (xwm_surface_data *)wl_resource_get_user_data(surface_res);
+    if (d) d->is_cursor = true;
+}
 static void pointer_release(wl_client *, wl_resource *res)
 {
     wl_resource_destroy(res);
