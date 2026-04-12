@@ -88,6 +88,9 @@ int main(int argc, char *argv[])
         }, state);
     wl_event_source_timer_update(state->frame_timer, 16);
 
+    // Ignore SIGPIPE so write() to a closed viewer fd returns EPIPE instead of
+    // killing the server.
+    signal(SIGPIPE, SIG_IGN);
     // Reap child processes launched via "xw-server -- <app>"
     signal(SIGCHLD, SIG_DFL);
 
