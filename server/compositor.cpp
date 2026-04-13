@@ -3,6 +3,7 @@
 #include "session.hpp"
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
+#include <algorithm>
 #include <string.h>
 #include <iostream>
 
@@ -111,6 +112,24 @@ static void surface_commit(wl_client *, wl_resource *res)
             d->snapshot_width  = w;
             d->snapshot_height = h;
             d->snapshot_format = fmt;
+
+            // Crop snapshot to window geometry if set
+            if (d->wgeom_w > 0 && d->wgeom_h > 0) {
+                int32_t cx = std::max(d->wgeom_x, 0);
+                int32_t cy = std::max(d->wgeom_y, 0);
+                int32_t cw = std::min(d->wgeom_w, w - cx);
+                int32_t ch = std::min(d->wgeom_h, h - cy);
+                if (cw > 0 && ch > 0 && (cx > 0 || cy > 0 || cw < w || ch < h)) {
+                    std::vector<uint8_t> cropped((size_t)cw * ch * 4);
+                    for (int32_t row = 0; row < ch; ++row) {
+                        const uint8_t *src_row = d->snapshot.data() + (cy + row) * stride + cx * 4;
+                        memcpy(cropped.data() + row * cw * 4, src_row, (size_t)cw * 4);
+                    }
+                    d->snapshot = std::move(cropped);
+                    d->snapshot_width  = cw;
+                    d->snapshot_height = ch;
+                }
+            }
 
             // Verify first pixel is non-zero (debug)
             if (nbytes >= 4) {

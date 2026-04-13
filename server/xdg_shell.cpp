@@ -468,9 +468,19 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
               << " serial=" << serial << std::endl;
 }
 
-static void xdg_surface_set_window_geometry(wl_client *, wl_resource *,
+static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res,
     int32_t x, int32_t y, int32_t w, int32_t h)
 {
+    auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
+    if (d && d->surface_res) {
+        auto *surf_d = surface_data_from_resource(d->surface_res);
+        if (surf_d) {
+            surf_d->wgeom_x = x;
+            surf_d->wgeom_y = y;
+            surf_d->wgeom_w = w;
+            surf_d->wgeom_h = h;
+        }
+    }
     std::cout << "xdg_surface.set_window_geometry " << x << "," << y
               << " " << w << "x" << h << std::endl;
 }

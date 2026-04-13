@@ -45,6 +45,12 @@ struct xwm_surface_data {
     uint32_t               popup_parent = 0;  // parent surface_id for POPUP role
     int32_t                popup_x      = 0;
     int32_t                popup_y      = 0;
+
+    // Window geometry from xdg_surface.set_window_geometry (wgeom_w==0 means not set)
+    int32_t                wgeom_x      = 0;
+    int32_t                wgeom_y      = 0;
+    int32_t                wgeom_w      = 0;
+    int32_t                wgeom_h      = 0;
 };
 
 void compositor_global_create(struct xwm_state *state);

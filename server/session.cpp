@@ -389,17 +389,36 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         if (!sender_is_primary) break;
         if (payload.size() < sizeof(xwm_input_ptr)) break;
         auto *p = (const xwm_input_ptr *)payload.data();
+
+        // Compute window-geometry offset for this surface (pixels → wl_fixed).
+        // The viewer renders the cropped snapshot, so pointer coords arriving
+        // here are relative to the cropped origin; add wgeom_x/y to get the
+        // position in the original client surface coordinate space.
+        wl_fixed_t geom_ox = 0, geom_oy = 0;
+        {
+            xwm_surface_data *s;
+            wl_list_for_each(s, &sess->state->surfaces, link) {
+                if ((uint32_t)(uintptr_t)s->self == p->surface_id && s->wgeom_w > 0) {
+                    geom_ox = wl_fixed_from_int(s->wgeom_x);
+                    geom_oy = wl_fixed_from_int(s->wgeom_y);
+                    break;
+                }
+            }
+        }
+
         switch ((xwm_ptr_event)p->event_type) {
         case XWM_PTR_ENTER:
             seat_send_pointer_enter(sess->state, p->surface_id,
-                                    (wl_fixed_t)p->x, (wl_fixed_t)p->y);
+                                    (wl_fixed_t)p->x + geom_ox,
+                                    (wl_fixed_t)p->y + geom_oy);
             break;
         case XWM_PTR_LEAVE:
             seat_send_pointer_leave(sess->state, p->surface_id);
             break;
         case XWM_PTR_MOTION:
             seat_send_pointer_motion(sess->state, p->time_ms,
-                                     (wl_fixed_t)p->x, (wl_fixed_t)p->y);
+                                     (wl_fixed_t)p->x + geom_ox,
+                                     (wl_fixed_t)p->y + geom_oy);
             break;
         case XWM_PTR_BUTTON:
             seat_send_pointer_button(sess->state, p->time_ms,
