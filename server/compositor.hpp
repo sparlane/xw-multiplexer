@@ -51,6 +51,9 @@ struct xwm_surface_data {
     int32_t                wgeom_y      = 0;
     int32_t                wgeom_w      = 0;
     int32_t                wgeom_h      = 0;
+
+    // True once SURFACE_NEW has been broadcast to viewers (prevents double-announce)
+    bool                   announced    = false;
 };
 
 void compositor_global_create(struct xwm_state *state);

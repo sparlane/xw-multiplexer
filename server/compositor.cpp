@@ -196,8 +196,14 @@ void surface_resource_destroy(wl_resource *res)
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
     if (!d) return;
 
+    std::cout << "compositor: surface_destroy role=" << d->role
+              << " id=" << (uint32_t)(uintptr_t)res << std::endl;
+
     if (d->state) {
-        session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
+        // Only send SURFACE_DEL if still announced — popup cleanup in
+        // popup_resource_destroy already sends it and clears announced.
+        if (d->announced)
+            session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
         wl_list_remove(&d->link);
     }
     if (d->pending.frame_callback)

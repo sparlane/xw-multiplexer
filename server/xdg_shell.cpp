@@ -81,6 +81,7 @@ static const struct xdg_positioner_interface positioner_implementation = {
 struct xdg_surface_data {
     wl_resource  *surface_res;   // underlying wl_surface
     wl_resource  *toplevel_res;  // if role is toplevel
+    wl_resource  *popup_res;     // if role is popup
     xwm_state    *state;
     bool          configured;
 };
@@ -287,7 +288,8 @@ static void popup_destroy(wl_client *, wl_resource *res)
 static void popup_grab(wl_client *, wl_resource *, wl_resource * /*seat*/,
                         uint32_t /*serial*/)
 {
-    // Accept the implicit grab — no-op for a passthrough compositor
+    // Grab is tracked implicitly via xdg_surface_data::popup_res.
+    // xdg_shell_dismiss_popups handles dismissal for both grabbed and ungrabbed popups.
 }
 
 static void popup_reposition(wl_client *, wl_resource *res,
@@ -304,6 +306,27 @@ static void popup_reposition(wl_client *, wl_resource *res,
 static void popup_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
+    std::cout << "xdg_popup: resource destroyed" << std::endl;
+    if (d && d->xdg_surface_res) {
+        auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+        if (xdg_d) {
+            xdg_d->popup_res = nullptr;
+            // GTK4 (and other toolkits) keep the wl_surface alive after popup
+            // dismissal, only destroying it much later (or reusing it).  We must
+            // remove the subsurface from the viewer's scene graph now — waiting
+            // for wl_surface.destroy would leave a ghost popup on screen.
+            if (xdg_d->surface_res && d->state) {
+                auto *surf = surface_data_from_resource(xdg_d->surface_res);
+                if (surf && surf->announced) {
+                    session_surface_removed(d->state,
+                        (uint32_t)(uintptr_t)xdg_d->surface_res);
+                    // Reset so the surface can be re-announced if reused as a new popup
+                    surf->announced = false;
+                    surf->role      = XWM_SURFACE_ROLE_NONE;
+                }
+            }
+        }
+    }
     free(d);
 }
 
@@ -357,6 +380,36 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     // Grant keyboard focus to this surface
     if (d->surface_res)
         seat_set_keyboard_focus(d->state, d->surface_res);
+}
+
+// Flip the X component of an xdg_positioner anchor or gravity enum value.
+// LEFT↔RIGHT; top/bottom-only and NONE are unchanged.
+static uint32_t flip_x(uint32_t v)
+{
+    switch (v) {
+    case XDG_POSITIONER_ANCHOR_LEFT:         return XDG_POSITIONER_ANCHOR_RIGHT;
+    case XDG_POSITIONER_ANCHOR_RIGHT:        return XDG_POSITIONER_ANCHOR_LEFT;
+    case XDG_POSITIONER_ANCHOR_TOP_LEFT:     return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
+    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:    return XDG_POSITIONER_ANCHOR_TOP_LEFT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:  return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT: return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
+    default: return v;
+    }
+}
+
+// Flip the Y component of an xdg_positioner anchor or gravity enum value.
+// TOP↔BOTTOM; left/right-only and NONE are unchanged.
+static uint32_t flip_y(uint32_t v)
+{
+    switch (v) {
+    case XDG_POSITIONER_ANCHOR_TOP:          return XDG_POSITIONER_ANCHOR_BOTTOM;
+    case XDG_POSITIONER_ANCHOR_BOTTOM:       return XDG_POSITIONER_ANCHOR_TOP;
+    case XDG_POSITIONER_ANCHOR_TOP_LEFT:     return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:  return XDG_POSITIONER_ANCHOR_TOP_LEFT;
+    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:    return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT: return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
+    default: return v;
+    }
 }
 
 // Compute popup top-left position from an xdg_positioner per the XDG Shell spec.
@@ -433,6 +486,58 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             pw = pd->width;
             ph = pd->height;
             positioner_compute_geometry(pd, &px, &py);
+
+            // Apply constraint adjustments so the popup stays on-screen.
+            // Positions are in parent surface coordinates; we use the output
+            // dimensions (matching what output.cpp advertises) as the boundary,
+            // which is accurate for a window whose left edge is at x=0.
+            constexpr int32_t OUT_W = 1920;
+            constexpr int32_t OUT_H = 1080;
+            uint32_t ca = pd->constraint_adjustment;
+
+            // FLIP_X: if popup falls off the right/left, recompute with X-flipped
+            // anchor+gravity and keep the result if it actually fits better.
+            if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X) {
+                if (px + pw > OUT_W || px < 0) {
+                    xdg_positioner_data flipped = *pd;
+                    flipped.anchor  = flip_x(flipped.anchor);
+                    flipped.gravity = flip_x(flipped.gravity);
+                    int32_t fpx, fpy;
+                    positioner_compute_geometry(&flipped, &fpx, &fpy);
+                    // Prefer the flipped position if it reduces overflow
+                    int32_t cur_overflow = std::max(0, px + pw - OUT_W) + std::max(0, -px);
+                    int32_t new_overflow = std::max(0, fpx + pw - OUT_W) + std::max(0, -fpx);
+                    if (new_overflow < cur_overflow)
+                        px = fpx;
+                }
+            }
+
+            // SLIDE_X: clamp to output bounds after any flip
+            if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X) {
+                if (px + pw > OUT_W) px = OUT_W - pw;
+                if (px < 0)         px = 0;
+            }
+
+            // FLIP_Y: same logic on the vertical axis
+            if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y) {
+                if (py + ph > OUT_H || py < 0) {
+                    xdg_positioner_data flipped = *pd;
+                    flipped.anchor  = flip_y(flipped.anchor);
+                    flipped.gravity = flip_y(flipped.gravity);
+                    int32_t fpx, fpy;
+                    positioner_compute_geometry(&flipped, &fpx, &fpy);
+                    int32_t cur_overflow = std::max(0, py + ph - OUT_H) + std::max(0, -py);
+                    int32_t new_overflow = std::max(0, fpy + ph - OUT_H) + std::max(0, -fpy);
+                    if (new_overflow < cur_overflow)
+                        py = fpy;
+                }
+            }
+
+            // SLIDE_Y: clamp
+            if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y) {
+                if (py + ph > OUT_H) py = OUT_H - ph;
+                if (py < 0)         py = 0;
+            }
         }
     }
 
@@ -445,8 +550,20 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             surf_d->popup_y = py;
             if (parent) {
                 auto *parent_xdg = (xdg_surface_data *)wl_resource_get_user_data(parent);
-                if (parent_xdg)
+                if (parent_xdg) {
                     surf_d->popup_parent = (uint32_t)(uintptr_t)parent_xdg->surface_res;
+                    // The positioner gives position in parent surface coordinates, but
+                    // the viewer renders the parent's snapshot cropped to its window
+                    // geometry.  Subtract the parent's wgeom origin so the popup lands
+                    // in the correct position relative to the cropped buffer.
+                    if (parent_xdg->surface_res) {
+                        auto *parent_surf = surface_data_from_resource(parent_xdg->surface_res);
+                        if (parent_surf && parent_surf->wgeom_w > 0) {
+                            surf_d->popup_x -= parent_surf->wgeom_x;
+                            surf_d->popup_y -= parent_surf->wgeom_y;
+                        }
+                    }
+                }
             }
         }
     }
@@ -459,6 +576,7 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
     pd->state           = d->state;
     wl_resource_set_implementation(popup_res, &popup_implementation,
                                    pd, popup_resource_destroy);
+    d->popup_res = popup_res;
 
     xdg_popup_send_configure(popup_res, px, py, pw, ph);
     uint32_t serial = xwm_next_serial(d->state);
@@ -578,4 +696,31 @@ static void xdg_wm_base_bind(wl_client *client, void *data,
 void xdg_shell_global_create(struct xwm_state *state)
 {
     wl_global_create(state->display, &xdg_wm_base_interface, 6, state, xdg_wm_base_bind);
+}
+
+void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id)
+{
+    std::cout << "xdg_popup: dismiss_popups called, clicked=" << clicked_surface_id << std::endl;
+    int n_popups = 0;
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link) {
+        if (surf->role != XWM_SURFACE_ROLE_POPUP) continue;
+        n_popups++;
+        uint32_t popup_surface_id = (uint32_t)(uintptr_t)surf->self;
+        std::cout << "  popup surface_id=" << popup_surface_id
+                  << " xdg_surface_res=" << (void*)surf->xdg_surface_res << std::endl;
+        if (!surf->xdg_surface_res) continue;
+        auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
+        std::cout << "  xdg_d=" << (void*)xdg_d
+                  << " popup_res=" << (xdg_d ? (void*)xdg_d->popup_res : nullptr) << std::endl;
+        if (!xdg_d || !xdg_d->popup_res) continue;
+        if (clicked_surface_id != popup_surface_id) {
+            std::cout << "xdg_popup: sending popup_done to surface_id=" << popup_surface_id << std::endl;
+            xdg_popup_send_popup_done(xdg_d->popup_res);
+        } else {
+            std::cout << "xdg_popup: click was ON the popup, not dismissing\n";
+        }
+    }
+    if (n_popups == 0)
+        std::cout << "  (no popup surfaces found)\n";
 }

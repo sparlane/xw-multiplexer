@@ -9,21 +9,30 @@
 struct ViewerSurface;
 class ViewerConnection;
 
-// A popup overlay: pixel data composited onto the parent surface by the viewer.
+// A popup rendered as a Wayland subsurface so it can extend beyond the parent bounds.
 struct ViewerPopup {
     uint32_t id;
     uint32_t parent_id;
     int32_t  x, y;
     uint32_t width, height;
-    std::vector<uint8_t> pixels; // ARGB8888
+
+    // Wayland objects
+    struct wl_surface    *wl_surf    = nullptr;
+    struct wl_subsurface *subsurface = nullptr;
+    struct wl_shm_pool   *shm_pool   = nullptr;
+    struct wl_buffer     *buffer     = nullptr;
+    void                 *shm_data   = nullptr;
+    size_t                shm_size   = 0;
+    int                   shm_fd     = -1;
 };
 
 struct ViewerDisplayImpl {
-    struct wl_display    *display   = nullptr;
-    struct wl_registry   *registry  = nullptr;
-    struct wl_compositor *compositor = nullptr;
-    struct wl_shm        *shm       = nullptr;
-    struct xdg_wm_base   *wm_base   = nullptr;
+    struct wl_display       *display       = nullptr;
+    struct wl_registry      *registry      = nullptr;
+    struct wl_compositor    *compositor    = nullptr;
+    struct wl_subcompositor *subcompositor = nullptr;
+    struct wl_shm           *shm          = nullptr;
+    struct xdg_wm_base      *wm_base      = nullptr;
 
     // Pointer and cursor state
     struct wl_pointer    *pointer   = nullptr;

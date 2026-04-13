@@ -421,6 +421,10 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
                                      (wl_fixed_t)p->y + geom_oy);
             break;
         case XWM_PTR_BUTTON:
+            std::cout << "session: PTR_BUTTON surface_id=" << p->surface_id
+                      << " state=" << p->button_state << std::endl;
+            if (p->button_state == WL_POINTER_BUTTON_STATE_PRESSED)
+                xdg_shell_dismiss_popups(sess->state, p->surface_id);
             seat_send_pointer_button(sess->state, p->time_ms,
                                      p->button, p->button_state);
             break;
@@ -539,6 +543,33 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
 {
     auto *sess = state->session;
     if (!sess || surf->snapshot.empty()) return;
+
+    // Don't broadcast surfaces that have no role — this covers wl_surfaces whose
+    // xdg_popup was destroyed (role reset to NONE) but whose wl_surface is kept
+    // alive by the client (GTK4 pattern).  If the surface later gets a new role
+    // (e.g. reused for a new popup), it will be announced at that point.
+    if (surf->role == XWM_SURFACE_ROLE_NONE) return;
+
+    // On the first commit for any surface, announce it to all viewers before
+    // the frame so they can set up the right surface type (popup vs toplevel).
+    if (!surf->announced) {
+        surf->announced = true;
+        xwm_surface_new sn{};
+        sn.surface_id = (uint32_t)(uintptr_t)surf->self;
+        sn.width      = (uint32_t)surf->snapshot_width;
+        sn.height     = (uint32_t)surf->snapshot_height;
+        sn.format     = surf->snapshot_format;
+        sn.role       = surf->role;
+        sn.parent_id  = surf->popup_parent;
+        sn.popup_x    = surf->popup_x;
+        sn.popup_y    = surf->popup_y;
+        for (size_t i = 0; i < sess->viewers.size(); ++i) {
+            auto &v = sess->viewers[i];
+            if (v.dead) continue;
+            if (!xwm_send(v.fd, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn)))
+                viewer_disconnect(sess, i);
+        }
+    }
 
     uint32_t surface_id  = (uint32_t)(uintptr_t)surf->self;
     uint32_t raw_bytes   = (uint32_t)surf->snapshot.size();
