@@ -164,6 +164,14 @@ static void surface_damage_buffer(wl_client *, wl_resource *res,
     d->pending.damage.push_back({x, y, w, h});
 }
 
+// wl_surface version 5: offset replaces the x,y args on attach
+static void surface_offset(wl_client *, wl_resource *res, int32_t x, int32_t y)
+{
+    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    d->pending.attach_x = x;
+    d->pending.attach_y = y;
+}
+
 void surface_resource_destroy(wl_resource *res)
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
@@ -190,6 +198,7 @@ static const struct wl_surface_interface surface_implementation = {
     .set_buffer_transform = surface_set_buffer_transform,
     .set_buffer_scale     = surface_set_buffer_scale,
     .damage_buffer        = surface_damage_buffer,
+    .offset               = surface_offset,
 };
 
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res)
