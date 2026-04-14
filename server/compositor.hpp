@@ -42,6 +42,7 @@ struct xwm_surface_data {
     // Surface role and popup positioning
     xwm_surface_role       role         = XWM_SURFACE_ROLE_NONE;
     std::string            title;
+    std::string            app_id;
     uint32_t               popup_parent = 0;  // parent surface_id for POPUP role
     int32_t                popup_x      = 0;
     int32_t                popup_y      = 0;

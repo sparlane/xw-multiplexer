@@ -29,6 +29,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_FRAME               = 0x12,  // server→viewer: frame update
     XWM_MSG_CURSOR              = 0x13,  // server→viewer: cursor image + hotspot
     XWM_MSG_SURFACE_TITLE       = 0x14, // server→viewer: surface title changed
+    XWM_MSG_SURFACE_APP_ID     = 0x1B, // server→viewer: surface app-id changed
     XWM_MSG_INPUT_KEY           = 0x20,  // viewer→server: key event
     XWM_MSG_INPUT_PTR           = 0x21,  // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK          = 0x30,  // viewer→server: viewer is ready
@@ -187,6 +188,14 @@ struct __attribute__((packed)) xwm_input_ptr {
 struct __attribute__((packed)) xwm_surface_title {
     uint32_t surface_id;
     char     title[256]; // null-terminated UTF-8
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_APP_ID payload
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_app_id {
+    uint32_t surface_id;
+    char     app_id[256]; // null-terminated UTF-8
 };
 
 // ---------------------------------------------------------------------------

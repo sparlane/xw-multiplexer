@@ -116,6 +116,13 @@ static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 }
 static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
 {
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (surf) {
+        surf->app_id = app_id;
+        session_surface_set_app_id(surf->state, (uint32_t)(uintptr_t)sd->surface_res, app_id);
+    }
     std::cout << "xdg_toplevel: app_id=" << app_id << std::endl;
 }
 static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,

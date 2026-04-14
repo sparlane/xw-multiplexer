@@ -210,6 +210,14 @@ static void send_surface_snapshot(int fd, xwm_surface_data *surf)
         xwm_send(fd, XWM_MSG_SURFACE_TITLE, &st, sizeof(st));
     }
 
+    // XWM_MSG_SURFACE_APP_ID if not empty
+    if (!surf->app_id.empty()) {
+        xwm_surface_app_id sa{};
+        sa.surface_id = sn.surface_id;
+        strncpy(sa.app_id, surf->app_id.c_str(), sizeof(sa.app_id) - 1);
+        xwm_send(fd, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
+    }
+
     // XWM_MSG_FRAME
     uint32_t pixel_bytes = (uint32_t)surf->snapshot.size();
     xwm_frame fr{};
@@ -588,11 +596,22 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         sn.parent_id  = surf->popup_parent;
         sn.popup_x    = surf->popup_x;
         sn.popup_y    = surf->popup_y;
+        xwm_surface_app_id sa{};
+        sa.surface_id = sn.surface_id;
+        if (!surf->app_id.empty())
+            strncpy(sa.app_id, surf->app_id.c_str(), sizeof(sa.app_id) - 1);
+
         for (size_t i = 0; i < sess->viewers.size(); ++i) {
             auto &v = sess->viewers[i];
             if (v.dead) continue;
-            if (!xwm_send(v.fd, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn)))
+            if (!xwm_send(v.fd, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn))) {
                 viewer_disconnect(sess, i);
+                continue;
+            }
+            if (!surf->app_id.empty()) {
+                if (!xwm_send(v.fd, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)))
+                    viewer_disconnect(sess, i);
+            }
         }
     }
 
@@ -725,6 +744,22 @@ void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, con
         auto &v = sess->viewers[i];
         if (v.dead) continue;
         if (!xwm_send(v.fd, XWM_MSG_SURFACE_TITLE, &st, sizeof(st)))
+            viewer_disconnect(sess, i);
+    }
+}
+
+void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, const char *app_id)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+
+    xwm_surface_app_id sa{ surface_id };
+    strncpy(sa.app_id, app_id, sizeof(sa.app_id) - 1);
+
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        auto &v = sess->viewers[i];
+        if (v.dead) continue;
+        if (!xwm_send(v.fd, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)))
             viewer_disconnect(sess, i);
     }
 }

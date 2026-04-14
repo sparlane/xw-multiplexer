@@ -24,6 +24,9 @@ void session_surface_removed(struct xwm_state *state, uint32_t surface_id);
 // Called when a surface title changes.
 void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, const char *title);
 
+// Called when a surface app-id changes.
+void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, const char *app_id);
+
 // Send cursor image + hotspot to all viewers.
 void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
                          int32_t hotspot_x, int32_t hotspot_y);

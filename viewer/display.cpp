@@ -613,6 +613,16 @@ void ViewerDisplay::run(ViewerConnection &conn)
             }
             break;
         }
+        case XWM_MSG_SURFACE_APP_ID: {
+            if (payload.size() < sizeof(xwm_surface_app_id)) break;
+            auto *sa = (const xwm_surface_app_id *)payload.data();
+            auto it = impl_->surfaces.find(sa->surface_id);
+            if (it != impl_->surfaces.end()) {
+                xdg_toplevel_set_app_id(it->second->toplevel, sa->app_id);
+                wl_display_flush(impl_->display);
+            }
+            break;
+        }
         case XWM_MSG_CURSOR: {
             if (payload.size() < sizeof(xwm_cursor)) break;
             auto *hdr = (const xwm_cursor *)payload.data();
