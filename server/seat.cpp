@@ -64,8 +64,9 @@ static const struct wl_keyboard_interface keyboard_implementation = {
 
 static void keyboard_resource_destroy(wl_resource *res)
 {
-    // keyboard_resource is a weak reference in state; clear it if this is the one
-    // (the session manager will handle multi-client later)
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    if (state && state->keyboard_resource == res)
+        state->keyboard_resource = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +105,13 @@ static void pointer_release(wl_client *, wl_resource *res)
     wl_resource_destroy(res);
 }
 
+static void pointer_resource_destroy(wl_resource *res)
+{
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    if (state && state->pointer_resource == res)
+        state->pointer_resource = nullptr;
+}
+
 static const struct wl_pointer_interface pointer_implementation = {
     .set_cursor = pointer_set_cursor,
     .release    = pointer_release,
@@ -119,7 +127,7 @@ static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t 
 
     auto *res = wl_resource_create(client, &wl_pointer_interface,
                     std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
-    wl_resource_set_implementation(res, &pointer_implementation, state, nullptr);
+    wl_resource_set_implementation(res, &pointer_implementation, state, pointer_resource_destroy);
     state->pointer_resource = res;
 }
 
@@ -129,7 +137,7 @@ static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t
 
     auto *res = wl_resource_create(client, &wl_keyboard_interface,
                     std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
-    wl_resource_set_implementation(res, &keyboard_implementation, nullptr,
+    wl_resource_set_implementation(res, &keyboard_implementation, state,
                                    keyboard_resource_destroy);
     state->keyboard_resource = res;
 
@@ -160,13 +168,20 @@ static const struct wl_seat_interface seat_implementation = {
     .release      = seat_release,
 };
 
+static void seat_resource_destroy(wl_resource *res)
+{
+    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    if (state && state->seat_resource == res)
+        state->seat_resource = nullptr;
+}
+
 static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     struct xwm_state *state = (struct xwm_state *)data;
 
     uint32_t v = std::min(version, 9u);
     auto *res = wl_resource_create(client, &wl_seat_interface, v, id);
-    wl_resource_set_implementation(res, &seat_implementation, state, nullptr);
+    wl_resource_set_implementation(res, &seat_implementation, state, seat_resource_destroy);
     state->seat_resource = res;
 
     wl_seat_send_capabilities(res,
