@@ -18,6 +18,7 @@ struct xwm_state {
     struct xwm_session *session;    // session manager (viewer socket)
     struct wl_event_source *frame_timer; // 60Hz frame pacing
     struct wl_resource *cursor_surface; // current cursor wl_surface (or nullptr)
+    struct wl_listener  cursor_surface_listener; // fires when cursor surface is destroyed
     int32_t             cursor_hotspot_x;
     int32_t             cursor_hotspot_y;
 };

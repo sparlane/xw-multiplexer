@@ -73,14 +73,25 @@ static void keyboard_resource_destroy(wl_resource *res)
 // Pointer
 // ---------------------------------------------------------------------------
 
+static void on_cursor_surface_destroy(struct wl_listener *listener, void *)
+{
+    struct xwm_state *state =
+        wl_container_of(listener, state, cursor_surface_listener);
+    state->cursor_surface = nullptr;
+    // Reset link so the next pointer_set_cursor call can safely call wl_list_remove
+    wl_list_init(&state->cursor_surface_listener.link);
+}
+
 static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t,
                                 wl_resource *surface_res,
                                 int32_t hotspot_x, int32_t hotspot_y)
 {
     struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
 
-    // Clear the cursor role from the old cursor surface
+    // Detach listener from old cursor surface and clear its role
     if (state->cursor_surface) {
+        wl_list_remove(&state->cursor_surface_listener.link);
+        wl_list_init(&state->cursor_surface_listener.link);
         auto *old = surface_data_from_resource(state->cursor_surface);
         if (old) old->role = XWM_SURFACE_ROLE_NONE;
     }
@@ -91,6 +102,9 @@ static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t,
 
     // Mark new surface as cursor and broadcast if it already has pixels
     if (surface_res) {
+        state->cursor_surface_listener.notify = on_cursor_surface_destroy;
+        wl_resource_add_destroy_listener(surface_res, &state->cursor_surface_listener);
+
         auto *d = surface_data_from_resource(surface_res);
         if (d) {
             d->role = XWM_SURFACE_ROLE_CURSOR;
@@ -195,6 +209,7 @@ static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t 
 
 void seat_global_create(struct xwm_state *state)
 {
+    wl_list_init(&state->cursor_surface_listener.link);
     state->seat_global = wl_global_create(
         state->display, &wl_seat_interface, 9, state, seat_bind);
 }

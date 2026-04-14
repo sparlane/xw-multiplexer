@@ -204,6 +204,9 @@ void surface_resource_destroy(wl_resource *res)
         // popup_resource_destroy already sends it and clears announced.
         if (d->announced)
             session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
+        // Clear stale cursor reference so pointer_set_cursor doesn't touch freed memory
+        if (d->state->cursor_surface == res)
+            d->state->cursor_surface = nullptr;
         wl_list_remove(&d->link);
     }
     if (d->pending.frame_callback)
