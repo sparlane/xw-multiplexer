@@ -37,11 +37,13 @@ struct ViewerDisplayImpl {
     // Pointer and cursor state
     struct wl_pointer    *pointer   = nullptr;
     struct wl_seat       *seat      = nullptr;
-    struct wl_surface    *cursor_surf = nullptr;
-    struct wl_buffer     *cursor_buf  = nullptr;
-    void                 *cursor_shm  = nullptr;
-    size_t                cursor_size = 0;
-    int                   cursor_fd   = -1;
+    struct wl_surface    *cursor_surf   = nullptr;
+    struct wl_buffer     *cursor_buf    = nullptr;
+    void                 *cursor_shm    = nullptr;
+    size_t                cursor_size   = 0;
+    int                   cursor_fd     = -1;
+    uint32_t              cursor_width  = 0;
+    uint32_t              cursor_height = 0;
     uint32_t              pointer_serial = 0;
     uint32_t              last_button_serial = 0;
     ViewerConnection     *conn       = nullptr;

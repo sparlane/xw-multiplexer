@@ -378,16 +378,22 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
         impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
 
     size_t size = hdr.width * hdr.height * 4;
-    if (size > impl->cursor_size) {
+    bool dims_changed = (hdr.width != impl->cursor_width || hdr.height != impl->cursor_height);
+    if (size > impl->cursor_size || dims_changed) {
         if (impl->cursor_buf)  wl_buffer_destroy(impl->cursor_buf);
-        if (impl->cursor_shm)  munmap(impl->cursor_shm, impl->cursor_size);
-        if (impl->cursor_fd >= 0) close(impl->cursor_fd);
+        if (size > impl->cursor_size) {
+            if (impl->cursor_shm)  munmap(impl->cursor_shm, impl->cursor_size);
+            if (impl->cursor_fd >= 0) close(impl->cursor_fd);
 
-        impl->cursor_size = size;
-        impl->cursor_fd   = memfd_create("xwm-cursor", MFD_CLOEXEC);
-        ftruncate(impl->cursor_fd, (off_t)size);
-        impl->cursor_shm  = mmap(nullptr, size, PROT_READ | PROT_WRITE,
-                                  MAP_SHARED, impl->cursor_fd, 0);
+            impl->cursor_size = size;
+            impl->cursor_fd   = memfd_create("xwm-cursor", MFD_CLOEXEC);
+            ftruncate(impl->cursor_fd, (off_t)size);
+            impl->cursor_shm  = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                      MAP_SHARED, impl->cursor_fd, 0);
+        }
+
+        impl->cursor_width  = hdr.width;
+        impl->cursor_height = hdr.height;
 
         struct wl_shm_pool *pool = wl_shm_create_pool(impl->shm, impl->cursor_fd, (int32_t)size);
         impl->cursor_buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)hdr.width, (int32_t)hdr.height,
