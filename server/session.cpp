@@ -356,7 +356,20 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         }
     }
 
-    // Only the primary viewer's input is accepted
+    // Whichever viewer sends input becomes the primary (last-active-wins).
+    // This lets any attached viewer interact; only one viewer is primary at a time.
+    auto claim_primary = [&]() {
+        for (auto &v : sess->viewers) {
+            if (v.fd == fd && !v.is_primary) {
+                std::cout << "session: fd=" << fd << " claimed primary\n";
+                for (auto &other : sess->viewers)
+                    other.is_primary = false;
+                v.is_primary = true;
+                break;
+            }
+        }
+    };
+
     bool sender_is_primary = false;
     for (auto &v : sess->viewers)
         if (v.fd == fd && v.is_primary) { sender_is_primary = true; break; }
@@ -375,7 +388,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
     }
 
     case XWM_MSG_INPUT_KEY: {
-        if (!sender_is_primary) break;
+        claim_primary();
         if (payload.size() < sizeof(xwm_input_key)) break;
         auto *k = (const xwm_input_key *)payload.data();
         seat_send_key(sess->state, k->time_ms, k->key, k->state);
@@ -386,9 +399,21 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
     }
 
     case XWM_MSG_INPUT_PTR: {
-        if (!sender_is_primary) break;
         if (payload.size() < sizeof(xwm_input_ptr)) break;
         auto *p = (const xwm_input_ptr *)payload.data();
+
+        // PTR_ENTER transfers primary to the viewer the pointer just entered.
+        // Other event types do not claim primary: a stale PTR_LEAVE from the
+        // viewer the pointer just left must not un-enter the surface by
+        // reclaiming primary and forwarding a spurious leave to the app.
+        if ((xwm_ptr_event)p->event_type == XWM_PTR_ENTER)
+            claim_primary();
+
+        // Only forward events from the current primary viewer.
+        bool now_primary = false;
+        for (auto &v : sess->viewers)
+            if (v.fd == fd && v.is_primary) { now_primary = true; break; }
+        if (!now_primary) break;
 
         // Compute window-geometry offset for this surface (pixels → wl_fixed).
         // The viewer renders the cropped snapshot, so pointer coords arriving
