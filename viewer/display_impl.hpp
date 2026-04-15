@@ -4,6 +4,7 @@
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
 #include "../common/wire.hpp"
+#include <glib.h>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -116,8 +117,8 @@ struct ViewerDisplayImpl {
     std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
 
     // Picker window
-    Picker             *picker          = nullptr;
-    struct wl_surface  *picker_wl_surf  = nullptr;
+    Picker      *picker    = nullptr;
+    GMainLoop   *main_loop = nullptr;
 
     bool running = false;
 };
@@ -128,3 +129,8 @@ struct ViewerDisplayImpl {
 void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);
+
+// XWM message dispatcher — defined in display.cpp, called by picker.cpp's GLib source
+void handle_xwm_message(ViewerDisplayImpl *impl,
+                         const xwm_msg_header &hdr,
+                         std::vector<uint8_t> &payload);
