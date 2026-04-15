@@ -90,10 +90,27 @@ tests/test_client: tests/test_client.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 tests/test_viewer_connect: tests/test_viewer_connect.c
 	$(CC) -O0 -g -Wall $< -o $@
 
+tests/test_titled_client: tests/test_titled_client.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
+	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+
+tests/test_viewer_lifecycle: tests/test_viewer_lifecycle.c
+	$(CC) -O0 -g -Wall $< -o $@
+
+tests/test_viewer_multi: tests/test_viewer_multi.c
+	$(CC) -O0 -g -Wall $< -o $@
+
+tests/test_input: tests/test_input.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
+	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+
 # Smoke tests:
 #  test1: app commits buffer, server reads pixels correctly
 #  test2: viewer connects, app commits frame, viewer receives it
-check: xw-server tests/test_client tests/test_viewer_connect
+#  test3: surface lifecycle messages (HELLO, SURFACE_NEW, TITLE, APP_ID, FRAME, DEL)
+#  test4: two viewers both receive frames
+#  test5: keyboard input forwarded from viewer to Wayland client
+check: xw-server tests/test_client tests/test_viewer_connect \
+       tests/test_titled_client tests/test_viewer_lifecycle \
+       tests/test_viewer_multi tests/test_input
 	@SOCK=xwm-test-$$$$; \
 	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
 	./xw-server --socket $$SOCK & SPID=$$!; \
@@ -104,13 +121,28 @@ check: xw-server tests/test_client tests/test_viewer_connect
 	sleep 0.1; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
 	wait $$VPID; RESULT2=$$?; \
+	./tests/test_viewer_lifecycle $$VSOCK & VLPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_titled_client; \
+	wait $$VLPID; RESULT3=$$?; \
+	./tests/test_viewer_multi $$VSOCK & VMPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
+	wait $$VMPID; RESULT4=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
+	RESULT5=$$?; \
 	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
-	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] || exit 1
+	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
+	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] || exit 1
 
 clean:
 	rm -f $(SERVER_OBJS) xw-server \
 	      $(VIEWER_OBJS) xw-view \
 	      tests/test_client.o tests/test_client \
+	      tests/test_titled_client \
+	      tests/test_viewer_lifecycle \
+	      tests/test_viewer_multi \
+	      tests/test_input \
 	      $(GEN_C) $(GEN_H)
 
 .PHONY: all check clean

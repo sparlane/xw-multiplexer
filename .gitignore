@@ -6,4 +6,7 @@ xdg-shell-server.*
 xdg-shell-client.*
 tests/test_client
 tests/test_viewer_connect
-
+tests/test_input
+tests/test_titled_client
+tests/test_viewer_lifecycle
+tests/test_viewer_multi
