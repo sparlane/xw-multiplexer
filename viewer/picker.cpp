@@ -211,6 +211,14 @@ void picker_run(Picker *p, ViewerConnection *conn)
     g_unix_fd_add(conn->fd(), G_IO_IN, on_server_fd, impl);
     g_unix_fd_add(wl_display_get_fd(impl->display), G_IO_IN, on_wl_fd, impl);
 
+    // Clean shutdown on SIGTERM/SIGINT so destructors and LSan run at exit.
+    g_unix_signal_add(SIGTERM, [](gpointer data) -> gboolean {
+        g_main_loop_quit(static_cast<GMainLoop *>(data)); return G_SOURCE_REMOVE;
+    }, p->loop);
+    g_unix_signal_add(SIGINT, [](gpointer data) -> gboolean {
+        g_main_loop_quit(static_cast<GMainLoop *>(data)); return G_SOURCE_REMOVE;
+    }, p->loop);
+
     wl_display_flush(impl->display);
 
     g_main_loop_run(p->loop);

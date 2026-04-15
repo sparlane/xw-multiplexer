@@ -12,6 +12,13 @@
 #include <cstring>
 
 // ---------------------------------------------------------------------------
+// Signal handling — SIGTERM/SIGINT cause a clean exit via wl_display_terminate
+// so that destructors and LSan leak-checking run at process exit.
+// ---------------------------------------------------------------------------
+static struct wl_display *g_display_sig = nullptr;
+static void on_terminate(int) { if (g_display_sig) wl_display_terminate(g_display_sig); }
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -96,10 +103,17 @@ int main(int argc, char *argv[])
     signal(SIGPIPE, SIG_IGN);
     // Reap child processes launched via "xw-server -- <app>"
     signal(SIGCHLD, SIG_DFL);
+    // Clean shutdown on SIGTERM/SIGINT: wl_display_run() returns, cleanup runs,
+    // and LSan can check for leaks at exit.
+    g_display_sig = display;
+    signal(SIGTERM, on_terminate);
+    signal(SIGINT,  on_terminate);
 
     std::cout << "xw-server running, waiting for clients...\n";
     wl_display_run(display);
 
+    wl_event_source_remove(state->frame_timer);
+    session_destroy(state);
     wl_display_destroy(display);
     delete state;
     return 0;

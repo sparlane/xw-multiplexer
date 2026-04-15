@@ -1,6 +1,7 @@
 #include "display.hpp"
 #include "connection.hpp"
 #include "display_impl.hpp"
+#include "input.hpp"
 #include "picker.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
@@ -514,6 +515,8 @@ ViewerDisplay::ViewerDisplay() : impl_(new ViewerDisplayImpl{}) {}
 
 ViewerDisplay::~ViewerDisplay()
 {
+    input_cleanup(impl_);
+
     picker_destroy(impl_->picker);
     impl_->picker = nullptr;
 
@@ -525,9 +528,10 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
-    if (impl_->wm_base)    xdg_wm_base_destroy(impl_->wm_base);
-    if (impl_->shm)        wl_shm_destroy(impl_->shm);
-    if (impl_->compositor) wl_compositor_destroy(impl_->compositor);
+    if (impl_->wm_base)       xdg_wm_base_destroy(impl_->wm_base);
+    if (impl_->shm)           wl_shm_destroy(impl_->shm);
+    if (impl_->subcompositor) wl_subcompositor_destroy(impl_->subcompositor);
+    if (impl_->compositor)    wl_compositor_destroy(impl_->compositor);
     if (impl_->registry)   wl_registry_destroy(impl_->registry);
     if (impl_->display)    wl_display_disconnect(impl_->display);
     delete impl_;

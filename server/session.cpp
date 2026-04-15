@@ -561,6 +561,39 @@ bool session_init(struct xwm_state *state, const char *name)
     return true;
 }
 
+void session_destroy(struct xwm_state *state)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+
+    // Remove event sources before closing FDs they watch
+    for (size_t i = 0; i < 32; ++i) {
+        if (sess->viewer_sources[i]) {
+            wl_event_source_remove(sess->viewer_sources[i]);
+            sess->viewer_sources[i] = nullptr;
+        }
+    }
+    if (sess->accept_source) { wl_event_source_remove(sess->accept_source); sess->accept_source = nullptr; }
+    if (sess->ping_timer)    { wl_event_source_remove(sess->ping_timer);    sess->ping_timer    = nullptr; }
+    if (sess->tcp_source)    { wl_event_source_remove(sess->tcp_source);    sess->tcp_source    = nullptr; }
+
+    // Close viewer connections
+    for (auto &v : sess->viewers) {
+        if (!v.dead) {
+            close(v.fd);
+            v.dead = true;
+        }
+    }
+
+    // Close listening sockets and remove the Unix socket file
+    if (sess->listen_fd >= 0) { close(sess->listen_fd); sess->listen_fd = -1; }
+    if (sess->tcp_fd    >= 0) { close(sess->tcp_fd);    sess->tcp_fd    = -1; }
+    unlink(sess->sock_path);
+
+    delete sess;
+    state->session = nullptr;
+}
+
 // Compress buf with zlib Z_BEST_SPEED; returns compressed data
 static std::vector<uint8_t> zlib_compress(const uint8_t *buf, size_t len)
 {

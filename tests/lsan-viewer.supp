@@ -1,0 +1,19 @@
+# LeakSanitizer suppressions for xw-view-lsan.
+#
+# GTK4, GLib, GObject, Pango, Cairo and related libraries intentionally keep
+# process-lifetime singletons (type registries, font caches, thread pools,
+# icon theme state, Vulkan device objects, …) that are never freed at exit.
+# Suppress leaks from any stack frame inside these shared libraries so that
+# LSan only reports allocations from our own code.
+
+leak:libglib-2.0
+leak:libgobject-2.0
+leak:libgio-2.0
+leak:libgtk-4
+leak:libgdk-pixbuf
+leak:libpangocairo
+leak:libpango-1.0
+leak:libharfbuzz
+leak:libcairo
+leak:libgraphene
+leak:libvulkan

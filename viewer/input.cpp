@@ -13,13 +13,16 @@
 // ---------------------------------------------------------------------------
 // Input capture state
 // ---------------------------------------------------------------------------
+struct PointerState; // forward declaration — defined below
+
 struct InputState {
     ViewerDisplayImpl *impl;
     ViewerConnection  *conn;
-    struct wl_seat    *seat;
-    struct wl_keyboard *keyboard;
-    struct wl_pointer  *pointer;
-    uint32_t focused_surface_id;  // id of the surface currently in focus
+    struct wl_seat    *seat      = nullptr;
+    struct wl_keyboard *keyboard = nullptr;
+    struct wl_pointer  *pointer  = nullptr;
+    uint32_t focused_surface_id  = 0;
+    PointerState *ps             = nullptr; // owned; freed by input_cleanup()
 };
 
 // ---------------------------------------------------------------------------
@@ -193,6 +196,7 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !in->pointer) {
         // Use a separate PointerState so the pointer listener has its own focus
         auto *ps = new PointerState{ in, 0 };
+        in->ps      = ps;
         in->pointer = wl_seat_get_pointer(seat);
         in->impl->pointer = in->pointer;
         in->impl->seat = seat;
@@ -252,5 +256,19 @@ bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
     }
 
     delete ctx;
+    impl->input_state = in;
     return true;
+}
+
+void input_cleanup(ViewerDisplayImpl *impl)
+{
+    auto *in = impl->input_state;
+    if (!in) return;
+
+    if (in->keyboard) { wl_keyboard_destroy(in->keyboard); in->keyboard = nullptr; }
+    if (in->pointer)  { wl_pointer_destroy(in->pointer);   in->pointer  = nullptr; }
+    if (in->seat)     { wl_seat_destroy(in->seat);         in->seat     = nullptr; }
+    delete in->ps;
+    delete in;
+    impl->input_state = nullptr;
 }

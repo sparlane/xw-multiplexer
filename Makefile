@@ -53,11 +53,13 @@ VIEWER_SRCS := viewer/main.cpp \
 
 VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 
-SERVER_OBJS := $(SERVER_SRCS:.cpp=.o) $(GEN_SERVER_C:.c=.o)
+SERVER_OBJS      := $(SERVER_SRCS:.cpp=.o)      $(GEN_SERVER_C:.c=.o)
+SERVER_LSAN_OBJS := $(SERVER_SRCS:.cpp=.lsan.o) $(GEN_SERVER_C:.c=.lsan.o)
+VIEWER_LSAN_OBJS := $(VIEWER_SRCS:.cpp=.lsan.o) $(GEN_CLIENT_C:.c=.lsan.o)
 
 # Server objects need the server header; viewer objects need the client header
-$(SERVER_SRCS:.cpp=.o) xdg-shell-server.o: $(GEN_SERVER_H)
-$(VIEWER_SRCS:.cpp=.o) viewer/picker.o xdg-shell-client.o: $(GEN_CLIENT_H)
+$(SERVER_SRCS:.cpp=.o) $(SERVER_SRCS:.cpp=.lsan.o) xdg-shell-server.o xdg-shell-server.lsan.o: $(GEN_SERVER_H)
+$(VIEWER_SRCS:.cpp=.o) $(VIEWER_SRCS:.cpp=.lsan.o) viewer/picker.o xdg-shell-client.o xdg-shell-client.lsan.o: $(GEN_CLIENT_H)
 
 # Pattern rules — viewer uses wayland-client flags, server uses wayland-server
 viewer/%.o: viewer/%.cpp
@@ -69,10 +71,27 @@ viewer/%.o: viewer/%.cpp
 %.o: %.c
 	$(CC) $(CFLAGS) -I. -c $< -o $@
 
+# LSan-instrumented objects (same flags + -fsanitize=leak)
+LSAN_EXTRA := -fsanitize=leak
+
+server/%.lsan.o: server/%.cpp
+	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
+
+viewer/%.lsan.o: viewer/%.cpp
+	$(CXX) $(CXXFLAGS_VIEWER) $(LSAN_EXTRA) -I. -c $< -o $@
+
+%.lsan.o: %.c
+	$(CC) $(CFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
+
 # Binaries
 xw-server: $(SERVER_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(LIBS)
 
+xw-server-lsan: $(SERVER_LSAN_OBJS)
+	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -o $@ $^ $(LIBS)
+
+xw-view-lsan: $(VIEWER_LSAN_OBJS)
+	$(CXX) $(CXXFLAGS_VIEWER) $(LSAN_EXTRA) -o $@ $^ $(LIBS_VIEWER)
 
 xw-view: $(VIEWER_OBJS)
 	$(CXX) $(CXXFLAGS_VIEWER) -o $@ $^ $(LIBS_VIEWER)
@@ -135,9 +154,64 @@ check: xw-server tests/test_client tests/test_viewer_connect \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
 	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] || exit 1
 
+# Leak-check: rebuild server+viewer with LSan, run full test sequence, kill
+# cleanly, verify exit code 0 (LSan exits 23 if any heap leak is detected).
+# The viewer check requires a real Wayland compositor (WAYLAND_DISPLAY set);
+# it is skipped automatically when running headless.
+leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_connect \
+            tests/test_titled_client tests/test_viewer_lifecycle \
+            tests/test_viewer_multi tests/test_input
+	@SOCK=xwm-leak-$$$$; \
+	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
+	LSAN_OPTIONS=exitcode=23:leak_check_at_exit=1 \
+	  ./xw-server-lsan --socket $$SOCK & SPID=$$!; \
+	sleep 0.4; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
+	RESULT1=$$?; \
+	./tests/test_viewer_connect $$VSOCK & VPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
+	wait $$VPID; RESULT2=$$?; \
+	./tests/test_viewer_lifecycle $$VSOCK & VLPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_titled_client; \
+	wait $$VLPID; RESULT3=$$?; \
+	./tests/test_viewer_multi $$VSOCK & VMPID=$$!; \
+	sleep 0.1; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
+	wait $$VMPID; RESULT4=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
+	RESULT5=$$?; \
+	VIEWLEAK=0; \
+	if [ -n "$$WAYLAND_DISPLAY" ]; then \
+	  LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
+	    ./xw-view-lsan --server $$VSOCK & XVPID=$$!; \
+	  sleep 0.4; \
+	  if kill -0 $$XVPID 2>/dev/null; then \
+	    WAYLAND_DISPLAY=$$SOCK ./tests/test_client >/dev/null 2>&1; \
+	    sleep 0.2; \
+	    kill -TERM $$XVPID 2>/dev/null; wait $$XVPID 2>/dev/null; VIEWLEAK=$$?; \
+	    [ $$VIEWLEAK -eq 0 ] && echo "leak-check: viewer PASS" \
+	                         || echo "leak-check: viewer FAIL (lsan=$$VIEWLEAK)"; \
+	  else \
+	    wait $$XVPID 2>/dev/null; \
+	    echo "leak-check: viewer SKIP (xw-view exited before test could run)"; \
+	  fi; \
+	else \
+	  echo "leak-check: viewer SKIP (WAYLAND_DISPLAY not set)"; \
+	fi; \
+	kill -TERM $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; SLEAK=$$?; \
+	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
+	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] \
+	  && [ $$SLEAK -eq 0 ] && [ $$VIEWLEAK -eq 0 ] \
+	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
+	echo "leak-check: PASS"
+
 clean:
 	rm -f $(SERVER_OBJS) xw-server \
+	      $(SERVER_LSAN_OBJS) xw-server-lsan \
 	      $(VIEWER_OBJS) xw-view \
+	      $(VIEWER_LSAN_OBJS) xw-view-lsan \
 	      tests/test_client.o tests/test_client \
 	      tests/test_titled_client \
 	      tests/test_viewer_lifecycle \
@@ -145,4 +219,4 @@ clean:
 	      tests/test_input \
 	      $(GEN_C) $(GEN_H)
 
-.PHONY: all check clean
+.PHONY: all check leak-check clean

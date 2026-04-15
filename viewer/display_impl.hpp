@@ -121,6 +121,9 @@ struct ViewerDisplayImpl {
     GMainLoop   *main_loop = nullptr;
 
     bool running = false;
+
+    // Owned input capture state — freed by input_cleanup()
+    struct InputState *input_state = nullptr;
 };
 
 // ---------------------------------------------------------------------------

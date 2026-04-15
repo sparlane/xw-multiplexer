@@ -48,3 +48,6 @@ void session_surface_unmaximize_requested(struct xwm_state *state,
 
 // Returns the viewer socket path (for display to the user).
 const char *session_socket_path(struct xwm_state *state);
+
+// Tear down the session: remove event sources, close FDs, unlink socket, free memory.
+void session_destroy(struct xwm_state *state);
