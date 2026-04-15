@@ -243,6 +243,11 @@ Picker *picker_create(ViewerDisplayImpl *impl)
 
     g_signal_connect(p->window, "close-request",
                      G_CALLBACK(on_picker_close_request), p);
+    // Clear p->window when GTK destroys the object so picker_destroy won't double-free
+    g_signal_connect(p->window, "destroy",
+                     G_CALLBACK(+[](GtkWidget *, gpointer ud) {
+                         static_cast<Picker *>(ud)->window = nullptr;
+                     }), p);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled),
