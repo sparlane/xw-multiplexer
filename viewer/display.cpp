@@ -1,5 +1,7 @@
 #include "display.hpp"
 #include "connection.hpp"
+#include "display_impl.hpp"
+#include "picker.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
 
@@ -10,44 +12,14 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <errno.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <iostream>
-
-// ---------------------------------------------------------------------------
-// Per-surface state in the viewer
-// ---------------------------------------------------------------------------
-struct ViewerSurface {
-    uint32_t id;
-    uint32_t width;
-    uint32_t height;
-    uint32_t format;
-    ViewerDisplayImpl *impl;
-
-    // Wayland client objects for rendering
-    struct wl_surface  *wl_surf;
-    struct xdg_surface *xdg_surf;
-    struct xdg_toplevel *toplevel;
-    struct wl_shm_pool *shm_pool;
-    struct wl_buffer   *buffer;
-    void               *shm_data;
-    size_t              shm_size;
-    int                 shm_fd;
-
-    bool configured;
-    bool needs_resize; // true when width/height changed
-
-    bool         has_pending_config;
-    uint32_t     pending_config_width;
-    uint32_t     pending_config_height;
-    uint32_t     pending_config_state;
-};
-
-// ViewerDisplayImpl is defined in display_impl.hpp
-#include "display_impl.hpp"
 
 // ---------------------------------------------------------------------------
 // xdg_wm_base listener
@@ -65,7 +37,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
 {
     auto *vs = (ViewerSurface *)data;
     vs->configured = true;
-    if (vs->has_pending_config && vs->impl && vs->impl->conn) {
+    if (vs->has_pending_config && vs->impl && vs->impl->conn && !vs->hidden) {
         xwm_surface_configure cfg{};
         cfg.surface_id = vs->id;
         cfg.width = vs->pending_config_width;
@@ -76,6 +48,15 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
         vs->has_pending_config = false;
     }
     xdg_surface_ack_configure(surf, serial);
+
+    // After vs_show() re-creates the xdg_toplevel, reattach the last frame
+    if (vs->needs_reattach && vs->buffer && vs->shm_data) {
+        vs->needs_reattach = false;
+        wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
+        wl_surface_damage_buffer(vs->wl_surf, 0, 0,
+                                  (int32_t)vs->width, (int32_t)vs->height);
+        wl_surface_commit(vs->wl_surf);
+    }
 }
 static const struct xdg_surface_listener xdg_surf_listener = {
     .configure = xdg_surf_configure,
@@ -272,6 +253,34 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop,
 
 
 // ---------------------------------------------------------------------------
+// Window filtering helpers
+// ---------------------------------------------------------------------------
+static bool filter_pattern_matches(const std::string &pattern,
+                                    const std::string &title,
+                                    const std::string &app_id)
+{
+    auto ci_contains = [](const std::string &haystack, const std::string &needle) {
+        return std::search(haystack.begin(), haystack.end(),
+                           needle.begin(), needle.end(),
+                           [](unsigned char a, unsigned char b) {
+                               return std::tolower(a) == std::tolower(b);
+                           }) != haystack.end();
+    };
+    return ci_contains(title, pattern) || ci_contains(app_id, pattern);
+}
+
+// Returns true if, given the current filter config, this pending surface
+// should be promoted to a visible window.
+static bool pending_should_show(ViewerDisplayImpl *impl,
+                                 const PendingSurface &ps)
+{
+    if (!impl->filter_pattern.empty())
+        return filter_pattern_matches(impl->filter_pattern, ps.title, ps.app_id);
+    // filter_ids case: never put in pending, handled at SURFACE_NEW time
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Create a viewer window for a new surface
 // ---------------------------------------------------------------------------
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
@@ -322,8 +331,8 @@ static void vs_start_move(ViewerDisplayImpl *impl, uint32_t surface_id)
 {
     auto it = impl->surfaces.find(surface_id);
     if (it == impl->surfaces.end()) return;
-    if (!impl->seat) return;
-    if (impl->last_button_serial == 0) return;
+    if (it->second->hidden || !it->second->toplevel) return;
+    if (!impl->seat || impl->last_button_serial == 0) return;
     std::cout << "xw-view: starting move for surface " << surface_id << std::endl;
     xdg_toplevel_move(it->second->toplevel, impl->seat,
                       impl->last_button_serial);
@@ -334,8 +343,8 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id,
 {
     auto it = impl->surfaces.find(surface_id);
     if (it == impl->surfaces.end()) return;
-    if (!impl->seat) return;
-    if (impl->last_button_serial == 0) return;
+    if (it->second->hidden || !it->second->toplevel) return;
+    if (!impl->seat || impl->last_button_serial == 0) return;
     std::cout << "xw-view: starting resize for surface " << surface_id
               << " edges=" << edges << std::endl;
     xdg_toplevel_resize(it->second->toplevel, impl->seat,
@@ -348,16 +357,100 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id,
 static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs,
                              const xwm_frame &fr, const uint8_t *pixels)
 {
+    size_t pixel_bytes = (size_t)fr.width * fr.height * 4;
+
+    // Always keep last_pixels current for show-after-hide restore
+    vs->last_pixels.assign(pixels, pixels + pixel_bytes);
+
+    if (vs->hidden) {
+        // Track dimensions but don't touch the Wayland objects
+        vs->width  = fr.width;
+        vs->height = fr.height;
+        return;
+    }
+
     if (fr.width != vs->width || fr.height != vs->height) {
         if (!vs_alloc_shm(impl, vs, fr.width, fr.height)) return;
     }
 
-    size_t pixel_bytes = std::min((size_t)fr.pixel_data_bytes, vs->shm_size);
-    memcpy(vs->shm_data, pixels, pixel_bytes);
+    memcpy(vs->shm_data, pixels, std::min(pixel_bytes, vs->shm_size));
 
     wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
     wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
     wl_surface_commit(vs->wl_surf);
+    wl_display_flush(impl->display);
+}
+
+void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
+{
+    auto *vs = vs_create(impl, ps.info);
+    if (!vs) return;
+    vs->title  = ps.title;
+    vs->app_id = ps.app_id;
+    impl->surfaces[ps.info.surface_id] = vs;
+
+    if (!ps.title.empty())
+        xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
+    if (!ps.app_id.empty())
+        xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
+
+    if (!ps.last_frame_payload.empty() &&
+        ps.last_frame_payload.size() >= sizeof(xwm_frame)) {
+        auto *fr     = (const xwm_frame *)ps.last_frame_payload.data();
+        const uint8_t *pixels = ps.last_frame_payload.data() + sizeof(xwm_frame);
+        vs_render_frame(impl, vs, *fr, pixels);
+    }
+
+    wl_display_flush(impl->display);
+}
+
+// ---------------------------------------------------------------------------
+// Surface visibility toggle
+// ---------------------------------------------------------------------------
+void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (vs->hidden) return;
+    vs->hidden = true;
+    impl->wl_to_xwm_id.erase(vs->wl_surf);
+    if (vs->toplevel) { xdg_toplevel_destroy(vs->toplevel); vs->toplevel = nullptr; }
+    if (vs->xdg_surf) { xdg_surface_destroy(vs->xdg_surf); vs->xdg_surf = nullptr; }
+    // Unmap the wl_surface by committing without a role
+    if (vs->wl_surf) {
+        wl_surface_attach(vs->wl_surf, nullptr, 0, 0);
+        wl_surface_commit(vs->wl_surf);
+    }
+    wl_display_flush(impl->display);
+}
+
+void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (!vs->hidden) return;
+    vs->hidden = false;
+
+    // Ensure SHM buffer matches the latest known dimensions
+    if (vs->width > 0 && vs->height > 0) {
+        size_t needed = (size_t)vs->width * vs->height * 4;
+        if (needed != vs->shm_size || !vs->shm_data)
+            vs_alloc_shm(impl, vs, vs->width, vs->height);
+    }
+    // Restore the last rendered pixels into the SHM buffer
+    if (!vs->last_pixels.empty() && vs->shm_data) {
+        memcpy(vs->shm_data, vs->last_pixels.data(),
+               std::min(vs->last_pixels.size(), vs->shm_size));
+    }
+
+    // Recreate the xdg role on the existing wl_surface
+    vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
+    xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
+    vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
+    xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
+    if (!vs->title.empty())  xdg_toplevel_set_title(vs->toplevel, vs->title.c_str());
+    if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
+
+    vs->configured     = false;
+    vs->needs_reattach = true; // configure callback will reattach the buffer
+    wl_surface_commit(vs->wl_surf);
+    impl->wl_to_xwm_id[vs->wl_surf] = vs->id;
     wl_display_flush(impl->display);
 }
 
@@ -417,6 +510,9 @@ ViewerDisplay::ViewerDisplay() : impl_(new ViewerDisplayImpl{}) {}
 
 ViewerDisplay::~ViewerDisplay()
 {
+    picker_destroy(impl_->picker);
+    impl_->picker = nullptr;
+
     for (auto &[id, vs] : impl_->surfaces)
         vs_destroy(vs);
 
@@ -425,11 +521,11 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
-    if (impl_->wm_base)   xdg_wm_base_destroy(impl_->wm_base);
-    if (impl_->shm)       wl_shm_destroy(impl_->shm);
+    if (impl_->wm_base)    xdg_wm_base_destroy(impl_->wm_base);
+    if (impl_->shm)        wl_shm_destroy(impl_->shm);
     if (impl_->compositor) wl_compositor_destroy(impl_->compositor);
-    if (impl_->registry)  wl_registry_destroy(impl_->registry);
-    if (impl_->display)   wl_display_disconnect(impl_->display);
+    if (impl_->registry)   wl_registry_destroy(impl_->registry);
+    if (impl_->display)    wl_display_disconnect(impl_->display);
     delete impl_;
 }
 
@@ -451,6 +547,7 @@ bool ViewerDisplay::init()
         return false;
     }
     impl_->running = true;
+    impl_->picker  = picker_create(impl_);
     return true;
 }
 
@@ -510,12 +607,32 @@ void ViewerDisplay::run(ViewerConnection &conn)
                 std::cout << "xw-view: new popup id=" << sn->surface_id
                           << " parent=" << sn->parent_id
                           << " at " << sn->popup_x << "," << sn->popup_y << "\n";
+            } else if (!impl_->filter_ids.empty()) {
+                // ID filter: decide immediately
+                if (impl_->filter_ids.count(sn->surface_id)) {
+                    std::cout << "xw-view: new surface id=" << sn->surface_id
+                              << " " << sn->width << "x" << sn->height << "\n";
+                    auto *vs = vs_create(impl_, *sn);
+                    if (vs) { impl_->surfaces[sn->surface_id] = vs; picker_refresh(impl_->picker); }
+                } else {
+                    std::cout << "xw-view: ignoring surface id=" << sn->surface_id
+                              << " (not in --surface filter)\n";
+                }
+            } else if (!impl_->filter_pattern.empty()) {
+                // Pattern filter: defer until title/app-id arrives
+                std::cout << "xw-view: pending surface id=" << sn->surface_id
+                          << " (waiting for title match)\n";
+                PendingSurface ps{};
+                ps.info = *sn;
+                impl_->pending_surfaces[sn->surface_id] = std::move(ps);
+                picker_refresh(impl_->picker);
             } else {
                 std::cout << "xw-view: new surface id=" << sn->surface_id
                          << " " << sn->width << "x" << sn->height << "\n";
                 auto *vs = vs_create(impl_, *sn);
                 if (vs) {
                     impl_->surfaces[sn->surface_id] = vs;
+                    picker_refresh(impl_->picker);
                 }
             }
             break;
@@ -530,11 +647,19 @@ void ViewerDisplay::run(ViewerConnection &conn)
                 wl_display_flush(impl_->display);
                 break;
             }
+            // Drop pending surface if filter was deferring it
+            auto pend_it = impl_->pending_surfaces.find(sd->surface_id);
+            if (pend_it != impl_->pending_surfaces.end()) {
+                impl_->pending_surfaces.erase(pend_it);
+                picker_refresh(impl_->picker);
+                break;
+            }
             auto it = impl_->surfaces.find(sd->surface_id);
             if (it != impl_->surfaces.end()) {
                 impl_->wl_to_xwm_id.erase(it->second->wl_surf);
                 vs_destroy(it->second);
                 impl_->surfaces.erase(it);
+                picker_refresh(impl_->picker);
             }
             break;
         }
@@ -554,18 +679,16 @@ void ViewerDisplay::run(ViewerConnection &conn)
             if (payload.size() < sizeof(xwm_surface_maximize)) break;
             auto *sm = (const xwm_surface_maximize *)payload.data();
             auto it = impl_->surfaces.find(sm->surface_id);
-            if (it != impl_->surfaces.end()) {
+            if (it != impl_->surfaces.end() && !it->second->hidden && it->second->toplevel)
                 xdg_toplevel_set_maximized(it->second->toplevel);
-            }
             break;
         }
         case XWM_MSG_SURFACE_UNMAXIMIZE: {
             if (payload.size() < sizeof(xwm_surface_unmaximize)) break;
             auto *su = (const xwm_surface_unmaximize *)payload.data();
             auto it = impl_->surfaces.find(su->surface_id);
-            if (it != impl_->surfaces.end()) {
+            if (it != impl_->surfaces.end() && !it->second->hidden && it->second->toplevel)
                 xdg_toplevel_unset_maximized(it->second->toplevel);
-            }
             break;
         }
         case XWM_MSG_FRAME: {
@@ -595,6 +718,21 @@ void ViewerDisplay::run(ViewerConnection &conn)
                 break;
             }
 
+            // Pending surface: buffer the latest decompressed frame so it can
+            // be replayed the moment the surface is promoted by a matching title.
+            auto pend_it = impl_->pending_surfaces.find(fr->surface_id);
+            if (pend_it != impl_->pending_surfaces.end()) {
+                size_t pixel_bytes = (size_t)fr->width * fr->height * 4;
+                xwm_frame stored = *fr;
+                stored.encoding        = XWM_ENC_RAW;
+                stored.pixel_data_bytes = (uint32_t)pixel_bytes;
+                auto &buf = pend_it->second.last_frame_payload;
+                buf.resize(sizeof(xwm_frame) + pixel_bytes);
+                memcpy(buf.data(), &stored, sizeof(xwm_frame));
+                memcpy(buf.data() + sizeof(xwm_frame), pixels, pixel_bytes);
+                break;
+            }
+
             // Toplevel frame
             auto it = impl_->surfaces.find(fr->surface_id);
             if (it == impl_->surfaces.end()) {
@@ -612,20 +750,54 @@ void ViewerDisplay::run(ViewerConnection &conn)
         case XWM_MSG_SURFACE_TITLE: {
             if (payload.size() < sizeof(xwm_surface_title)) break;
             auto *st = (const xwm_surface_title *)payload.data();
+            // Check pending first
+            auto pend_it = impl_->pending_surfaces.find(st->surface_id);
+            if (pend_it != impl_->pending_surfaces.end()) {
+                pend_it->second.title = st->title;
+                picker_refresh(impl_->picker);
+                if (pending_should_show(impl_, pend_it->second)) {
+                    std::cout << "xw-view: promoting surface id=" << st->surface_id
+                              << " title='" << st->title << "'\n";
+                    vs_promote_pending(impl_, pend_it->second);
+                    impl_->pending_surfaces.erase(pend_it);
+                    picker_refresh(impl_->picker);
+                }
+                break;
+            }
             auto it = impl_->surfaces.find(st->surface_id);
             if (it != impl_->surfaces.end()) {
-                xdg_toplevel_set_title(it->second->toplevel, st->title);
+                it->second->title = st->title;
+                if (!it->second->hidden && it->second->toplevel)
+                    xdg_toplevel_set_title(it->second->toplevel, st->title);
                 wl_display_flush(impl_->display);
+                picker_refresh(impl_->picker);
             }
             break;
         }
         case XWM_MSG_SURFACE_APP_ID: {
             if (payload.size() < sizeof(xwm_surface_app_id)) break;
             auto *sa = (const xwm_surface_app_id *)payload.data();
+            // Check pending first
+            auto pend_it = impl_->pending_surfaces.find(sa->surface_id);
+            if (pend_it != impl_->pending_surfaces.end()) {
+                pend_it->second.app_id = sa->app_id;
+                picker_refresh(impl_->picker);
+                if (pending_should_show(impl_, pend_it->second)) {
+                    std::cout << "xw-view: promoting surface id=" << sa->surface_id
+                              << " app-id='" << sa->app_id << "'\n";
+                    vs_promote_pending(impl_, pend_it->second);
+                    impl_->pending_surfaces.erase(pend_it);
+                    picker_refresh(impl_->picker);
+                }
+                break;
+            }
             auto it = impl_->surfaces.find(sa->surface_id);
             if (it != impl_->surfaces.end()) {
-                xdg_toplevel_set_app_id(it->second->toplevel, sa->app_id);
+                it->second->app_id = sa->app_id;
+                if (!it->second->hidden && it->second->toplevel)
+                    xdg_toplevel_set_app_id(it->second->toplevel, sa->app_id);
                 wl_display_flush(impl_->display);
+                picker_refresh(impl_->picker);
             }
             break;
         }

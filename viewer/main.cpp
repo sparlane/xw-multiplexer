@@ -1,5 +1,6 @@
 #include "connection.hpp"
 #include "display.hpp"
+#include "display_impl.hpp"
 #include "input.hpp"
 #include "../common/wire.hpp"
 #include <iostream>
@@ -15,6 +16,8 @@ int main(int argc, char *argv[])
     const char *server_path  = nullptr;
     const char *remote_host  = nullptr;
     uint16_t    remote_port  = 0;
+    const char *filter_pattern = nullptr;
+    std::vector<uint32_t> filter_ids;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--list") == 0) { list_sessions = true; continue; }
@@ -28,6 +31,10 @@ int main(int argc, char *argv[])
                 remote_host = arg;
                 remote_port = (uint16_t)atoi(colon + 1);
             }
+        } else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
+            filter_pattern = argv[++i];
+        } else if (strcmp(argv[i], "--surface") == 0 && i + 1 < argc) {
+            filter_ids.push_back((uint32_t)atoi(argv[++i]));
         }
     }
 
@@ -78,6 +85,15 @@ int main(int argc, char *argv[])
     if (!disp.init()) {
         std::cerr << "xw-view: failed to initialise display\n";
         return 1;
+    }
+
+    if (filter_pattern) {
+        disp.impl_->filter_pattern = filter_pattern;
+        std::cout << "xw-view: filter pattern '" << filter_pattern << "'\n";
+    }
+    for (uint32_t id : filter_ids) {
+        disp.impl_->filter_ids.insert(id);
+        std::cout << "xw-view: filter surface id=" << id << "\n";
     }
 
     // Send ATTACH_ACK

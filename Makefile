@@ -48,7 +48,8 @@ SERVER_SRCS := server/main.cpp \
 VIEWER_SRCS := viewer/main.cpp \
                viewer/connection.cpp \
                viewer/display.cpp \
-               viewer/input.cpp
+               viewer/input.cpp \
+               viewer/picker.cpp
 
 VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 
@@ -56,7 +57,7 @@ SERVER_OBJS := $(SERVER_SRCS:.cpp=.o) $(GEN_SERVER_C:.c=.o)
 
 # Server objects need the server header; viewer objects need the client header
 $(SERVER_SRCS:.cpp=.o) xdg-shell-server.o: $(GEN_SERVER_H)
-$(VIEWER_SRCS:.cpp=.o) xdg-shell-client.o: $(GEN_CLIENT_H)
+$(VIEWER_SRCS:.cpp=.o) viewer/picker.o xdg-shell-client.o: $(GEN_CLIENT_H)
 
 # Pattern rules — viewer uses wayland-client flags, server uses wayland-server
 viewer/%.o: viewer/%.cpp

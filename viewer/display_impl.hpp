@@ -1,22 +1,63 @@
 #pragma once
-// Internal implementation struct shared between display.cpp and input.cpp.
+// Internal header shared between display.cpp, input.cpp, and picker.cpp.
 // Not part of the public API — include only from viewer/ translation units.
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
+#include "../common/wire.hpp"
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
-struct ViewerSurface;
 class ViewerConnection;
+struct ViewerDisplayImpl;
+struct Picker;
 
-// A popup rendered as a Wayland subsurface so it can extend beyond the parent bounds.
+// ---------------------------------------------------------------------------
+// Per-surface state in the viewer
+// ---------------------------------------------------------------------------
+struct ViewerSurface {
+    uint32_t id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;
+    ViewerDisplayImpl *impl;
+
+    // Metadata kept for the picker and for show-after-hide restore
+    std::string          title;
+    std::string          app_id;
+    std::vector<uint8_t> last_pixels; // last decompressed ARGB frame
+
+    // Wayland client objects — null when surface is hidden
+    struct wl_surface   *wl_surf   = nullptr;
+    struct xdg_surface  *xdg_surf  = nullptr;
+    struct xdg_toplevel *toplevel  = nullptr;
+    struct wl_shm_pool  *shm_pool  = nullptr;
+    struct wl_buffer    *buffer    = nullptr;
+    void                *shm_data  = nullptr;
+    size_t               shm_size  = 0;
+    int                  shm_fd    = -1;
+
+    bool configured         = false;
+    bool needs_resize       = false;
+    bool has_pending_config = false;
+    bool hidden             = false; // true → xdg_toplevel destroyed, window invisible
+    bool needs_reattach     = false; // set by vs_show; cleared after configure ack
+
+    uint32_t pending_config_width  = 0;
+    uint32_t pending_config_height = 0;
+    uint32_t pending_config_state  = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Popup subsurface state
+// ---------------------------------------------------------------------------
 struct ViewerPopup {
     uint32_t id;
     uint32_t parent_id;
     int32_t  x, y;
     uint32_t width, height;
 
-    // Wayland objects
     struct wl_surface    *wl_surf    = nullptr;
     struct wl_subsurface *subsurface = nullptr;
     struct wl_shm_pool   *shm_pool   = nullptr;
@@ -26,27 +67,41 @@ struct ViewerPopup {
     int                   shm_fd     = -1;
 };
 
+// ---------------------------------------------------------------------------
+// Surface deferred by filter — waiting for title/app-id match
+// ---------------------------------------------------------------------------
+struct PendingSurface {
+    xwm_surface_new      info;
+    std::string          title;
+    std::string          app_id;
+    // Last frame received while pending (stored decompressed / RAW for replay)
+    std::vector<uint8_t> last_frame_payload; // xwm_frame header + pixel bytes
+};
+
+// ---------------------------------------------------------------------------
+// Top-level display state
+// ---------------------------------------------------------------------------
 struct ViewerDisplayImpl {
     struct wl_display       *display       = nullptr;
     struct wl_registry      *registry      = nullptr;
     struct wl_compositor    *compositor    = nullptr;
     struct wl_subcompositor *subcompositor = nullptr;
-    struct wl_shm           *shm          = nullptr;
-    struct xdg_wm_base      *wm_base      = nullptr;
+    struct wl_shm           *shm           = nullptr;
+    struct xdg_wm_base      *wm_base       = nullptr;
 
-    // Pointer and cursor state
-    struct wl_pointer    *pointer   = nullptr;
-    struct wl_seat       *seat      = nullptr;
-    struct wl_surface    *cursor_surf   = nullptr;
-    struct wl_buffer     *cursor_buf    = nullptr;
-    void                 *cursor_shm    = nullptr;
-    size_t                cursor_size   = 0;
-    int                   cursor_fd     = -1;
-    uint32_t              cursor_width  = 0;
-    uint32_t              cursor_height = 0;
-    uint32_t              pointer_serial = 0;
-    uint32_t              last_button_serial = 0;
-    ViewerConnection     *conn       = nullptr;
+    // Pointer / cursor state
+    struct wl_pointer  *pointer         = nullptr;
+    struct wl_seat     *seat            = nullptr;
+    struct wl_surface  *cursor_surf     = nullptr;
+    struct wl_buffer   *cursor_buf      = nullptr;
+    void               *cursor_shm      = nullptr;
+    size_t              cursor_size      = 0;
+    int                 cursor_fd        = -1;
+    uint32_t            cursor_width     = 0;
+    uint32_t            cursor_height    = 0;
+    uint32_t            pointer_serial   = 0;
+    uint32_t            last_button_serial = 0;
+    ViewerConnection   *conn             = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id
@@ -54,5 +109,22 @@ struct ViewerDisplayImpl {
     // Popup overlays keyed by server surface_id
     std::unordered_map<uint32_t, ViewerPopup> popups;
 
+    // Window filtering
+    std::unordered_set<uint32_t> filter_ids;
+    std::string                  filter_pattern;
+    // Surfaces awaiting a matching title/app-id (only used with filter_pattern)
+    std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
+
+    // Picker window
+    Picker             *picker          = nullptr;
+    struct wl_surface  *picker_wl_surf  = nullptr;
+
     bool running = false;
 };
+
+// ---------------------------------------------------------------------------
+// Surface visibility — defined in display.cpp
+// ---------------------------------------------------------------------------
+void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs);
+void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
+void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);

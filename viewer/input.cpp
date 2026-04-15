@@ -1,5 +1,6 @@
 #include "input.hpp"
 #include "display_impl.hpp"
+#include "picker.hpp"
 #include "connection.hpp"
 #include "../common/wire.hpp"
 
@@ -89,19 +90,30 @@ static const struct wl_keyboard_listener kbd_listener = {
 // ---------------------------------------------------------------------------
 struct PointerState {
     InputState *in;
-    uint32_t   focused_surface_id;
+    uint32_t   focused_surface_id = 0;
+    bool       in_picker          = false;
+    int32_t    picker_x           = 0;
+    int32_t    picker_y           = 0;
 };
 
-static void ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
+static void ptr_enter(void *data, struct wl_pointer *, uint32_t serial,
                        struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y)
 {
     auto *ps = (PointerState *)data;
+    ps->in_picker = false;
     ps->in->impl->pointer_serial = serial;
 
-    // Translate the real-compositor wl_surface* to the XWM surface_id
+    // Picker window gets its own handling — don't forward to server
+    if (ps->in->impl->picker_wl_surf && surf == ps->in->impl->picker_wl_surf) {
+        ps->in_picker = true;
+        ps->picker_x  = wl_fixed_to_int(x);
+        ps->picker_y  = wl_fixed_to_int(y);
+        return;
+    }
+
     auto &map = ps->in->impl->wl_to_xwm_id;
     auto it = map.find(surf);
-    if (it == map.end()) return; // not one of our surfaces
+    if (it == map.end()) return;
     ps->focused_surface_id = it->second;
 
     xwm_input_ptr msg{};
@@ -111,10 +123,10 @@ static void ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-
 static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surface *)
 {
     auto *ps = (PointerState *)data;
+    if (ps->in_picker) { ps->in_picker = false; return; }
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_LEAVE;
@@ -126,6 +138,11 @@ static void ptr_motion(void *data, struct wl_pointer *, uint32_t time,
                         wl_fixed_t x, wl_fixed_t y)
 {
     auto *ps = (PointerState *)data;
+    if (ps->in_picker) {
+        ps->picker_x = wl_fixed_to_int(x);
+        ps->picker_y = wl_fixed_to_int(y);
+        return;
+    }
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_MOTION;
@@ -137,8 +154,12 @@ static void ptr_button(void *data, struct wl_pointer *, uint32_t serial,
                         uint32_t time, uint32_t button, uint32_t state)
 {
     auto *ps = (PointerState *)data;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
         ps->in->impl->last_button_serial = serial;
+    if (ps->in_picker) {
+        if (state == WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT)
+            picker_handle_click(ps->in->impl->picker, ps->picker_x, ps->picker_y);
+        return;
     }
     xwm_input_ptr msg{};
     msg.surface_id  = ps->focused_surface_id;
