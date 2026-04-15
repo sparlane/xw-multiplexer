@@ -223,9 +223,11 @@ void picker_run(Picker *p, ViewerConnection *conn)
 // ---------------------------------------------------------------------------
 // Public: create / destroy
 // ---------------------------------------------------------------------------
-static gboolean on_picker_close_request(GtkWindow *, gpointer)
+static gboolean on_picker_close_request(GtkWindow *, gpointer user_data)
 {
-    return TRUE; // suppress close — picker stays open while viewer runs
+    auto *p = static_cast<Picker *>(user_data);
+    if (p->loop) g_main_loop_quit(p->loop);
+    return FALSE; // allow the window to close
 }
 
 Picker *picker_create(ViewerDisplayImpl *impl)
@@ -240,7 +242,7 @@ Picker *picker_create(ViewerDisplayImpl *impl)
     gtk_window_set_default_size(p->window, 320, 400);
 
     g_signal_connect(p->window, "close-request",
-                     G_CALLBACK(on_picker_close_request), nullptr);
+                     G_CALLBACK(on_picker_close_request), p);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled),
