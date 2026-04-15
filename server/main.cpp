@@ -25,18 +25,9 @@ static void on_terminate(int) { if (g_display_sig) wl_display_terminate(g_displa
 int main(int argc, char *argv[])
 {
     const char *socket_name  = nullptr;
-    const char *tcp_host     = nullptr;
-    uint16_t    tcp_port     = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
             socket_name = argv[++i];
-        else if (strcmp(argv[i], "--listen-tcp") == 0 && i + 1 < argc) {
-            // Accept "host:port" or just "port"
-            char *arg = argv[++i];
-            char *colon = strrchr(arg, ':');
-            if (colon) { *colon = '\0'; tcp_host = arg; tcp_port = (uint16_t)atoi(colon + 1); }
-            else        { tcp_port = (uint16_t)atoi(arg); }
-        }
     }
 
     auto *display = wl_display_create();
@@ -82,11 +73,6 @@ int main(int argc, char *argv[])
     if (!session_init(state, sess_name)) {
         std::cerr << "xw-server: failed to create viewer socket\n";
     }
-    if (tcp_port > 0) {
-        if (!session_listen_tcp(state, tcp_host, tcp_port))
-            std::cerr << "xw-server: failed to open TCP port " << tcp_port << "\n";
-    }
-
     // 60Hz frame pacing timer — fires compositor_tick every ~16ms
     state->frame_timer = wl_event_loop_add_timer(
         wl_display_get_event_loop(display),

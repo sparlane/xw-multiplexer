@@ -9,16 +9,11 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-#include <errno.h>
-#include <zlib.h>
 
 #include <vector>
 #include <string>
@@ -31,7 +26,6 @@
 struct viewer_conn {
     int      fd;
     bool     dead;
-    bool     use_zlib;   // true for TCP viewers (negotiated in HELLO)
     bool     is_primary; // owns input (first connected, or explicit claim)
 };
 
@@ -40,10 +34,8 @@ struct viewer_conn {
 // ---------------------------------------------------------------------------
 struct xwm_session {
     int                       listen_fd;     // Unix domain socket
-    int                       tcp_fd;        // TCP socket (-1 if unused)
     char                      sock_path[108];
     struct wl_event_source   *accept_source;
-    struct wl_event_source   *tcp_source;
     struct wl_event_source   *ping_timer;
     struct wl_event_source   *viewer_sources[32]; // parallel to viewers[]
     std::vector<viewer_conn>  viewers;
@@ -263,10 +255,9 @@ static int on_ping_timer(void *data)
 // ---------------------------------------------------------------------------
 // Accept callback
 // ---------------------------------------------------------------------------
-static void accept_viewer(xwm_session *sess, int client_fd, bool use_zlib)
+static void accept_viewer(xwm_session *sess, int client_fd)
 {
-    std::cout << "session: viewer connected fd=" << client_fd
-              << (use_zlib ? " (zlib)" : " (raw)") << std::endl;
+    std::cout << "session: viewer connected fd=" << client_fd << std::endl;
 
     // Remove dead viewers before adding
     sess->viewers.erase(
@@ -281,7 +272,7 @@ static void accept_viewer(xwm_session *sess, int client_fd, bool use_zlib)
 
     size_t idx = sess->viewers.size();
     if (idx >= 32) { close(client_fd); return; }
-    sess->viewers.push_back({ client_fd, false, use_zlib, !has_primary });
+    sess->viewers.push_back({ client_fd, false, !has_primary });
 
     // Register readable event
     sess->viewer_sources[idx] = wl_event_loop_add_fd(
@@ -306,22 +297,7 @@ static int on_viewer_accept(int /*fd*/, uint32_t /*mask*/, void *data)
     int client_fd = accept4(sess->listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
     if (client_fd < 0) return 0;
 
-    accept_viewer(sess, client_fd, /*use_zlib=*/false);
-    return 0;
-}
-
-static int on_tcp_accept(int /*fd*/, uint32_t /*mask*/, void *data)
-{
-    xwm_session *sess = (xwm_session *)data;
-
-    int client_fd = accept4(sess->tcp_fd, nullptr, nullptr, SOCK_CLOEXEC);
-    if (client_fd < 0) return 0;
-
-    // Enable TCP_NODELAY for low-latency interactive use
-    int one = 1;
-    setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-
-    accept_viewer(sess, client_fd, /*use_zlib=*/true);
+    accept_viewer(sess, client_fd);
     return 0;
 }
 
@@ -512,7 +488,6 @@ bool session_init(struct xwm_state *state, const char *name)
     auto *sess = new xwm_session{};
     sess->state  = state;
     sess->name   = name;
-    sess->tcp_fd = -1;
     memset(sess->viewer_sources, 0, sizeof(sess->viewer_sources));
     state->session = sess;
 
@@ -575,7 +550,6 @@ void session_destroy(struct xwm_state *state)
     }
     if (sess->accept_source) { wl_event_source_remove(sess->accept_source); sess->accept_source = nullptr; }
     if (sess->ping_timer)    { wl_event_source_remove(sess->ping_timer);    sess->ping_timer    = nullptr; }
-    if (sess->tcp_source)    { wl_event_source_remove(sess->tcp_source);    sess->tcp_source    = nullptr; }
 
     // Close viewer connections
     for (auto &v : sess->viewers) {
@@ -585,24 +559,12 @@ void session_destroy(struct xwm_state *state)
         }
     }
 
-    // Close listening sockets and remove the Unix socket file
+    // Close listening socket and remove the Unix socket file
     if (sess->listen_fd >= 0) { close(sess->listen_fd); sess->listen_fd = -1; }
-    if (sess->tcp_fd    >= 0) { close(sess->tcp_fd);    sess->tcp_fd    = -1; }
     unlink(sess->sock_path);
 
     delete sess;
     state->session = nullptr;
-}
-
-// Compress buf with zlib Z_BEST_SPEED; returns compressed data
-static std::vector<uint8_t> zlib_compress(const uint8_t *buf, size_t len)
-{
-    uLongf bound = compressBound((uLong)len);
-    std::vector<uint8_t> out(bound);
-    if (compress2(out.data(), &bound, buf, (uLong)len, Z_BEST_SPEED) != Z_OK)
-        return {}; // fallback to raw on failure
-    out.resize(bound);
-    return out;
 }
 
 void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf)
@@ -667,88 +629,26 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
                               (uint16_t)(x2-x1), (uint16_t)(y2-y1) });
     }
 
-    // Pre-compute compressed version for TCP viewers
-    std::vector<uint8_t> zlib_data;
-
     for (size_t i = 0; i < sess->viewers.size(); ++i) {
         auto &v = sess->viewers[i];
         if (v.dead) continue;
 
         xwm_frame fr{};
-        fr.surface_id = surface_id;
-        fr.width      = surf_w;
-        fr.height     = surf_h;
-        fr.format     = fmt;
-        fr.num_rects  = 0; // always send full frame for now; rects metadata included
+        fr.surface_id       = surface_id;
+        fr.width            = surf_w;
+        fr.height           = surf_h;
+        fr.format           = fmt;
+        fr.num_rects        = 0;
+        fr.encoding         = XWM_ENC_RAW;
+        fr.pixel_data_bytes = raw_bytes;
 
-        if (v.use_zlib) {
-            // Lazy-compress on first TCP viewer
-            if (zlib_data.empty())
-                zlib_data = zlib_compress(surf->snapshot.data(), raw_bytes);
-
-            if (zlib_data.empty()) {
-                // Compression failed — fall back to raw
-                fr.encoding         = XWM_ENC_RAW;
-                fr.pixel_data_bytes = raw_bytes;
-                std::vector<uint8_t> payload(sizeof(fr) + raw_bytes);
-                memcpy(payload.data(), &fr, sizeof(fr));
-                if (raw_bytes > 0)
-                    memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
-                if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
-                    viewer_disconnect(sess, i);
-            } else {
-                fr.encoding         = XWM_ENC_ZLIB;
-                fr.pixel_data_bytes = (uint32_t)zlib_data.size();
-                std::vector<uint8_t> payload(sizeof(fr) + zlib_data.size());
-                memcpy(payload.data(), &fr, sizeof(fr));
-                if (!zlib_data.empty())
-                    memcpy(payload.data() + sizeof(fr), zlib_data.data(), zlib_data.size());
-                if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
-                    viewer_disconnect(sess, i);
-            }
-        } else {
-            fr.encoding         = XWM_ENC_RAW;
-            fr.pixel_data_bytes = raw_bytes;
-            std::vector<uint8_t> payload(sizeof(fr) + raw_bytes);
-            memcpy(payload.data(), &fr, sizeof(fr));
-            if (raw_bytes > 0)
-                memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
-            if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
-                viewer_disconnect(sess, i);
-        }
+        std::vector<uint8_t> payload(sizeof(fr) + raw_bytes);
+        memcpy(payload.data(), &fr, sizeof(fr));
+        if (raw_bytes > 0)
+            memcpy(payload.data() + sizeof(fr), surf->snapshot.data(), raw_bytes);
+        if (!xwm_send(v.fd, XWM_MSG_FRAME, payload.data(), (uint32_t)payload.size()))
+            viewer_disconnect(sess, i);
     }
-}
-
-bool session_listen_tcp(struct xwm_state *state, const char *host, uint16_t port)
-{
-    auto *sess = state->session;
-    if (!sess) return false;
-
-    sess->tcp_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (sess->tcp_fd < 0) { perror("session_listen_tcp: socket"); return false; }
-
-    int one = 1;
-    setsockopt(sess->tcp_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-
-    struct sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port   = htons(port);
-    addr.sin_addr.s_addr = host ? inet_addr(host) : INADDR_ANY;
-
-    if (bind(sess->tcp_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("session_listen_tcp: bind"); close(sess->tcp_fd); sess->tcp_fd = -1; return false;
-    }
-    if (listen(sess->tcp_fd, 8) < 0) {
-        perror("session_listen_tcp: listen"); close(sess->tcp_fd); sess->tcp_fd = -1; return false;
-    }
-
-    sess->tcp_source = wl_event_loop_add_fd(
-        wl_display_get_event_loop(state->display),
-        sess->tcp_fd, WL_EVENT_READABLE,
-        on_tcp_accept, sess);
-
-    std::cout << "session: TCP viewer port " << port << std::endl;
-    return true;
 }
 
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
