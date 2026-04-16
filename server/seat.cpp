@@ -240,7 +240,7 @@ static struct wl_resource *find_surface_by_id(struct xwm_state *state,
 {
     xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link) {
-        if ((uint32_t)(uintptr_t)surf->self == surface_id)
+        if (surf->id == surface_id)
             return surf->self;
     }
     return nullptr;
