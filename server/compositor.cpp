@@ -161,7 +161,11 @@ static void surface_commit(wl_client *, wl_resource *res)
     // If there's no frame timer yet (e.g. early startup), fire immediately.
     if (frame_cb) {
         if (d->state && d->state->frame_timer) {
-            // Keep in current: compositor_tick() will fire it
+            // Keep in current: compositor_tick() will fire it.
+            // Destroy any previous callback that wasn't fired yet (client committed
+            // twice before the 60Hz tick).
+            if (d->current.frame_callback)
+                wl_resource_destroy(d->current.frame_callback);
             d->current.frame_callback = frame_cb;
         } else {
             struct timespec ts;
@@ -211,6 +215,8 @@ void surface_resource_destroy(wl_resource *res)
     }
     if (d->pending.frame_callback)
         wl_resource_destroy(d->pending.frame_callback);
+    if (d->current.frame_callback)
+        wl_resource_destroy(d->current.frame_callback);
 
     delete d;
 }
