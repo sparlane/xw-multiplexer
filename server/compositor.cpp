@@ -197,13 +197,13 @@ void surface_resource_destroy(wl_resource *res)
     if (!d) return;
 
     std::cout << "compositor: surface_destroy role=" << d->role
-              << " id=" << (uint32_t)(uintptr_t)res << std::endl;
+              << " id=" << d->id << std::endl;
 
     if (d->state) {
         // Only send SURFACE_DEL if still announced — popup cleanup in
         // popup_resource_destroy already sends it and clears announced.
         if (d->announced)
-            session_surface_removed(d->state, (uint32_t)(uintptr_t)res);
+            session_surface_removed(d->state, d->id);
         // Clear stale cursor reference so pointer_set_cursor doesn't touch freed memory
         if (d->state->cursor_surface == res)
             d->state->cursor_surface = nullptr;
@@ -244,6 +244,7 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
 
     auto *d = new xwm_surface_data{};
     d->state = state;
+    d->id = state->next_surface_id++;
     wl_list_insert(&state->surfaces, &d->link);
 
     uint32_t ver = std::min((uint32_t)wl_resource_get_version(res), 5U);
@@ -351,7 +352,8 @@ static void subcompositor_get_subsurface(wl_client *client,
                                    sub, subsurface_resource_destroy);
 
     surf_d->role = XWM_SURFACE_ROLE_POPUP;
-    surf_d->popup_parent = (uint32_t)(uintptr_t)parent;
+    auto *parent_d = surface_data_from_resource(parent);
+    surf_d->popup_parent = parent_d ? parent_d->id : 0;
     surf_d->popup_x = 0;
     surf_d->popup_y = 0;
 }
