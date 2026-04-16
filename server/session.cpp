@@ -8,6 +8,7 @@
 #include <wayland-server.h>
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -89,14 +90,16 @@ static void send_hello(int fd, const char *session_name)
     xwm_hello hello{};
     hello.version = 1;
     strncpy(hello.session_name, session_name, sizeof(hello.session_name) - 1);
-    xwm_send(fd, XWM_MSG_HELLO, &hello, sizeof(hello));
+    if (!xwm_send(fd, XWM_MSG_HELLO, &hello, sizeof(hello)))
+        fprintf(stderr, "session: xwm_send HELLO failed (fd=%d)\n", fd);
 }
 
 static void send_surface_move(int fd, uint32_t surface_id)
 {
     xwm_surface_move msg{};
     msg.surface_id = surface_id;
-    xwm_send(fd, XWM_MSG_SURFACE_MOVE, &msg, sizeof(msg));
+    if (!xwm_send(fd, XWM_MSG_SURFACE_MOVE, &msg, sizeof(msg)))
+        fprintf(stderr, "session: xwm_send SURFACE_MOVE failed (fd=%d)\n", fd);
 }
 
 static void send_surface_resize(int fd, uint32_t surface_id, uint32_t edges)
@@ -104,21 +107,24 @@ static void send_surface_resize(int fd, uint32_t surface_id, uint32_t edges)
     xwm_surface_resize msg{};
     msg.surface_id = surface_id;
     msg.edges = edges;
-    xwm_send(fd, XWM_MSG_SURFACE_RESIZE, &msg, sizeof(msg));
+    if (!xwm_send(fd, XWM_MSG_SURFACE_RESIZE, &msg, sizeof(msg)))
+        fprintf(stderr, "session: xwm_send SURFACE_RESIZE failed (fd=%d)\n", fd);
 }
 
 static void send_surface_maximize(int fd, uint32_t surface_id)
 {
     xwm_surface_maximize msg{};
     msg.surface_id = surface_id;
-    xwm_send(fd, XWM_MSG_SURFACE_MAXIMIZE, &msg, sizeof(msg));
+    if (!xwm_send(fd, XWM_MSG_SURFACE_MAXIMIZE, &msg, sizeof(msg)))
+        fprintf(stderr, "session: xwm_send SURFACE_MAXIMIZE failed (fd=%d)\n", fd);
 }
 
 static void send_surface_unmaximize(int fd, uint32_t surface_id)
 {
     xwm_surface_unmaximize msg{};
     msg.surface_id = surface_id;
-    xwm_send(fd, XWM_MSG_SURFACE_UNMAXIMIZE, &msg, sizeof(msg));
+    if (!xwm_send(fd, XWM_MSG_SURFACE_UNMAXIMIZE, &msg, sizeof(msg)))
+        fprintf(stderr, "session: xwm_send SURFACE_UNMAXIMIZE failed (fd=%d)\n", fd);
 }
 
 static void broadcast_surface_move(xwm_session *sess, uint32_t surface_id)
@@ -184,7 +190,7 @@ static void send_surface_snapshot(int fd, xwm_surface_data *surf)
 
     // XWM_MSG_SURFACE_NEW with role info
     xwm_surface_new sn{};
-    sn.surface_id = (uint32_t)(uintptr_t)surf->self; // use resource pointer as id
+    sn.surface_id = surf->id;
     sn.width      = (uint32_t)surf->snapshot_width;
     sn.height     = (uint32_t)surf->snapshot_height;
     sn.format     = surf->snapshot_format;
@@ -327,6 +333,17 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         return 0;
     }
 
+    // Reject oversized payloads before allocating — prevents OOM from malformed messages
+    static constexpr uint32_t MAX_PAYLOAD_SIZE = 16 * 1024 * 1024; // 16 MiB
+    if (hdr.payload_length > MAX_PAYLOAD_SIZE) {
+        fprintf(stderr, "session: payload %u exceeds limit, disconnecting\n",
+                hdr.payload_length);
+        for (size_t i = 0; i < sess->viewers.size(); ++i) {
+            if (sess->viewers[i].fd == fd) { viewer_disconnect(sess, i); break; }
+        }
+        return 0;
+    }
+
     // Read payload
     std::vector<uint8_t> payload(hdr.payload_length);
     if (hdr.payload_length > 0) {
@@ -407,7 +424,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         {
             xwm_surface_data *s;
             wl_list_for_each(s, &sess->state->surfaces, link) {
-                if ((uint32_t)(uintptr_t)s->self == p->surface_id && s->wgeom_w > 0) {
+                if (s->id == p->surface_id && s->wgeom_w > 0) {
                     geom_ox = wl_fixed_from_int(s->wgeom_x);
                     geom_oy = wl_fixed_from_int(s->wgeom_y);
                     break;
@@ -515,6 +532,9 @@ bool session_init(struct xwm_state *state, const char *name)
         close(sess->listen_fd);
         return false;
     }
+    // Restrict socket to owner only — prevents other local users from attaching
+    if (chmod(sess->sock_path, 0700) < 0)
+        perror("session: chmod viewer socket");
     if (listen(sess->listen_fd, 8) < 0) {
         perror("session: listen");
         close(sess->listen_fd);
@@ -583,7 +603,7 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
     if (!surf->announced) {
         surf->announced = true;
         xwm_surface_new sn{};
-        sn.surface_id = (uint32_t)(uintptr_t)surf->self;
+        sn.surface_id = surf->id;
         sn.width      = (uint32_t)surf->snapshot_width;
         sn.height     = (uint32_t)surf->snapshot_height;
         sn.format     = surf->snapshot_format;
@@ -610,7 +630,7 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         }
     }
 
-    uint32_t surface_id  = (uint32_t)(uintptr_t)surf->self;
+    uint32_t surface_id  = surf->id;
     uint32_t raw_bytes   = (uint32_t)surf->snapshot.size();
     uint32_t surf_w      = (uint32_t)surf->snapshot_width;
     uint32_t surf_h      = (uint32_t)surf->snapshot_height;
