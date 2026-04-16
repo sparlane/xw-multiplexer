@@ -318,8 +318,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
     if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
         // find and disconnect this viewer
         for (size_t i = 0; i < sess->viewers.size(); ++i) {
-            if (sess->viewers[i].fd == fd)
-                viewer_disconnect(sess, i);
+            if (sess->viewers[i].fd == fd) { viewer_disconnect(sess, i); break; }
         }
         return 0;
     }
@@ -327,8 +326,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
     xwm_msg_header hdr;
     if (!xwm_recv_header(fd, &hdr)) {
         for (size_t i = 0; i < sess->viewers.size(); ++i) {
-            if (sess->viewers[i].fd == fd)
-                viewer_disconnect(sess, i);
+            if (sess->viewers[i].fd == fd) { viewer_disconnect(sess, i); break; }
         }
         return 0;
     }
@@ -350,8 +348,7 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         ssize_t n = read(fd, payload.data(), hdr.payload_length);
         if (n != (ssize_t)hdr.payload_length) {
             for (size_t i = 0; i < sess->viewers.size(); ++i) {
-                if (sess->viewers[i].fd == fd)
-                    viewer_disconnect(sess, i);
+                if (sess->viewers[i].fd == fd) { viewer_disconnect(sess, i); break; }
             }
             return 0;
         }
