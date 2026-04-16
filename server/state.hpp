@@ -21,6 +21,7 @@ struct xwm_state {
     struct wl_listener  cursor_surface_listener; // fires when cursor surface is destroyed
     int32_t             cursor_hotspot_x;
     int32_t             cursor_hotspot_y;
+    uint32_t            next_surface_id = 1;  // monotonic counter for surface IDs
 };
 
 static inline uint32_t xwm_next_serial(struct xwm_state *state)

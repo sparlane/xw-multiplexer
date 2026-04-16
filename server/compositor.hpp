@@ -24,6 +24,7 @@ struct xwm_surface_pending {
 
 struct xwm_surface_data {
     wl_resource           *self;
+    uint32_t               id = 0;   // stable monotonic surface ID (assigned at create time)
     xwm_state             *state;
     struct wl_list         link;         // in state->surfaces
 
