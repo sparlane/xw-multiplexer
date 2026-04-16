@@ -704,6 +704,11 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
                     fr->width, fr->height);
             break;
         }
+        if (payload.size() < sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes) {
+            fprintf(stderr, "xw-view: FRAME payload too short (%zu < %zu), discarding\n",
+                    payload.size(), sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes);
+            break;
+        }
         const uint8_t *pixels = payload.data() + sizeof(xwm_frame);
         std::vector<uint8_t> decompressed;
 
@@ -711,8 +716,9 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
             uLongf expected = (uLongf)fr->width * fr->height * 4;
             decompressed.resize(expected);
             uLongf got = expected;
+            uLong compressed_len = (uLong)(payload.size() - sizeof(xwm_frame));
             if (uncompress(decompressed.data(), &got, pixels,
-                           (uLong)fr->pixel_data_bytes) != Z_OK) {
+                           compressed_len) != Z_OK) {
                 std::cerr << "xw-view: zlib decompress failed\n";
                 break;
             }
