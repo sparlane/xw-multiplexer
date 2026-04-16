@@ -171,6 +171,15 @@ static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
         return G_SOURCE_REMOVE;
     }
 
+    // Reject oversized payloads before allocating — prevents OOM from malformed messages
+    static constexpr uint32_t MAX_PAYLOAD_SIZE = 64 * 1024 * 1024; // 64 MiB
+    if (hdr.payload_length > MAX_PAYLOAD_SIZE) {
+        fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n",
+                hdr.payload_length);
+        g_main_loop_quit(impl->main_loop);
+        return G_SOURCE_REMOVE;
+    }
+
     std::vector<uint8_t> payload(hdr.payload_length);
     if (hdr.payload_length > 0 &&
         !impl->conn->recv_exact(payload.data(), hdr.payload_length)) {
