@@ -110,7 +110,7 @@ static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (surf) {
         surf->title = title;
-        session_surface_set_title(surf->state, (uint32_t)(uintptr_t)sd->surface_res, title);
+        session_surface_set_title(surf->state, surf->id, title);
     }
     std::cout << "xdg_toplevel: title=" << title << std::endl;
 }
@@ -121,7 +121,7 @@ static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_i
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (surf) {
         surf->app_id = app_id;
-        session_surface_set_app_id(surf->state, (uint32_t)(uintptr_t)sd->surface_res, app_id);
+        session_surface_set_app_id(surf->state, surf->id, app_id);
     }
     std::cout << "xdg_toplevel: app_id=" << app_id << std::endl;
 }
@@ -153,31 +153,34 @@ static void broadcast_surface_move(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
     if (!sd || !sd->state) return;
-    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
-    session_surface_move_requested(sd->state, surface_id);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!surf) return;
+    session_surface_move_requested(sd->state, surf->id);
 }
 
 static void broadcast_surface_resize(wl_resource *xdg_surface_res, uint32_t edges)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
     if (!sd || !sd->state) return;
-    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
-    session_surface_resize_requested(sd->state, surface_id, edges);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!surf) return;
+    session_surface_resize_requested(sd->state, surf->id, edges);
 }
 
 static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
     if (!sd || !sd->state) return;
-    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
-    session_surface_maximize_requested(sd->state, surface_id);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!surf) return;
+    session_surface_maximize_requested(sd->state, surf->id);
 }
 
 static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surface_id)
 {
     xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link) {
-        if ((uint32_t)(uintptr_t)surf->self == surface_id)
+        if (surf->id == surface_id)
             return surf->self;
     }
     return nullptr;
@@ -187,8 +190,9 @@ static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
     if (!sd || !sd->state) return;
-    uint32_t surface_id = (uint32_t)(uintptr_t)sd->surface_res;
-    session_surface_unmaximize_requested(sd->state, surface_id);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!surf) return;
+    session_surface_unmaximize_requested(sd->state, surf->id);
 }
 
 void xdg_shell_handle_surface_configure(struct xwm_state *state,
@@ -325,8 +329,7 @@ static void popup_resource_destroy(wl_resource *res)
             if (xdg_d->surface_res && d->state) {
                 auto *surf = surface_data_from_resource(xdg_d->surface_res);
                 if (surf && surf->announced) {
-                    session_surface_removed(d->state,
-                        (uint32_t)(uintptr_t)xdg_d->surface_res);
+                    session_surface_removed(d->state, surf->id);
                     // Reset so the surface can be re-announced if reused as a new popup
                     surf->announced = false;
                     surf->role      = XWM_SURFACE_ROLE_NONE;
@@ -558,17 +561,15 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             if (parent) {
                 auto *parent_xdg = (xdg_surface_data *)wl_resource_get_user_data(parent);
                 if (parent_xdg) {
-                    surf_d->popup_parent = (uint32_t)(uintptr_t)parent_xdg->surface_res;
+                    auto *parent_surf_d = surface_data_from_resource(parent_xdg->surface_res);
+                    surf_d->popup_parent = parent_surf_d ? parent_surf_d->id : 0;
                     // The positioner gives position in parent surface coordinates, but
                     // the viewer renders the parent's snapshot cropped to its window
                     // geometry.  Subtract the parent's wgeom origin so the popup lands
                     // in the correct position relative to the cropped buffer.
-                    if (parent_xdg->surface_res) {
-                        auto *parent_surf = surface_data_from_resource(parent_xdg->surface_res);
-                        if (parent_surf && parent_surf->wgeom_w > 0) {
-                            surf_d->popup_x -= parent_surf->wgeom_x;
-                            surf_d->popup_y -= parent_surf->wgeom_y;
-                        }
+                    if (parent_surf_d && parent_surf_d->wgeom_w > 0) {
+                        surf_d->popup_x -= parent_surf_d->wgeom_x;
+                        surf_d->popup_y -= parent_surf_d->wgeom_y;
                     }
                 }
             }
@@ -713,7 +714,7 @@ void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_
     wl_list_for_each(surf, &state->surfaces, link) {
         if (surf->role != XWM_SURFACE_ROLE_POPUP) continue;
         n_popups++;
-        uint32_t popup_surface_id = (uint32_t)(uintptr_t)surf->self;
+        uint32_t popup_surface_id = surf->id;
         std::cout << "  popup surface_id=" << popup_surface_id
                   << " xdg_surface_res=" << (void*)surf->xdg_surface_res << std::endl;
         if (!surf->xdg_surface_res) continue;
