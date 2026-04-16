@@ -218,15 +218,27 @@ struct __attribute__((packed)) xwm_cursor {
 // ---------------------------------------------------------------------------
 #include <unistd.h>
 #include <string.h>
+#include <errno.h>
+
+static inline bool write_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = static_cast<const uint8_t *>(buf);
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0) { if (errno == EINTR) continue; return false; }
+        if (n == 0) return false;
+        p   += static_cast<size_t>(n);
+        len -= static_cast<size_t>(n);
+    }
+    return true;
+}
 
 static inline bool xwm_send(int fd, xwm_msg_type type,
                              const void *payload, uint32_t len)
 {
     xwm_msg_header hdr{ (uint32_t)type, len };
-    if (write(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr))
-        return false;
-    if (len > 0 && write(fd, payload, len) != (ssize_t)len)
-        return false;
+    if (!write_all(fd, &hdr, sizeof(hdr))) return false;
+    if (len > 0 && !write_all(fd, payload, len)) return false;
     return true;
 }
 
