@@ -25,9 +25,10 @@
 // Per-viewer connection
 // ---------------------------------------------------------------------------
 struct viewer_conn {
-    int      fd;
-    bool     dead;
-    bool     is_primary; // owns input (first connected, or explicit claim)
+    int                       fd;
+    bool                      dead;
+    bool                      is_primary; // owns input (first connected, or explicit claim)
+    struct wl_event_source   *source = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -38,7 +39,6 @@ struct xwm_session {
     char                      sock_path[108];
     struct wl_event_source   *accept_source;
     struct wl_event_source   *ping_timer;
-    struct wl_event_source   *viewer_sources[32]; // parallel to viewers[]
     std::vector<viewer_conn>  viewers;
     std::string               name;
     xwm_state                *state;
@@ -61,9 +61,9 @@ static void viewer_disconnect(xwm_session *sess, size_t idx)
     bool was_primary = v.is_primary;
     std::cout << "session: viewer disconnected fd=" << v.fd
               << (was_primary ? " (was primary)" : "") << std::endl;
-    if (idx < 32 && sess->viewer_sources[idx]) {
-        wl_event_source_remove(sess->viewer_sources[idx]);
-        sess->viewer_sources[idx] = nullptr;
+    if (v.source) {
+        wl_event_source_remove(v.source);
+        v.source = nullptr;
     }
     close(v.fd);
     v.dead = true;
@@ -281,7 +281,7 @@ static void accept_viewer(xwm_session *sess, int client_fd)
     sess->viewers.push_back({ client_fd, false, !has_primary });
 
     // Register readable event
-    sess->viewer_sources[idx] = wl_event_loop_add_fd(
+    sess->viewers.back().source = wl_event_loop_add_fd(
         wl_display_get_event_loop(sess->state->display),
         client_fd, WL_EVENT_READABLE,
         on_viewer_readable, sess);
@@ -505,7 +505,6 @@ bool session_init(struct xwm_state *state, const char *name)
     auto *sess = new xwm_session{};
     sess->state  = state;
     sess->name   = name;
-    memset(sess->viewer_sources, 0, sizeof(sess->viewer_sources));
     state->session = sess;
 
     const char *runtime = getenv("XDG_RUNTIME_DIR");
@@ -562,10 +561,10 @@ void session_destroy(struct xwm_state *state)
     if (!sess) return;
 
     // Remove event sources before closing FDs they watch
-    for (size_t i = 0; i < 32; ++i) {
-        if (sess->viewer_sources[i]) {
-            wl_event_source_remove(sess->viewer_sources[i]);
-            sess->viewer_sources[i] = nullptr;
+    for (auto &v : sess->viewers) {
+        if (v.source) {
+            wl_event_source_remove(v.source);
+            v.source = nullptr;
         }
     }
     if (sess->accept_source) { wl_event_source_remove(sess->accept_source); sess->accept_source = nullptr; }
