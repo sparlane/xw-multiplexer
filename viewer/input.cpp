@@ -37,8 +37,9 @@ static void kbd_enter(void *data, struct wl_keyboard *, uint32_t,
                        struct wl_surface *surf, struct wl_array *)
 {
     auto *in = (InputState *)data;
-    // Use the surface pointer cast to uint32 as surface_id (same as server)
-    in->focused_surface_id = (uint32_t)(uintptr_t)surf;
+    auto &map = in->impl->wl_to_xwm_id;
+    auto it = map.find(surf);
+    in->focused_surface_id = (it != map.end()) ? it->second : 0;
 }
 
 static void kbd_leave(void *data, struct wl_keyboard *, uint32_t, struct wl_surface *)
