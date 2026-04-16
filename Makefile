@@ -121,15 +121,19 @@ tests/test_viewer_multi: tests/test_viewer_multi.c
 tests/test_input: tests/test_input.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
+tests/test_pointer: tests/test_pointer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
+	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+
 # Smoke tests:
 #  test1: app commits buffer, server reads pixels correctly
 #  test2: viewer connects, app commits frame, viewer receives it
 #  test3: surface lifecycle messages (HELLO, SURFACE_NEW, TITLE, APP_ID, FRAME, DEL)
 #  test4: two viewers both receive frames
 #  test5: keyboard input forwarded from viewer to Wayland client
+#  test6: pointer button input forwarded from viewer to Wayland client
 check: xw-server tests/test_client tests/test_viewer_connect \
        tests/test_titled_client tests/test_viewer_lifecycle \
-       tests/test_viewer_multi tests/test_input
+       tests/test_viewer_multi tests/test_input tests/test_pointer
 	@SOCK=xwm-test-$$$$; \
 	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
 	./xw-server --socket $$SOCK & SPID=$$!; \
@@ -150,9 +154,11 @@ check: xw-server tests/test_client tests/test_viewer_connect \
 	wait $$VMPID; RESULT4=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
 	RESULT5=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
+	RESULT6=$$?; \
 	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
-	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] || exit 1
+	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] || exit 1
 
 # Leak-check: rebuild server+viewer with LSan, run full test sequence, kill
 # cleanly, verify exit code 0 (LSan exits 23 if any heap leak is detected).
@@ -160,7 +166,7 @@ check: xw-server tests/test_client tests/test_viewer_connect \
 # it is skipped automatically when running headless.
 leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_connect \
             tests/test_titled_client tests/test_viewer_lifecycle \
-            tests/test_viewer_multi tests/test_input
+            tests/test_viewer_multi tests/test_input tests/test_pointer
 	@SOCK=xwm-leak-$$$$; \
 	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
 	LSAN_OPTIONS=exitcode=23:leak_check_at_exit=1 \
@@ -182,6 +188,8 @@ leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_conn
 	wait $$VMPID; RESULT4=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
 	RESULT5=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
+	RESULT6=$$?; \
 	VIEWLEAK=0; \
 	if [ -n "$$WAYLAND_DISPLAY" ]; then \
 	  LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
@@ -202,9 +210,9 @@ leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_conn
 	fi; \
 	kill -TERM $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; SLEAK=$$?; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
-	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] \
+	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
 	  && [ $$SLEAK -eq 0 ] && [ $$VIEWLEAK -eq 0 ] \
-	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
+	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
 	echo "leak-check: PASS"
 
 clean:
@@ -217,6 +225,7 @@ clean:
 	      tests/test_viewer_lifecycle \
 	      tests/test_viewer_multi \
 	      tests/test_input \
+	      tests/test_pointer \
 	      $(GEN_C) $(GEN_H)
 
 .PHONY: all check leak-check clean
