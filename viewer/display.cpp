@@ -735,13 +735,20 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         auto pend_it = impl->pending_surfaces.find(fr->surface_id);
         if (pend_it != impl->pending_surfaces.end()) {
             size_t pixel_bytes = (size_t)fr->width * fr->height * 4;
+            // For RAW frames, pixels points into payload; clamp to bytes actually
+            // present (fr->pixel_data_bytes was validated, but may be < pixel_bytes
+            // on a malformed frame).  For ZLIB, pixels is decompressed[] which is
+            // exactly pixel_bytes.
+            size_t copy_bytes = (fr->encoding == XWM_ENC_ZLIB)
+                ? pixel_bytes
+                : std::min(pixel_bytes, payload.size() - sizeof(xwm_frame));
             xwm_frame stored = *fr;
             stored.encoding         = XWM_ENC_RAW;
-            stored.pixel_data_bytes = (uint32_t)pixel_bytes;
+            stored.pixel_data_bytes = (uint32_t)copy_bytes;
             auto &buf = pend_it->second.last_frame_payload;
-            buf.resize(sizeof(xwm_frame) + pixel_bytes);
+            buf.resize(sizeof(xwm_frame) + copy_bytes);
             memcpy(buf.data(), &stored, sizeof(xwm_frame));
-            memcpy(buf.data() + sizeof(xwm_frame), pixels, pixel_bytes);
+            memcpy(buf.data() + sizeof(xwm_frame), pixels, copy_bytes);
             break;
         }
 
