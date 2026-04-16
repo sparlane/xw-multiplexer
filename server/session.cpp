@@ -277,7 +277,11 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         if (!v.dead && v.is_primary) { has_primary = true; break; }
 
     size_t idx = sess->viewers.size();
-    if (idx >= 32) { close(client_fd); return; }
+    if (idx >= 32) {
+        fprintf(stderr, "session: viewer limit (32) reached, rejecting fd=%d\n", client_fd);
+        close(client_fd);
+        return;
+    }
     sess->viewers.push_back({ client_fd, false, !has_primary });
 
     // Register readable event
