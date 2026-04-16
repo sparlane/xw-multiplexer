@@ -813,6 +813,14 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     case XWM_MSG_CURSOR: {
         if (payload.size() < sizeof(xwm_cursor)) break;
         auto *chdr = (const xwm_cursor *)payload.data();
+        if (chdr->width > 0 && chdr->height > 0) {
+            size_t expected_px = (size_t)chdr->width * chdr->height * 4;
+            if (payload.size() < sizeof(xwm_cursor) + expected_px) {
+                fprintf(stderr, "xw-view: CURSOR payload too short (%zu < %zu), discarding\n",
+                        payload.size(), sizeof(xwm_cursor) + expected_px);
+                break;
+            }
+        }
         const uint8_t *pixels = payload.data() + sizeof(xwm_cursor);
         vs_update_cursor(impl, *chdr, pixels);
         break;
