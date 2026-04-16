@@ -504,11 +504,24 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
             if (impl->cursor_shm)  munmap(impl->cursor_shm, impl->cursor_size);
             if (impl->cursor_fd >= 0) close(impl->cursor_fd);
 
+            impl->cursor_fd = memfd_create("xwm-cursor", MFD_CLOEXEC);
+            if (impl->cursor_fd < 0 ||
+                ftruncate(impl->cursor_fd, (off_t)size) < 0) {
+                fprintf(stderr, "xw-view: cursor shm alloc failed\n");
+                if (impl->cursor_fd >= 0) { close(impl->cursor_fd); impl->cursor_fd = -1; }
+                impl->cursor_size = 0;
+                return;
+            }
+            impl->cursor_shm = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                     MAP_SHARED, impl->cursor_fd, 0);
+            if (impl->cursor_shm == MAP_FAILED) {
+                fprintf(stderr, "xw-view: cursor mmap failed\n");
+                close(impl->cursor_fd); impl->cursor_fd = -1;
+                impl->cursor_shm  = nullptr;
+                impl->cursor_size = 0;
+                return;
+            }
             impl->cursor_size = size;
-            impl->cursor_fd   = memfd_create("xwm-cursor", MFD_CLOEXEC);
-            ftruncate(impl->cursor_fd, (off_t)size);
-            impl->cursor_shm  = mmap(nullptr, size, PROT_READ | PROT_WRITE,
-                                      MAP_SHARED, impl->cursor_fd, 0);
         }
 
         impl->cursor_width  = hdr.width;
