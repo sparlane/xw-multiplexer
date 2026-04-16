@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>   // std::pair
 
 class ViewerConnection;
 struct ViewerDisplayImpl;
@@ -124,6 +125,29 @@ struct ViewerDisplayImpl {
 
     // Owned input capture state — freed by input_cleanup()
     struct InputState *input_state = nullptr;
+
+    // --- Clipboard (selection) ---
+
+    // Data device manager bound from the real compositor (used by input.cpp)
+    struct wl_data_device_manager *data_device_manager = nullptr;
+    // Our data device on the real compositor (bound in input_init)
+    struct wl_data_device *data_device = nullptr;
+    // Our outgoing data source (for when the app sets the clipboard)
+    struct wl_data_source *sel_source = nullptr;
+    // The real compositor's current selection offer (for incoming clipboard)
+    struct wl_data_offer  *incoming_offer = nullptr;
+    // MIME types from the real compositor's current selection
+    std::vector<std::string> incoming_offer_mimes;
+    // Pending send requests: real compositor asked our sel_source for data in <mime>
+    // We sent SEL_REQ to server, waiting for SEL_DATA; when it arrives, write to <fd>.
+    std::vector<std::pair<std::string,int>> sel_pending_sends;   // {mime, write_fd}
+    // Pending DnD send requests: same pattern for DnD_DATA_REQ / DND_DATA
+    std::vector<std::pair<std::string,int>> dnd_pending_sends;   // {mime, write_fd}
+
+    // --- Drag-and-drop ---
+
+    // Our DnD data source on the real compositor (set when DND_START arrives)
+    struct wl_data_source *dnd_source = nullptr;
 };
 
 // ---------------------------------------------------------------------------

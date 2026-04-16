@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <vector>
 #include "../common/wire.hpp"
 
 struct xwm_state;
@@ -47,3 +48,25 @@ const char *session_socket_path(struct xwm_state *state);
 
 // Tear down the session: remove event sources, close FDs, unlink socket, free memory.
 void session_destroy(struct xwm_state *state);
+
+// --- Clipboard (selection) ---
+
+// Broadcast app selection MIME-list payload to the primary viewer (XWM_MSG_SEL_OFFER).
+// payload is the raw xwm_sel_offer_hdr + null-terminated MIME strings block.
+void session_send_sel_offer(struct xwm_state *state,
+                             const uint8_t *payload, uint32_t len);
+
+// Broadcast selection-cleared notification to the primary viewer (XWM_MSG_SEL_CLEAR).
+void session_send_sel_clear(struct xwm_state *state);
+
+// Ask the primary viewer to fetch data from the real compositor's selection (XWM_MSG_SEL_FETCH).
+void session_send_sel_fetch(struct xwm_state *state, const char *mime);
+
+// --- Drag-and-drop ---
+
+// Send DND_START to the primary viewer.  out is already a fully-formed xwm_dnd_start_hdr payload.
+void session_send_dnd_start(struct xwm_state *state,
+                             const std::vector<uint8_t> &payload);
+
+// Notify the primary viewer that the drag was cancelled (XWM_MSG_DND_CANCEL).
+void session_send_dnd_cancel(struct xwm_state *state);

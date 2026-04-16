@@ -3,6 +3,7 @@
 #include "compositor.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
+#include "data_device.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-server.h"
 #include <wayland-server.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <errno.h>
 
 #include <vector>
 #include <string>
@@ -32,6 +34,21 @@ struct viewer_conn {
 };
 
 // ---------------------------------------------------------------------------
+// Async pipe read — used for sel/DnD data from app's wl_data_source.send event
+// ---------------------------------------------------------------------------
+struct pending_read {
+    xwm_session          *sess;
+    int                   read_fd;
+    int                   viewer_fd;   // viewer to respond to (-1 = cancelled)
+    bool                  is_dnd;      // XWM_MSG_DND_DATA vs XWM_MSG_SEL_DATA
+    char                  mime[128];
+    std::vector<uint8_t>  data;
+    struct wl_event_source *source;
+};
+
+static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data);
+
+// ---------------------------------------------------------------------------
 // Session state (embedded into xwm_state via xwm_session pointer)
 // ---------------------------------------------------------------------------
 struct xwm_session {
@@ -44,12 +61,97 @@ struct xwm_session {
     xwm_state                *state;
     uint32_t                  ping_serial;
     bool                      ping_pending;
+    std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
 };
 
 // Forward declarations
 static int on_viewer_accept(int fd, uint32_t mask, void *data);
 static int on_viewer_readable(int fd, uint32_t mask, void *data);
 static int on_ping_timer(void *data);
+
+// ---------------------------------------------------------------------------
+// Helpers: find primary viewer fd
+// ---------------------------------------------------------------------------
+static int primary_viewer_fd(xwm_session *sess)
+{
+    for (auto &v : sess->viewers)
+        if (!v.dead && v.is_primary) return v.fd;
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Async pipe-read callback (for outgoing clipboard / DnD data from the app)
+// ---------------------------------------------------------------------------
+static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
+{
+    auto *pr = (pending_read *)data;
+
+    if (mask & WL_EVENT_READABLE) {
+        uint8_t buf[4096];
+        ssize_t n;
+        while ((n = read(pr->read_fd, buf, sizeof(buf))) > 0)
+            pr->data.insert(pr->data.end(), buf, buf + (size_t)n);
+        // If only READABLE fired (no HANGUP yet) and we got EAGAIN, keep waiting
+        if (!(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+            return 0;
+    }
+
+    // Pipe closed by app (or error) — send whatever we read to the viewer
+    wl_event_source_remove(pr->source);
+    pr->source = nullptr;
+    close(pr->read_fd);
+    pr->read_fd = -1;
+
+    if (pr->viewer_fd >= 0) {
+        xwm_sel_data_hdr hdr{};
+        memcpy(hdr.mime, pr->mime, sizeof(hdr.mime));
+        hdr.mime[sizeof(hdr.mime) - 1] = '\0';
+        hdr.nbytes = (uint32_t)pr->data.size();
+
+        auto msg_type = pr->is_dnd ? XWM_MSG_DND_DATA : XWM_MSG_SEL_DATA;
+        std::vector<uint8_t> payload(sizeof(hdr) + pr->data.size());
+        memcpy(payload.data(), &hdr, sizeof(hdr));
+        if (!pr->data.empty())
+            memcpy(payload.data() + sizeof(hdr), pr->data.data(), pr->data.size());
+        xwm_send(pr->viewer_fd, msg_type,
+                 payload.data(), (uint32_t)payload.size());
+    }
+
+    // Remove from session's list
+    auto &vec = pr->sess->pending_reads;
+    vec.erase(std::remove(vec.begin(), vec.end(), pr), vec.end());
+    delete pr;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Start an async pipe read: send wl_data_source.send to the app and register
+// the read end with the event loop.
+// ---------------------------------------------------------------------------
+static void begin_source_read(xwm_session *sess, struct wl_resource *source_res,
+                               const char *mime, int viewer_fd, bool is_dnd)
+{
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) return;
+    // Only the read end needs to be non-blocking; write end is for the app
+    int flags = fcntl(pipefd[1], F_GETFL, 0);
+    if (flags >= 0) fcntl(pipefd[1], F_SETFL, flags & ~O_NONBLOCK);
+
+    wl_data_source_send_send(source_res, mime, pipefd[1]);
+    close(pipefd[1]);
+
+    auto *pr = new pending_read{};
+    pr->sess      = sess;
+    pr->read_fd   = pipefd[0];
+    pr->viewer_fd = viewer_fd;
+    pr->is_dnd    = is_dnd;
+    strncpy(pr->mime, mime, sizeof(pr->mime) - 1);
+    pr->source = wl_event_loop_add_fd(
+        wl_display_get_event_loop(sess->state->display),
+        pipefd[0], WL_EVENT_READABLE | WL_EVENT_HANGUP,
+        on_pipe_readable, pr);
+    sess->pending_reads.push_back(pr);
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -465,6 +567,54 @@ static int on_viewer_readable(int fd, uint32_t mask, void *data)
         break;
     }
 
+    case XWM_MSG_SEL_REQ: {
+        // Viewer wants data from the app's clipboard source
+        if (payload.size() < sizeof(xwm_sel_req)) break;
+        auto *req = (const xwm_sel_req *)payload.data();
+        if (!sess->state->sel_source) break;
+        begin_source_read(sess, sess->state->sel_source,
+                          req->mime, fd, /*is_dnd=*/false);
+        break;
+    }
+
+    case XWM_MSG_SEL_INCOMING: {
+        // Viewer reports that the real compositor set a new selection
+        if (payload.size() < sizeof(xwm_sel_offer_hdr)) break;
+        auto *hdr = (const xwm_sel_offer_hdr *)payload.data();
+        std::vector<std::string> mimes;
+        const char *p = (const char *)(payload.data() + sizeof(xwm_sel_offer_hdr));
+        size_t      rem = payload.size() - sizeof(xwm_sel_offer_hdr);
+        for (uint32_t i = 0; i < hdr->num_mimes && rem > 0; ++i) {
+            size_t len = strnlen(p, rem);
+            mimes.emplace_back(p, len);
+            p   += len + 1;
+            rem -= std::min(rem, len + 1);
+        }
+        data_device_set_incoming_selection(sess->state, mimes);
+        break;
+    }
+
+    case XWM_MSG_SEL_FETCHED: {
+        // Viewer delivered data from the real compositor's selection
+        if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
+        auto *hdr = (const xwm_sel_data_hdr *)payload.data();
+        const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
+        size_t avail = payload.size() - sizeof(xwm_sel_data_hdr);
+        uint32_t nbytes = std::min(hdr->nbytes, (uint32_t)avail);
+        data_device_deliver_incoming_fetch(sess->state, hdr->mime, data_ptr, nbytes);
+        break;
+    }
+
+    case XWM_MSG_DND_DATA_REQ: {
+        // Viewer wants DnD data from the app's drag source
+        if (payload.size() < sizeof(xwm_sel_req)) break;
+        auto *req = (const xwm_sel_req *)payload.data();
+        if (!sess->state->dnd_source) break;
+        begin_source_read(sess, sess->state->dnd_source,
+                          req->mime, fd, /*is_dnd=*/true);
+        break;
+    }
+
     default:
         break;
     }
@@ -578,6 +728,17 @@ void session_destroy(struct xwm_state *state)
             v.dead = true;
         }
     }
+
+    // Cancel any outstanding pipe reads
+    for (auto *pr : sess->pending_reads) {
+        if (pr->source) {
+            wl_event_source_remove(pr->source);
+            pr->source = nullptr;
+        }
+        if (pr->read_fd >= 0) { close(pr->read_fd); pr->read_fd = -1; }
+        delete pr;
+    }
+    sess->pending_reads.clear();
 
     // Close listening socket and remove the Unix socket file
     if (sess->listen_fd >= 0) { close(sess->listen_fd); sess->listen_fd = -1; }
@@ -721,6 +882,60 @@ const char *session_socket_path(struct xwm_state *state)
 {
     if (!state->session) return nullptr;
     return state->session->sock_path;
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard / DnD senders
+// ---------------------------------------------------------------------------
+
+void session_send_sel_offer(struct xwm_state *state,
+                             const uint8_t *payload, uint32_t len)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    int viewer_fd = primary_viewer_fd(sess);
+    if (viewer_fd < 0) return;
+    xwm_send(viewer_fd, XWM_MSG_SEL_OFFER, payload, len);
+}
+
+void session_send_sel_clear(struct xwm_state *state)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    int viewer_fd = primary_viewer_fd(sess);
+    if (viewer_fd < 0) return;
+    xwm_send(viewer_fd, XWM_MSG_SEL_CLEAR, nullptr, 0);
+}
+
+void session_send_sel_fetch(struct xwm_state *state, const char *mime)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    int viewer_fd = primary_viewer_fd(sess);
+    if (viewer_fd < 0) return;
+    xwm_sel_req req{};
+    strncpy(req.mime, mime, sizeof(req.mime) - 1);
+    xwm_send(viewer_fd, XWM_MSG_SEL_FETCH, &req, sizeof(req));
+}
+
+void session_send_dnd_start(struct xwm_state *state,
+                             const std::vector<uint8_t> &payload)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    int viewer_fd = primary_viewer_fd(sess);
+    if (viewer_fd < 0) return;
+    xwm_send(viewer_fd, XWM_MSG_DND_START,
+             payload.data(), (uint32_t)payload.size());
+}
+
+void session_send_dnd_cancel(struct xwm_state *state)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    int viewer_fd = primary_viewer_fd(sess);
+    if (viewer_fd < 0) return;
+    xwm_send(viewer_fd, XWM_MSG_DND_CANCEL, nullptr, 0);
 }
 
 void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,

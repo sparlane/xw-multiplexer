@@ -33,6 +33,23 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_INPUT_KEY           = 0x20,  // viewer→server: key event
     XWM_MSG_INPUT_PTR           = 0x21,  // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK          = 0x30,  // viewer→server: viewer is ready
+
+    // Clipboard (selection) — outgoing: app clipboard → real compositor
+    XWM_MSG_SEL_OFFER    = 0x50,  // server→viewer: app set selection (MIME list)
+    XWM_MSG_SEL_CLEAR    = 0x51,  // server→viewer: app cleared selection
+    XWM_MSG_SEL_REQ      = 0x52,  // viewer→server: request data for MIME type
+    XWM_MSG_SEL_DATA     = 0x53,  // server→viewer: clipboard data response
+
+    // Clipboard — incoming: real compositor clipboard → app
+    XWM_MSG_SEL_INCOMING = 0x54,  // viewer→server: compositor set selection (MIME list)
+    XWM_MSG_SEL_FETCH    = 0x55,  // server→viewer: request data from compositor selection
+    XWM_MSG_SEL_FETCHED  = 0x56,  // viewer→server: compositor selection data response
+
+    // Drag-and-drop (app → real compositor direction)
+    XWM_MSG_DND_START    = 0x60,  // server→viewer: app initiated drag (MIME list + actions)
+    XWM_MSG_DND_CANCEL   = 0x61,  // server→viewer: drag was cancelled
+    XWM_MSG_DND_DATA_REQ = 0x62,  // viewer→server: request DnD data for MIME type
+    XWM_MSG_DND_DATA     = 0x63,  // server→viewer: DnD data response
 };
 
 // Encoding values in XWM_MSG_FRAME
@@ -212,6 +229,37 @@ struct __attribute__((packed)) xwm_cursor {
 // ---------------------------------------------------------------------------
 // XWM_MSG_ATTACH_ACK payload (empty — just the header)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Clipboard / DnD payload formats
+// ---------------------------------------------------------------------------
+
+// SEL_OFFER, SEL_INCOMING, DND_START all begin with a MIME-type list:
+//   uint32_t count  — number of MIME types
+//   [count null-terminated MIME strings, concatenated]
+// DND_START also carries a uint32_t actions field *before* the MIME strings:
+//   uint32_t num_mimes; uint32_t actions; [MIME strings...]
+struct __attribute__((packed)) xwm_sel_offer_hdr {
+    uint32_t num_mimes;   // followed by num_mimes null-terminated strings
+};
+
+struct __attribute__((packed)) xwm_dnd_start_hdr {
+    uint32_t num_mimes;   // followed by num_mimes null-terminated strings
+    uint32_t actions;     // WL_DATA_DEVICE_MANAGER_DND_ACTION_* bitfield
+};
+
+// SEL_REQ, SEL_FETCH, DND_DATA_REQ: which MIME type is wanted
+struct __attribute__((packed)) xwm_sel_req {
+    char mime[128];
+};
+
+// SEL_DATA, SEL_FETCHED, DND_DATA: the actual data bytes
+// Payload = xwm_sel_data_hdr followed by nbytes of raw data.
+struct __attribute__((packed)) xwm_sel_data_hdr {
+    char     mime[128];
+    uint32_t nbytes;
+    // followed by nbytes data bytes
+};
 
 // ---------------------------------------------------------------------------
 // Helper: write an XWM message header + payload to a fd (best-effort)

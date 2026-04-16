@@ -2,8 +2,16 @@
 
 #include <wayland-server.h>
 #include <stdint.h>
+#include <string>
+#include <vector>
 
 struct xwm_session; // defined in session.cpp
+
+// Pending incoming fetch: app called wl_data_offer.receive(), waiting for viewer data.
+struct xwm_pending_fetch {
+    int         fd;   // write end of app's pipe (close after writing)
+    std::string mime;
+};
 
 struct xwm_state {
     struct wl_display *display;
@@ -22,6 +30,18 @@ struct xwm_state {
     int32_t             cursor_hotspot_x;
     int32_t             cursor_hotspot_y;
     uint32_t            next_surface_id = 1;  // monotonic counter for surface IDs
+
+    // Clipboard (selection)
+    struct wl_resource *sel_source  = nullptr; // current app clipboard source (wl_data_source)
+    struct wl_list      data_devices;          // xwm_data_device::link
+    // Incoming selection from real compositor (forwarded by viewer)
+    std::vector<std::string>    incoming_mimes;
+    bool                        has_incoming_sel = false;
+    // Pending receive() calls: app is waiting for data from the incoming selection
+    std::vector<xwm_pending_fetch> incoming_pending;
+
+    // Drag-and-drop
+    struct wl_resource *dnd_source  = nullptr; // current DnD source (wl_data_source)
 };
 
 static inline uint32_t xwm_next_serial(struct xwm_state *state)

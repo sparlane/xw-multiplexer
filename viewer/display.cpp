@@ -7,9 +7,11 @@
 #include "../xdg-shell-client.h"
 
 #include <wayland-client.h>
+#include <glib-unix.h>
 #include <sys/mman.h>
 #include <sys/poll.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,6 +127,9 @@ static void registry_global(void *data, struct wl_registry *reg,
     } else if (strcmp(iface, wl_subcompositor_interface.name) == 0) {
         impl->subcompositor = (wl_subcompositor *)wl_registry_bind(
             reg, name, &wl_subcompositor_interface, 1);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+        impl->data_device_manager = (wl_data_device_manager *)wl_registry_bind(
+            reg, name, &wl_data_device_manager_interface, version < 3 ? version : 3);
     }
 }
 static void registry_global_remove(void *, struct wl_registry *, uint32_t) {}
@@ -562,6 +567,16 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
+    // Clipboard cleanup
+    for (auto &[mime, fd] : impl_->sel_pending_sends)  close(fd);
+    for (auto &[mime, fd] : impl_->dnd_pending_sends)  close(fd);
+    if (impl_->sel_source)  wl_data_source_destroy(impl_->sel_source);
+    if (impl_->dnd_source)  wl_data_source_destroy(impl_->dnd_source);
+    if (impl_->incoming_offer) wl_data_offer_destroy(impl_->incoming_offer);
+    if (impl_->data_device) wl_data_device_release(impl_->data_device);
+    if (impl_->data_device_manager)
+        wl_data_device_manager_destroy(impl_->data_device_manager);
+
     if (impl_->wm_base)       xdg_wm_base_destroy(impl_->wm_base);
     if (impl_->shm)           wl_shm_destroy(impl_->shm);
     if (impl_->subcompositor) wl_subcompositor_destroy(impl_->subcompositor);
@@ -591,6 +606,209 @@ bool ViewerDisplay::init()
     impl_->running = true;
     impl_->picker  = picker_create(impl_);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard helpers
+// ---------------------------------------------------------------------------
+
+// Parse a MIME list payload (xwm_sel_offer_hdr + null-terminated strings)
+static std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len)
+{
+    if (len < sizeof(xwm_sel_offer_hdr)) return {};
+    auto *hdr = (const xwm_sel_offer_hdr *)payload;
+    const char *p   = (const char *)(payload + sizeof(xwm_sel_offer_hdr));
+    size_t      rem = len - sizeof(xwm_sel_offer_hdr);
+    std::vector<std::string> mimes;
+    for (uint32_t i = 0; i < hdr->num_mimes && rem > 0; ++i) {
+        size_t l = strnlen(p, rem);
+        mimes.emplace_back(p, l);
+        p   += l + 1;
+        rem -= std::min(rem, l + 1);
+    }
+    return mimes;
+}
+
+// Write all bytes from buf[0..len) to fd, then close fd.
+static void write_and_close(int fd, const uint8_t *buf, uint32_t len)
+{
+    if (len > 0) {
+        const uint8_t *p = buf;
+        uint32_t left = len;
+        while (left > 0) {
+            ssize_t n = write(fd, p, left);
+            if (n <= 0) break;
+            p += n; left -= (uint32_t)n;
+        }
+    }
+    close(fd);
+}
+
+// GLib callback: reads data from a pipe opened on an incoming offer and sends
+// SEL_FETCHED back to the server.
+struct PendingFetch {
+    ViewerDisplayImpl   *impl;
+    std::string          mime;
+    std::vector<uint8_t> data;
+    int                  read_fd = -1;
+};
+
+static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_data)
+{
+    auto *pf = (PendingFetch *)user_data;
+
+    if (cond & G_IO_IN) {
+        uint8_t buf[4096];
+        ssize_t n;
+        while ((n = read(pf->read_fd, buf, sizeof(buf))) > 0)
+            pf->data.insert(pf->data.end(), buf, buf + (size_t)n);
+        if (!(cond & G_IO_HUP) && (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
+            return G_SOURCE_CONTINUE; // not done yet
+    }
+
+    // EOF / HUP: send SEL_FETCHED to server
+    close(pf->read_fd);
+    pf->read_fd = -1;
+
+    if (pf->impl->conn) {
+        xwm_sel_data_hdr hdr{};
+        strncpy(hdr.mime, pf->mime.c_str(), sizeof(hdr.mime) - 1);
+        hdr.nbytes = (uint32_t)pf->data.size();
+        std::vector<uint8_t> payload(sizeof(hdr) + pf->data.size());
+        memcpy(payload.data(), &hdr, sizeof(hdr));
+        if (!pf->data.empty())
+            memcpy(payload.data() + sizeof(hdr), pf->data.data(), pf->data.size());
+        xwm_send(pf->impl->conn->fd(), XWM_MSG_SEL_FETCHED,
+                 payload.data(), (uint32_t)payload.size());
+    }
+
+    delete pf;
+    return G_SOURCE_REMOVE;
+}
+
+// Create our data source on the real compositor and set_selection.
+static void vs_set_selection(ViewerDisplayImpl *impl,
+                              const std::vector<std::string> &mimes)
+{
+    if (!impl->data_device_manager || !impl->data_device) return;
+
+    // Destroy any previous source
+    if (impl->sel_source) {
+        wl_data_source_destroy(impl->sel_source);
+        impl->sel_source = nullptr;
+    }
+    if (mimes.empty()) {
+        // Pass nullptr = clear selection (requires v2 seat serial; use 0 as best-effort)
+        wl_data_device_set_selection(impl->data_device, nullptr, 0);
+        wl_display_flush(impl->display);
+        return;
+    }
+
+    impl->sel_source = wl_data_device_manager_create_data_source(
+                           impl->data_device_manager);
+    if (!impl->sel_source) return;
+
+    // Add MIME types and a source listener (to handle send events from compositor)
+    for (auto &m : mimes)
+        wl_data_source_offer(impl->sel_source, m.c_str());
+
+    static const struct wl_data_source_listener sel_source_listener = {
+        .target = [](void *, struct wl_data_source *, const char *) {},
+        .send   = [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
+            auto *impl = (ViewerDisplayImpl *)data;
+            // Real compositor wants data in this MIME type.
+            // Store the fd and send SEL_REQ to server; when SEL_DATA arrives we write it.
+            impl->sel_pending_sends.push_back({ std::string(mime), fd });
+            if (impl->conn) {
+                xwm_sel_req req{};
+                strncpy(req.mime, mime, sizeof(req.mime) - 1);
+                xwm_send(impl->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
+            }
+        },
+        .cancelled = [](void *data, struct wl_data_source *src) {
+            auto *impl = (ViewerDisplayImpl *)data;
+            if (impl->sel_source == src) {
+                wl_data_source_destroy(src);
+                impl->sel_source = nullptr;
+                // Close any pending send fds
+                for (auto &[m, f] : impl->sel_pending_sends) close(f);
+                impl->sel_pending_sends.clear();
+            }
+        },
+        .dnd_drop_performed = [](void *, struct wl_data_source *) {},
+        .dnd_finished       = [](void *, struct wl_data_source *) {},
+        .action             = [](void *, struct wl_data_source *, uint32_t) {},
+    };
+    wl_data_source_add_listener(impl->sel_source, &sel_source_listener, impl);
+
+    // Use serial 0 (best-effort; some compositors accept this, others may reject)
+    wl_data_device_set_selection(impl->data_device, impl->sel_source, 0);
+    wl_display_flush(impl->display);
+}
+
+// Initiate DnD on the real compositor using our saved button serial.
+static void vs_start_dnd(ViewerDisplayImpl *impl,
+                          const std::vector<std::string> &mimes,
+                          uint32_t actions)
+{
+    if (!impl->data_device_manager || !impl->data_device) return;
+    if (impl->last_button_serial == 0) return;
+
+    // Destroy previous DnD source if any
+    if (impl->dnd_source) {
+        wl_data_source_destroy(impl->dnd_source);
+        impl->dnd_source = nullptr;
+        for (auto &[m, f] : impl->dnd_pending_sends) close(f);
+        impl->dnd_pending_sends.clear();
+    }
+
+    impl->dnd_source = wl_data_device_manager_create_data_source(
+                           impl->data_device_manager);
+    if (!impl->dnd_source) return;
+
+    for (auto &m : mimes)
+        wl_data_source_offer(impl->dnd_source, m.c_str());
+    if (wl_data_source_get_version(impl->dnd_source) >= 3)
+        wl_data_source_set_actions(impl->dnd_source, actions);
+
+    static const struct wl_data_source_listener dnd_source_listener = {
+        .target = [](void *, struct wl_data_source *, const char *) {},
+        .send   = [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
+            auto *impl = (ViewerDisplayImpl *)data;
+            impl->dnd_pending_sends.push_back({ std::string(mime), fd });
+            if (impl->conn) {
+                xwm_sel_req req{};
+                strncpy(req.mime, mime, sizeof(req.mime) - 1);
+                xwm_send(impl->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
+            }
+        },
+        .cancelled = [](void *data, struct wl_data_source *src) {
+            auto *impl = (ViewerDisplayImpl *)data;
+            if (impl->dnd_source == src) {
+                wl_data_source_destroy(src);
+                impl->dnd_source = nullptr;
+                for (auto &[m, f] : impl->dnd_pending_sends) close(f);
+                impl->dnd_pending_sends.clear();
+                // Notify server
+                if (impl->conn)
+                    xwm_send(impl->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
+            }
+        },
+        .dnd_drop_performed = [](void *, struct wl_data_source *) {},
+        .dnd_finished       = [](void *, struct wl_data_source *) {},
+        .action             = [](void *, struct wl_data_source *, uint32_t) {},
+    };
+    wl_data_source_add_listener(impl->dnd_source, &dnd_source_listener, impl);
+
+    // Start the drag. Use no icon surface (nullptr) for simplicity.
+    // We need a valid origin surface — use the focused surface if available.
+    struct wl_surface *origin = nullptr;
+    if (!impl->surfaces.empty())
+        origin = impl->surfaces.begin()->second->wl_surf;
+
+    wl_data_device_start_drag(impl->data_device, impl->dnd_source,
+                               origin, nullptr, impl->last_button_serial);
+    wl_display_flush(impl->display);
 }
 
 // ---------------------------------------------------------------------------
@@ -845,6 +1063,122 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         vs_update_cursor(impl, *chdr, pixels);
         break;
     }
+
+    // --- Clipboard: outgoing (app clipboard → real compositor) ---
+    case XWM_MSG_SEL_OFFER: {
+        auto mimes = parse_mimes(payload.data(), payload.size());
+        std::cout << "xw-view: incoming selection offer (" << mimes.size() << " MIME types)\n";
+        vs_set_selection(impl, mimes);
+        break;
+    }
+    case XWM_MSG_SEL_CLEAR: {
+        if (impl->sel_source) {
+            wl_data_source_destroy(impl->sel_source);
+            impl->sel_source = nullptr;
+            for (auto &[m, f] : impl->sel_pending_sends) close(f);
+            impl->sel_pending_sends.clear();
+        }
+        if (impl->data_device)
+            wl_data_device_set_selection(impl->data_device, nullptr, 0);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SEL_DATA: {
+        // Server delivered clipboard data — write to the pending pipe the real
+        // compositor gave us via wl_data_source.send.
+        if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
+        auto *dhdr = (const xwm_sel_data_hdr *)payload.data();
+        const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
+        uint32_t nbytes = std::min(dhdr->nbytes,
+                                    (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
+        for (auto it = impl->sel_pending_sends.begin();
+             it != impl->sel_pending_sends.end(); ++it) {
+            if (it->first == dhdr->mime) {
+                write_and_close(it->second, data_ptr, nbytes);
+                impl->sel_pending_sends.erase(it);
+                break;
+            }
+        }
+        break;
+    }
+
+    // --- Clipboard: incoming (real compositor clipboard → app) ---
+    case XWM_MSG_SEL_FETCH: {
+        // Server wants data from the real compositor's selection.
+        if (payload.size() < sizeof(xwm_sel_req)) break;
+        auto *req = (const xwm_sel_req *)payload.data();
+        if (!impl->incoming_offer) {
+            // No offer — respond with empty data
+            xwm_sel_data_hdr dhdr{};
+            memcpy(dhdr.mime, req->mime, sizeof(dhdr.mime));
+            dhdr.mime[sizeof(dhdr.mime) - 1] = '\0';
+            dhdr.nbytes = 0;
+            xwm_send(impl->conn->fd(), XWM_MSG_SEL_FETCHED, &dhdr, sizeof(dhdr));
+            break;
+        }
+        int pipefd[2];
+        if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) break;
+        // Clear non-blocking on write end (compositor writes to it)
+        int fl = fcntl(pipefd[1], F_GETFL, 0);
+        if (fl >= 0) fcntl(pipefd[1], F_SETFL, fl & ~O_NONBLOCK);
+        wl_data_offer_receive(impl->incoming_offer, req->mime, pipefd[1]);
+        close(pipefd[1]);
+        wl_display_flush(impl->display);
+
+        auto *pf = new PendingFetch{};
+        pf->impl    = impl;
+        pf->mime    = req->mime;
+        pf->read_fd = pipefd[0];
+        g_unix_fd_add(pipefd[0], (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_ERR),
+                      on_fetch_pipe_readable, pf);
+        break;
+    }
+
+    // --- DnD: app → real compositor ---
+    case XWM_MSG_DND_START: {
+        if (payload.size() < sizeof(xwm_dnd_start_hdr)) break;
+        auto *dhdr = (const xwm_dnd_start_hdr *)payload.data();
+        // Parse MIME list after the header
+        const uint8_t *p   = payload.data() + sizeof(xwm_dnd_start_hdr);
+        size_t          rem = payload.size() - sizeof(xwm_dnd_start_hdr);
+        std::vector<std::string> mimes;
+        for (uint32_t i = 0; i < dhdr->num_mimes && rem > 0; ++i) {
+            size_t l = strnlen((const char *)p, rem);
+            mimes.emplace_back((const char *)p, l);
+            p   += l + 1;
+            rem -= std::min(rem, l + 1);
+        }
+        std::cout << "xw-view: DnD start (" << mimes.size() << " MIME types)\n";
+        vs_start_dnd(impl, mimes, dhdr->actions);
+        break;
+    }
+    case XWM_MSG_DND_CANCEL: {
+        if (impl->dnd_source) {
+            wl_data_source_destroy(impl->dnd_source);
+            impl->dnd_source = nullptr;
+            for (auto &[m, f] : impl->dnd_pending_sends) close(f);
+            impl->dnd_pending_sends.clear();
+        }
+        break;
+    }
+    case XWM_MSG_DND_DATA: {
+        // Server delivered DnD data — write to the pending pipe.
+        if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
+        auto *dhdr = (const xwm_sel_data_hdr *)payload.data();
+        const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
+        uint32_t nbytes = std::min(dhdr->nbytes,
+                                    (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
+        for (auto it = impl->dnd_pending_sends.begin();
+             it != impl->dnd_pending_sends.end(); ++it) {
+            if (it->first == dhdr->mime) {
+                write_and_close(it->second, data_ptr, nbytes);
+                impl->dnd_pending_sends.erase(it);
+                break;
+            }
+        }
+        break;
+    }
+
     default:
         break;
     }

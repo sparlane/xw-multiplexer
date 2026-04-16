@@ -1,18 +1,69 @@
 #include "data_device.hpp"
 #include "state.hpp"
+#include "session.hpp"
 #include <wayland-server.h>
 #include <algorithm>
 #include <iostream>
+#include <vector>
+#include <string>
+#include <unistd.h>
+#include <fcntl.h>
 
 // ---------------------------------------------------------------------------
-// wl_data_source stubs
+// Per-instance structures
 // ---------------------------------------------------------------------------
-static void ds_offer(wl_client *, wl_resource *, const char *) {}
+
+struct xwm_data_source {
+    struct wl_resource       *resource;
+    struct xwm_state         *state;
+    std::vector<std::string>  mimes;
+    uint32_t                  actions = 0; // DND_ACTION_* bitfield
+    bool                      is_drag  = false;
+};
+
+struct xwm_data_device {
+    struct wl_resource *resource;
+    struct wl_client   *client;
+    struct xwm_state   *state;
+    struct wl_list      link;   // in state->data_devices
+};
+
+// ---------------------------------------------------------------------------
+// Helper: build a MIME-list XWM payload (xwm_sel_offer_hdr + null-term strings)
+// ---------------------------------------------------------------------------
+static std::vector<uint8_t> build_sel_offer_payload(const std::vector<std::string> &mimes)
+{
+    uint32_t count = (uint32_t)mimes.size();
+    std::vector<uint8_t> out(sizeof(xwm_sel_offer_hdr));
+    memcpy(out.data(), &count, sizeof(count));
+    for (auto &m : mimes) {
+        out.insert(out.end(), (const uint8_t *)m.data(),
+                   (const uint8_t *)m.data() + m.size());
+        out.push_back(0);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// wl_data_source implementation
+// ---------------------------------------------------------------------------
+static void ds_offer(wl_client *, wl_resource *res, const char *mime)
+{
+    auto *src = (xwm_data_source *)wl_resource_get_user_data(res);
+    if (src)
+        src->mimes.emplace_back(mime);
+}
+
 static void ds_destroy(wl_client *, wl_resource *res)
 {
     wl_resource_destroy(res);
 }
-static void ds_set_actions(wl_client *, wl_resource *, uint32_t) {}
+
+static void ds_set_actions(wl_client *, wl_resource *res, uint32_t actions)
+{
+    auto *src = (xwm_data_source *)wl_resource_get_user_data(res);
+    if (src) src->actions = actions;
+}
 
 static const struct wl_data_source_interface data_source_impl = {
     .offer       = ds_offer,
@@ -20,16 +71,125 @@ static const struct wl_data_source_interface data_source_impl = {
     .set_actions = ds_set_actions,
 };
 
+static void data_source_resource_destroy(struct wl_resource *res)
+{
+    auto *src = (xwm_data_source *)wl_resource_get_user_data(res);
+    if (!src) return;
+    struct xwm_state *state = src->state;
+    // Clear global references
+    if (state->sel_source == res) {
+        state->sel_source = nullptr;
+        session_send_sel_clear(state);
+    }
+    if (state->dnd_source == res) {
+        state->dnd_source = nullptr;
+        // Notify viewer the drag was cancelled
+        session_send_dnd_cancel(state);
+    }
+    delete src;
+}
+
 // ---------------------------------------------------------------------------
-// wl_data_device stubs
+// wl_data_offer implementation  (server-created, pushed to client for incoming sel)
 // ---------------------------------------------------------------------------
-static void dd_start_drag(wl_client *, wl_resource *, wl_resource *,
-                           wl_resource *, wl_resource *, uint32_t) {}
-static void dd_set_selection(wl_client *, wl_resource *, wl_resource *,
-                              uint32_t) {}
+static void offer_accept(wl_client *, wl_resource *, uint32_t, const char *) {}
+
+static void offer_receive(wl_client *, wl_resource *res,
+                          const char *mime_type, int32_t fd)
+{
+    auto *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    if (!state) { close(fd); return; }
+
+    // Verify the MIME type is in the incoming selection
+    bool found = false;
+    for (auto &m : state->incoming_mimes)
+        if (m == mime_type) { found = true; break; }
+    if (!found) { close(fd); return; }
+
+    // Queue the fetch: app is waiting, viewer will deliver data
+    state->incoming_pending.push_back({ fd, std::string(mime_type) });
+    session_send_sel_fetch(state, mime_type);
+}
+
+static void offer_finish(wl_client *, wl_resource *) {}
+static void offer_set_actions(wl_client *, wl_resource *, uint32_t, uint32_t) {}
+
+static void offer_destroy(wl_client *, wl_resource *res)
+{
+    wl_resource_destroy(res);
+}
+
+static const struct wl_data_offer_interface data_offer_impl = {
+    .accept      = offer_accept,
+    .receive     = offer_receive,
+    .destroy     = offer_destroy,
+    .finish      = offer_finish,
+    .set_actions = offer_set_actions,
+};
+
+// ---------------------------------------------------------------------------
+// wl_data_device implementation
+// ---------------------------------------------------------------------------
+static void dd_start_drag(wl_client *, wl_resource *,
+                           wl_resource *source_res, wl_resource * /*origin*/,
+                           wl_resource * /*icon*/, uint32_t /*serial*/)
+{
+    if (!source_res) return;
+    auto *src = (xwm_data_source *)wl_resource_get_user_data(source_res);
+    if (!src) return;
+
+    struct xwm_state *state = src->state;
+    src->is_drag = true;
+    state->dnd_source = source_res;
+
+    // Forward to viewer: DND_START with MIME list + actions
+    auto payload = build_sel_offer_payload(src->mimes);
+    xwm_dnd_start_hdr dh{};
+    dh.num_mimes = (uint32_t)src->mimes.size();
+    dh.actions   = src->actions;
+    std::vector<uint8_t> out(sizeof(dh));
+    memcpy(out.data(), &dh, sizeof(dh));
+    // Append MIME strings from build_sel_offer_payload output (skip its 4-byte count)
+    if (payload.size() > sizeof(xwm_sel_offer_hdr))
+        out.insert(out.end(), payload.begin() + sizeof(xwm_sel_offer_hdr), payload.end());
+    session_send_dnd_start(state, out);
+}
+
+static void dd_set_selection(wl_client *, wl_resource *device_res,
+                              wl_resource *source_res, uint32_t /*serial*/)
+{
+    auto *dd = (xwm_data_device *)wl_resource_get_user_data(device_res);
+    if (!dd) return;
+    struct xwm_state *state = dd->state;
+
+    // Update current selection source
+    state->sel_source = source_res;
+
+    if (!source_res) {
+        // App cleared the clipboard
+        session_send_sel_clear(state);
+        return;
+    }
+
+    auto *src = (xwm_data_source *)wl_resource_get_user_data(source_res);
+    if (!src) return;
+
+    // Broadcast the new selection MIME types to the primary viewer
+    auto payload = build_sel_offer_payload(src->mimes);
+    session_send_sel_offer(state, payload.data(), (uint32_t)payload.size());
+}
+
 static void dd_release(wl_client *, wl_resource *res)
 {
     wl_resource_destroy(res);
+}
+
+static void data_device_resource_destroy(struct wl_resource *res)
+{
+    auto *dd = (xwm_data_device *)wl_resource_get_user_data(res);
+    if (!dd) return;
+    wl_list_remove(&dd->link);
+    delete dd;
 }
 
 static const struct wl_data_device_interface data_device_impl = {
@@ -39,22 +199,39 @@ static const struct wl_data_device_interface data_device_impl = {
 };
 
 // ---------------------------------------------------------------------------
-// wl_data_device_manager
+// wl_data_device_manager implementation
 // ---------------------------------------------------------------------------
-static void ddm_create_data_source(wl_client *client, wl_resource *res,
+static void ddm_create_data_source(wl_client *client, wl_resource *mgr_res,
                                     uint32_t id)
 {
-    auto *r = wl_resource_create(client, &wl_data_source_interface,
-                  std::min((uint32_t)wl_resource_get_version(res), 3U), id);
-    wl_resource_set_implementation(r, &data_source_impl, nullptr, nullptr);
+    auto *state = (struct xwm_state *)wl_resource_get_user_data(mgr_res);
+    uint32_t v  = std::min((uint32_t)wl_resource_get_version(mgr_res), 3U);
+    auto *r = wl_resource_create(client, &wl_data_source_interface, v, id);
+    if (!r) return;
+
+    auto *src = new xwm_data_source{};
+    src->resource = r;
+    src->state    = state;
+    wl_resource_set_implementation(r, &data_source_impl, src,
+                                   data_source_resource_destroy);
 }
 
-static void ddm_get_data_device(wl_client *client, wl_resource *res,
+static void ddm_get_data_device(wl_client *client, wl_resource *mgr_res,
                                  uint32_t id, wl_resource * /*seat*/)
 {
-    auto *r = wl_resource_create(client, &wl_data_device_interface,
-                  std::min((uint32_t)wl_resource_get_version(res), 3U), id);
-    wl_resource_set_implementation(r, &data_device_impl, nullptr, nullptr);
+    auto *state = (struct xwm_state *)wl_resource_get_user_data(mgr_res);
+    uint32_t v  = std::min((uint32_t)wl_resource_get_version(mgr_res), 3U);
+    auto *r = wl_resource_create(client, &wl_data_device_interface, v, id);
+    if (!r) return;
+
+    auto *dd = new xwm_data_device{};
+    dd->resource = r;
+    dd->client   = client;
+    dd->state    = state;
+    wl_list_insert(&state->data_devices, &dd->link);
+
+    wl_resource_set_implementation(r, &data_device_impl, dd,
+                                   data_device_resource_destroy);
 }
 
 static const struct wl_data_device_manager_interface ddm_impl = {
@@ -62,19 +239,85 @@ static const struct wl_data_device_manager_interface ddm_impl = {
     .get_data_device    = ddm_get_data_device,
 };
 
-static void ddm_bind(wl_client *client, void * /*data*/,
+static void ddm_bind(wl_client *client, void *data,
                      uint32_t version, uint32_t id)
 {
     uint32_t v = std::min(version, 3U);
+    auto *state = (struct xwm_state *)data;
     auto *res = wl_resource_create(client, &wl_data_device_manager_interface,
                                    v, id);
-    wl_resource_set_implementation(res, &ddm_impl, nullptr, nullptr);
-    std::cout << "data_device_manager: bind version=" << v << std::endl;
+    if (!res) return;
+    wl_resource_set_implementation(res, &ddm_impl, state, nullptr);
 }
 
 void data_device_global_create(struct xwm_state *state)
 {
+    wl_list_init(&state->data_devices);
     wl_global_create(state->display,
                      &wl_data_device_manager_interface, 3,
                      state, ddm_bind);
+}
+
+// ---------------------------------------------------------------------------
+// Called from session.cpp when the viewer reports the real compositor has a
+// new selection.  Creates a wl_data_offer for every connected data device and
+// sends the selection event so apps can paste.
+// ---------------------------------------------------------------------------
+void data_device_set_incoming_selection(struct xwm_state *state,
+                                         const std::vector<std::string> &mimes)
+{
+    state->incoming_mimes    = mimes;
+    state->has_incoming_sel  = !mimes.empty();
+
+    xwm_data_device *dd;
+    wl_list_for_each(dd, &state->data_devices, link) {
+        if (mimes.empty()) {
+            // Clear selection
+            wl_data_device_send_selection(dd->resource, nullptr);
+            continue;
+        }
+
+        // Create server-side data offer resource (ID 0 = server-allocated)
+        auto *offer_res = wl_resource_create(dd->client,
+                              &wl_data_offer_interface, 3, 0);
+        if (!offer_res) continue;
+        wl_resource_set_implementation(offer_res, &data_offer_impl,
+                                       state, nullptr);
+
+        // Announce the offer to the client, then enumerate MIME types, then
+        // set as the active selection.
+        wl_data_device_send_data_offer(dd->resource, offer_res);
+        for (auto &m : mimes)
+            wl_data_offer_send_offer(offer_res, m.c_str());
+        wl_data_device_send_selection(dd->resource, offer_res);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Called from session.cpp when SEL_FETCHED arrives: deliver the data to the
+// app that called wl_data_offer.receive().
+// ---------------------------------------------------------------------------
+void data_device_deliver_incoming_fetch(struct xwm_state *state,
+                                         const char *mime,
+                                         const uint8_t *data, uint32_t nbytes)
+{
+    for (auto it = state->incoming_pending.begin();
+         it != state->incoming_pending.end(); ++it) {
+        if (it->mime == mime) {
+            // Write data to app's pipe fd
+            if (nbytes > 0) {
+                const uint8_t *p = data;
+                uint32_t left = nbytes;
+                while (left > 0) {
+                    ssize_t n = write(it->fd, p, left);
+                    if (n <= 0) break;
+                    p += n; left -= (uint32_t)n;
+                }
+            }
+            close(it->fd);
+            state->incoming_pending.erase(it);
+            return;
+        }
+    }
+    // No matching pending request — discard
 }

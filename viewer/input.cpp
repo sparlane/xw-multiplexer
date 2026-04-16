@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <vector>
+#include <string>
 
 // ---------------------------------------------------------------------------
 // Input capture state
@@ -24,6 +26,95 @@ struct InputState {
     uint32_t focused_surface_id  = 0;
     PointerState *ps             = nullptr; // owned; freed by input_cleanup()
 };
+
+// ---------------------------------------------------------------------------
+// wl_data_device listener — monitors real compositor's clipboard
+// ---------------------------------------------------------------------------
+
+// Tracks per-offer MIME types while we accumulate them
+struct OfferCtx {
+    ViewerDisplayImpl      *impl;
+    struct wl_data_offer   *offer;
+    std::vector<std::string> mimes;
+};
+
+static void dd_data_offer(void *data, struct wl_data_device *,
+                           struct wl_data_offer *offer)
+{
+    auto *impl = (ViewerDisplayImpl *)data;
+
+    // Allocate context for this offer; will be attached as user data once we get
+    // the MIME types via the offer_offer events (fired right after this callback).
+    auto *ctx = new OfferCtx{ impl, offer, {} };
+
+    static const struct wl_data_offer_listener offer_listener = {
+        .offer = [](void *ud, struct wl_data_offer *, const char *mime) {
+            ((OfferCtx *)ud)->mimes.emplace_back(mime);
+        },
+        .source_actions = [](void *, struct wl_data_offer *, uint32_t) {},
+        .action         = [](void *, struct wl_data_offer *, uint32_t) {},
+    };
+    wl_data_offer_add_listener(offer, &offer_listener, ctx);
+}
+
+static void dd_enter(void *, struct wl_data_device *, uint32_t,
+                      struct wl_surface *, wl_fixed_t, wl_fixed_t,
+                      struct wl_data_offer *) {}
+static void dd_leave(void *, struct wl_data_device *) {}
+static void dd_motion(void *, struct wl_data_device *, uint32_t,
+                       wl_fixed_t, wl_fixed_t) {}
+static void dd_drop(void *, struct wl_data_device *) {}
+
+static void dd_selection(void *data, struct wl_data_device *,
+                          struct wl_data_offer *offer)
+{
+    auto *impl = (ViewerDisplayImpl *)data;
+
+    // Destroy old incoming offer
+    if (impl->incoming_offer) {
+        // Retrieve context (stored as user data by the offer_listener above)
+        // and free it before destroying the offer.
+        void *ud = wl_data_offer_get_user_data(impl->incoming_offer);
+        delete (OfferCtx *)ud;
+        wl_data_offer_destroy(impl->incoming_offer);
+        impl->incoming_offer = nullptr;
+        impl->incoming_offer_mimes.clear();
+    }
+
+    if (!offer) {
+        // Selection cleared
+        impl->incoming_offer_mimes.clear();
+        if (impl->conn) {
+            xwm_sel_offer_hdr hdr{ 0 };
+            xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING, &hdr, sizeof(hdr));
+        }
+        return;
+    }
+
+    // Retrieve the OfferCtx that was populated by dd_data_offer
+    auto *ctx = (OfferCtx *)wl_data_offer_get_user_data(offer);
+    if (!ctx) return;
+
+    impl->incoming_offer       = offer;
+    impl->incoming_offer_mimes = ctx->mimes;
+
+    // Forward the MIME list to the server
+    if (impl->conn) {
+        uint32_t count = (uint32_t)ctx->mimes.size();
+        std::vector<uint8_t> payload(sizeof(xwm_sel_offer_hdr));
+        memcpy(payload.data(), &count, sizeof(count));
+        for (auto &m : ctx->mimes) {
+            payload.insert(payload.end(), (const uint8_t *)m.data(),
+                           (const uint8_t *)m.data() + m.size());
+            payload.push_back(0);
+        }
+        xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING,
+                 payload.data(), (uint32_t)payload.size());
+    }
+
+    // Keep ctx alive (we'll free it when the offer is replaced/destroyed)
+    // ctx is already stored as user data on the offer via the offer_listener
+}
 
 // ---------------------------------------------------------------------------
 // Keyboard listener
@@ -258,6 +349,25 @@ bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
 
     delete ctx;
     impl->input_state = in;
+
+    // Set up data device for clipboard monitoring if the manager is available.
+    if (impl->data_device_manager && in->seat && !impl->data_device) {
+        impl->data_device = wl_data_device_manager_get_data_device(
+            impl->data_device_manager, in->seat);
+        if (impl->data_device) {
+            static const struct wl_data_device_listener dd_listener = {
+                .data_offer = dd_data_offer,
+                .enter      = dd_enter,
+                .leave      = dd_leave,
+                .motion     = dd_motion,
+                .drop       = dd_drop,
+                .selection  = dd_selection,
+            };
+            wl_data_device_add_listener(impl->data_device, &dd_listener, impl);
+            wl_display_roundtrip(impl->display);
+        }
+    }
+
     return true;
 }
 
@@ -272,4 +382,6 @@ void input_cleanup(ViewerDisplayImpl *impl)
     delete in->ps;
     delete in;
     impl->input_state = nullptr;
+    // Note: impl->data_device and impl->data_device_manager are owned by
+    // ViewerDisplay::~ViewerDisplay() and released there.
 }
