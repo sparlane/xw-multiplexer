@@ -18,6 +18,10 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+
+// Maximum allowed surface dimension per axis; guards against integer overflow
+// in width*height*4 and OOM from malformed/malicious XWM messages.
+static constexpr uint32_t MAX_SURFACE_DIMENSION = 16384;
 #include <vector>
 #include <unordered_map>
 #include <iostream>
@@ -152,6 +156,10 @@ static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs,
         vs->shm_fd = -1;
     }
 
+    if (w > MAX_SURFACE_DIMENSION || h > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", w, h);
+        return false;
+    }
     vs->shm_size = w * h * 4;
     vs->shm_fd   = memfd_create("xwm-viewer-buf", MFD_CLOEXEC);
     if (vs->shm_fd < 0) return false;
@@ -216,6 +224,10 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop,
     if (!pop.wl_surf) popup_create_subsurface(impl, pop);
     if (!pop.wl_surf) return;
 
+    if (width > MAX_SURFACE_DIMENSION || height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: popup %ux%u exceeds dimension limit\n", width, height);
+        return;
+    }
     size_t new_size = (size_t)width * height * 4;
 
     if (new_size > pop.shm_size) {
@@ -362,6 +374,10 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id,
 static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs,
                              const xwm_frame &fr, const uint8_t *pixels)
 {
+    if (fr.width > MAX_SURFACE_DIMENSION || fr.height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit\n", fr.width, fr.height);
+        return;
+    }
     size_t pixel_bytes = (size_t)fr.width * fr.height * 4;
 
     // Always keep last_pixels current for show-after-hide restore
@@ -475,7 +491,12 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
     if (!impl->cursor_surf)
         impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
 
-    size_t size = hdr.width * hdr.height * 4;
+    if (hdr.width > MAX_SURFACE_DIMENSION || hdr.height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: cursor %ux%u exceeds dimension limit\n",
+                hdr.width, hdr.height);
+        return;
+    }
+    size_t size = (size_t)hdr.width * hdr.height * 4;
     bool dims_changed = (hdr.width != impl->cursor_width || hdr.height != impl->cursor_height);
     if (size > impl->cursor_size || dims_changed) {
         if (impl->cursor_buf)  wl_buffer_destroy(impl->cursor_buf);
@@ -568,7 +589,15 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
 {
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_HELLO: {
+        if (payload.size() < sizeof(xwm_hello)) break;
         auto *h = (const xwm_hello *)payload.data();
+        if (h->version != 1) {
+            fprintf(stderr, "xw-view: unsupported protocol version %u (expected 1)\n",
+                    h->version);
+            if (impl->main_loop) g_main_loop_quit(impl->main_loop);
+            else impl->running = false;
+            break;
+        }
         std::cout << "xw-view: connected to session '" << h->session_name << "'\n";
         break;
     }
@@ -670,11 +699,16 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     case XWM_MSG_FRAME: {
         if (payload.size() < sizeof(xwm_frame)) break;
         auto *fr = (const xwm_frame *)payload.data();
+        if (fr->width > MAX_SURFACE_DIMENSION || fr->height > MAX_SURFACE_DIMENSION) {
+            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n",
+                    fr->width, fr->height);
+            break;
+        }
         const uint8_t *pixels = payload.data() + sizeof(xwm_frame);
         std::vector<uint8_t> decompressed;
 
         if (fr->encoding == XWM_ENC_ZLIB) {
-            uLongf expected = fr->width * fr->height * 4;
+            uLongf expected = (uLongf)fr->width * fr->height * 4;
             decompressed.resize(expected);
             uLongf got = expected;
             if (uncompress(decompressed.data(), &got, pixels,
