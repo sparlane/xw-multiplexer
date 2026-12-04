@@ -4,6 +4,7 @@
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
 #include "../common/wire.hpp"
+#include "../common/frame_codec.hpp"
 #include <glib.h>
 #include <string>
 #include <unordered_map>
@@ -116,6 +117,10 @@ struct ViewerDisplayImpl {
     std::string                  filter_pattern;
     // Surfaces awaiting a matching title/app-id (only used with filter_pattern)
     std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
+
+    // Current pixels of every surface, by id.  FRAMEs (full or damage
+    // rects) are applied here first; the render paths read from it.
+    std::unordered_map<uint32_t, xwm_framebuffer> framebuffers;
 
     // Picker window
     Picker    *picker    = nullptr;

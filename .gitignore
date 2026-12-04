@@ -21,3 +21,5 @@ tests/test_viewer_conn-asan
 xw-server-asan
 scan-report/
 .scan-build/
+tests/test_frame_codec
+tests/test_frame_damage

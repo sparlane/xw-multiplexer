@@ -1,0 +1,183 @@
+#include "frame_codec.hpp"
+#include <string.h>
+#include <zlib.h>
+
+// Largest surface either side will handle (matches the viewer's limit).
+static constexpr uint32_t MAX_DIMENSION = 16384;
+
+static size_t covered_bytes(uint32_t width, uint32_t height, const std::vector<xwm_rect> &rects)
+{
+    if (rects.empty()) return (size_t)width * height * 4;
+    size_t n = 0;
+    for (const auto &r : rects) n += (size_t)r.w * r.h * 4;
+    return n;
+}
+
+// Copy the covered pixels, tightly packed, to dst.
+static void gather(uint8_t *dst, uint32_t width, uint32_t height, const uint8_t *pixels,
+                   const std::vector<xwm_rect> &rects)
+{
+    if (rects.empty()) {
+        memcpy(dst, pixels, (size_t)width * height * 4);
+        return;
+    }
+    const size_t stride = (size_t)width * 4;
+    for (const auto &r : rects) {
+        const size_t row = (size_t)r.w * 4;
+        for (uint32_t y = 0; y < r.h; ++y) {
+            memcpy(dst, pixels + (size_t)(r.y + y) * stride + (size_t)r.x * 4, row);
+            dst += row;
+        }
+    }
+}
+
+// Deflate src into dst (sized compressBound(n)).  Returns the compressed size,
+// or 0 if compression isn't worthwhile (sample ratio too low, or no smaller).
+static size_t try_deflate(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t n,
+                          const xwm_encode_options &opt)
+{
+    z_stream zs{};
+    if (deflateInit(&zs, opt.zlib_level) != Z_OK) return 0;
+    zs.next_out  = dst;
+    zs.avail_out = (uInt)dst_cap;
+
+    // Trial run on a prefix: bail out early on incompressible content.
+    size_t sample = n > opt.sample_bytes * 2 ? opt.sample_bytes : n;
+    zs.next_in    = const_cast<uint8_t *>(src);
+    zs.avail_in   = (uInt)sample;
+    int rc        = deflate(&zs, sample == n ? Z_FINISH : Z_FULL_FLUSH);
+    if (sample < n) {
+        double ratio = zs.total_out ? (double)sample / (double)zs.total_out : 0.0;
+        if (rc != Z_OK || ratio < opt.min_sample_ratio) {
+            deflateEnd(&zs);
+            return 0;
+        }
+        zs.next_in  = const_cast<uint8_t *>(src + sample);
+        zs.avail_in = (uInt)(n - sample);
+        rc          = deflate(&zs, Z_FINISH);
+    }
+    size_t out = zs.total_out;
+    deflateEnd(&zs);
+    if (rc != Z_STREAM_END || out >= n) return 0;
+    return out;
+}
+
+void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id,
+                      uint32_t width, uint32_t height, uint32_t format, const uint8_t *pixels,
+                      const std::vector<xwm_rect> &rects, const xwm_encode_options &opt)
+{
+    const size_t raw     = covered_bytes(width, height, rects);
+    const size_t hdr_len = sizeof(xwm_frame) + rects.size() * sizeof(xwm_rect);
+
+    xwm_frame fr{};
+    fr.surface_id = surface_id;
+    fr.width      = width;
+    fr.height     = height;
+    fr.format     = format;
+    fr.num_rects  = (uint32_t)rects.size();
+
+    out.clear();
+    if (opt.compress && raw > 0 && raw <= opt.compress_max_bytes) {
+        std::vector<uint8_t> packed(raw);
+        gather(packed.data(), width, height, pixels, rects);
+        size_t cap = compressBound((uLong)raw);
+        out.resize(prefix + hdr_len + cap);
+        size_t z = try_deflate(out.data() + prefix + hdr_len, cap, packed.data(), raw, opt);
+        if (z > 0) {
+            out.resize(prefix + hdr_len + z);
+            fr.encoding         = XWM_ENC_ZLIB;
+            fr.pixel_data_bytes = (uint32_t)z;
+        } else {
+            out.resize(prefix + hdr_len + raw);
+            memcpy(out.data() + prefix + hdr_len, packed.data(), raw);
+            fr.encoding         = XWM_ENC_RAW;
+            fr.pixel_data_bytes = (uint32_t)raw;
+        }
+    } else {
+        out.resize(prefix + hdr_len + raw);
+        gather(out.data() + prefix + hdr_len, width, height, pixels, rects);
+        fr.encoding         = XWM_ENC_RAW;
+        fr.pixel_data_bytes = (uint32_t)raw;
+    }
+    memset(out.data(), 0, prefix);
+    memcpy(out.data() + prefix, &fr, sizeof(fr));
+    if (!rects.empty())
+        memcpy(out.data() + prefix + sizeof(fr), rects.data(), rects.size() * sizeof(xwm_rect));
+}
+
+static bool fail(const char **error, const char *msg)
+{
+    if (error) *error = msg;
+    return false;
+}
+
+bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
+                     std::vector<xwm_rect> *rects_out, const char **error)
+{
+    if (len < sizeof(xwm_frame)) return fail(error, "payload shorter than frame header");
+    xwm_frame fr;
+    memcpy(&fr, payload, sizeof(fr));
+    if (fr.width == 0 || fr.height == 0 || fr.width > MAX_DIMENSION || fr.height > MAX_DIMENSION)
+        return fail(error, "bad frame dimensions");
+    if (fr.num_rects > fr.width * (size_t)fr.height) return fail(error, "too many rects");
+
+    const size_t rects_len = (size_t)fr.num_rects * sizeof(xwm_rect);
+    if (len - sizeof(fr) < rects_len) return fail(error, "payload shorter than rect list");
+    std::vector<xwm_rect> rects(fr.num_rects);
+    if (rects_len) memcpy(rects.data(), payload + sizeof(fr), rects_len);
+    for (const auto &r : rects) {
+        if (r.w == 0 || r.h == 0 || (uint32_t)r.x + r.w > fr.width ||
+            (uint32_t)r.y + r.h > fr.height)
+            return fail(error, "rect outside surface");
+    }
+
+    const bool partial = !rects.empty();
+    if (partial &&
+        (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
+         fb.pixels.size() != (size_t)fr.width * fr.height * 4))
+        return fail(error, "rect update does not match current framebuffer");
+
+    const uint8_t *data      = payload + sizeof(fr) + rects_len;
+    const size_t   data_len  = len - sizeof(fr) - rects_len;
+    const size_t   expected  = covered_bytes(fr.width, fr.height, rects);
+    if (data_len < fr.pixel_data_bytes) return fail(error, "payload shorter than pixel data");
+
+    std::vector<uint8_t> inflated;
+    const uint8_t       *src = data;
+    switch (fr.encoding) {
+    case XWM_ENC_RAW:
+        if (fr.pixel_data_bytes != expected) return fail(error, "raw pixel size mismatch");
+        break;
+    case XWM_ENC_ZLIB:
+    case XWM_ENC_DIRTY: {
+        inflated.resize(expected);
+        uLongf got = (uLongf)expected;
+        if (uncompress(inflated.data(), &got, data, fr.pixel_data_bytes) != Z_OK ||
+            got != expected)
+            return fail(error, "zlib data corrupt or wrong size");
+        src = inflated.data();
+        break;
+    }
+    default:
+        return fail(error, "unknown encoding");
+    }
+
+    // Validated: apply.
+    if (!partial) {
+        fb.width  = fr.width;
+        fb.height = fr.height;
+        fb.format = fr.format;
+        fb.pixels.assign(src, src + expected);
+    } else {
+        const size_t stride = (size_t)fb.width * 4;
+        for (const auto &r : rects) {
+            const size_t row = (size_t)r.w * 4;
+            for (uint32_t y = 0; y < r.h; ++y) {
+                memcpy(fb.pixels.data() + (size_t)(r.y + y) * stride + (size_t)r.x * 4, src, row);
+                src += row;
+            }
+        }
+    }
+    if (rects_out) *rects_out = std::move(rects);
+    return true;
+}

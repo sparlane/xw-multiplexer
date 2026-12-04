@@ -52,12 +52,18 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_DND_DATA     = 0x63, // server→viewer: DnD data response
 };
 
-// Encoding values in XWM_MSG_FRAME
+// Encoding values in XWM_MSG_FRAME: how the pixel data is compressed.  Which
+// pixels are covered is given separately by num_rects (see frame_codec.hpp).
 enum xwm_encoding : uint32_t {
     XWM_ENC_RAW   = 0, // uncompressed ARGB/XRGB pixels
-    XWM_ENC_ZLIB  = 1, // zlib-deflate full frame
-    XWM_ENC_DIRTY = 2, // zlib-deflate dirty rects only
+    XWM_ENC_ZLIB  = 1, // zlib-deflated pixels
+    XWM_ENC_DIRTY = 2, // accepted as an alias of XWM_ENC_ZLIB; not sent
 };
+
+// Protocol version carried in XWM_MSG_HELLO.  Viewer and server must match.
+//   1: FRAME always covers the whole surface
+//   2: FRAME may carry damage rects (num_rects > 0), RAW or ZLIB
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 2;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -71,7 +77,7 @@ struct __attribute__((packed)) xwm_msg_header {
 // XWM_MSG_HELLO payload
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_hello {
-    uint32_t version;          // protocol version (currently 1)
+    uint32_t version;          // XWM_PROTOCOL_VERSION
     char     session_name[64]; // null-terminated session name
 };
 
@@ -152,7 +158,9 @@ struct __attribute__((packed)) xwm_rect {
 };
 
 // ---------------------------------------------------------------------------
-// XWM_MSG_FRAME fixed header (followed by num_rects * xwm_rect, then pixels)
+// XWM_MSG_FRAME fixed header (followed by num_rects * xwm_rect, then pixels).
+// Pixels are tightly packed rows of the whole surface (num_rects == 0) or of
+// each rect in turn; see common/frame_codec.hpp.
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_frame {
     uint32_t surface_id;
@@ -160,8 +168,8 @@ struct __attribute__((packed)) xwm_frame {
     uint32_t height;
     uint32_t format;           // WL_SHM_FORMAT_*
     uint32_t encoding;         // xwm_encoding
-    uint32_t num_rects;        // 0 = full frame
-    uint32_t pixel_data_bytes; // bytes of pixel data following the rects
+    uint32_t num_rects;        // 0 = whole surface, else rects covered
+    uint32_t pixel_data_bytes; // bytes of (possibly compressed) pixel data after the rects
 };
 
 // ---------------------------------------------------------------------------

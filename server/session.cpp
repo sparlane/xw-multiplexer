@@ -5,6 +5,7 @@
 #include "xdg_shell.hpp"
 #include "data_device.hpp"
 #include "../common/wire.hpp"
+#include "../common/frame_codec.hpp"
 #include "../xdg-shell-server.h"
 #include <wayland-server.h>
 
@@ -22,6 +23,8 @@
 
 #include <vector>
 #include <deque>
+#include <map>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <algorithm>
@@ -52,17 +55,37 @@ static constexpr size_t DEFAULT_OUTBOUND_LIMIT = (size_t)128 * 1024 * 1024; // 1
 //
 // All viewer sockets are non-blocking.  Outbound messages go through a
 // per-viewer queue drained on WL_EVENT_WRITABLE, so a slow viewer never
-// blocks the compositor.  FRAME and CURSOR messages are coalesced: a queued
-// (not yet started) frame for a surface is dropped when a newer one arrives,
-// so a slow viewer sees fewer frames rather than an ever-growing backlog.
-// Inbound bytes are accumulated and only complete messages are dispatched.
+// blocks the compositor.  Inbound bytes are accumulated and only complete
+// messages are dispatched.
+//
+// Frames are not encoded when a surface commits.  Each viewer accumulates the
+// damage per surface and holds at most one placeholder queue entry per
+// surface; the FRAME is encoded from the latest snapshot when that entry
+// reaches the front of the queue.  A slow viewer therefore gets one update
+// covering everything that changed since its last frame, never stale pixels
+// and never lost damage.  CURSOR messages coalesce: an unsent one is replaced
+// by a newer one.
 // ---------------------------------------------------------------------------
 struct xwm_session;
 
 struct out_msg {
-    std::shared_ptr<const std::vector<uint8_t>> buf;          // header + payload
-    size_t                                      off;          // bytes already written
-    uint64_t                                    coalesce_key; // 0 = never coalesce
+    std::shared_ptr<const std::vector<uint8_t>> buf;              // header + payload
+    size_t                                      off          = 0; // bytes already written
+    uint64_t                                    coalesce_key = 0; // 0 = never coalesce
+    uint32_t frame_surface = 0; // !buf: FRAME for this surface, encoded when at the front
+};
+
+// What one viewer has of one surface.
+struct viewer_surface {
+    pixman_region32_t dirty;                             // changed since the last FRAME was encoded
+    bool              full   = true;                     // next FRAME must be a full frame
+    bool              queued = false;                    // a placeholder FRAME entry is in outq
+    uint32_t          width = 0, height = 0, format = 0; // as last sent
+
+    viewer_surface() { pixman_region32_init(&dirty); }
+    ~viewer_surface() { pixman_region32_fini(&dirty); }
+    viewer_surface(const viewer_surface &)            = delete;
+    viewer_surface &operator=(const viewer_surface &) = delete;
 };
 
 struct viewer_conn {
@@ -76,7 +99,17 @@ struct viewer_conn {
 
     std::vector<uint8_t> inbuf; // partial inbound data
     std::deque<out_msg>  outq;
-    size_t               out_bytes = 0; // unsent bytes in outq
+    size_t               out_bytes = 0; // unsent bytes of encoded messages in outq
+
+    std::map<uint32_t, viewer_surface> surfaces; // by surface id
+};
+
+// Last FRAME encoded for a surface, reused when another viewer needs exactly
+// the same update (same snapshot, same rects).
+struct frame_cache {
+    uint64_t                                    snapshot_gen = 0;
+    std::vector<xwm_rect>                       rects;
+    std::shared_ptr<const std::vector<uint8_t>> buf;
 };
 
 // ---------------------------------------------------------------------------
@@ -110,6 +143,9 @@ struct xwm_session {
     uint32_t                    ping_serial;
     bool                        ping_pending;
     std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
+
+    xwm_encode_options                        frame_opts;
+    std::unordered_map<uint32_t, frame_cache> frame_cache_by_surface;
 };
 
 // Forward declarations
@@ -156,6 +192,7 @@ static void viewer_disconnect(viewer_conn *v)
     v->is_primary = false;
     v->outq.clear();
     v->out_bytes = 0;
+    v->surfaces.clear();
     std::vector<uint8_t>().swap(v->inbuf);
 
     // Apps waiting on clipboard data from this viewer get EOF.
@@ -195,11 +232,24 @@ static void viewer_set_want_write(viewer_conn *v, bool want)
     wl_event_source_fd_update(v->source, WL_EVENT_READABLE | (want ? WL_EVENT_WRITABLE : 0));
 }
 
+static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewer_conn *v,
+                                                                           uint32_t     surface_id);
+
 // Write as much of the queue as the socket accepts without blocking.
 static void viewer_flush(viewer_conn *v)
 {
     while (!v->dead && !v->outq.empty()) {
-        out_msg       &m    = v->outq.front();
+        out_msg &m = v->outq.front();
+        if (!m.buf) {
+            // Placeholder FRAME: encode it now, from the latest snapshot.
+            auto buf = encode_frame_for_viewer(v, m.frame_surface);
+            if (!buf) {
+                v->outq.pop_front(); // nothing left to send for that surface
+                continue;
+            }
+            m.buf = std::move(buf);
+            v->out_bytes += m.buf->size();
+        }
         const uint8_t *p    = m.buf->data() + m.off;
         size_t         left = m.buf->size() - m.off;
         ssize_t        n    = send(v->fd, p, left, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -249,10 +299,6 @@ build_msg2(xwm_msg_type type, const void *head, size_t head_len, const void *tai
     return buf;
 }
 
-static uint64_t frame_key(uint32_t surface_id)
-{
-    return ((uint64_t)XWM_MSG_FRAME << 32) | surface_id;
-}
 static constexpr uint64_t CURSOR_KEY = (uint64_t)XWM_MSG_CURSOR << 32;
 
 // Queue a pre-built message for a viewer and try to send it right away.
@@ -266,7 +312,7 @@ static void viewer_enqueue(viewer_conn *v, std::shared_ptr<const std::vector<uin
         // front entry may be partially written and must stay.
         for (size_t i = 0; i < v->outq.size(); ++i) {
             out_msg &m = v->outq[i];
-            if (m.coalesce_key != coalesce_key || m.off != 0) continue;
+            if (m.coalesce_key != coalesce_key || m.off != 0 || !m.buf) continue;
             v->out_bytes -= m.buf->size();
             v->outq.erase(v->outq.begin() + (ptrdiff_t)i);
             break; // invariant: at most one unstarted entry per key
@@ -274,11 +320,12 @@ static void viewer_enqueue(viewer_conn *v, std::shared_ptr<const std::vector<uin
     }
 
     v->out_bytes += buf->size();
-    v->outq.push_back({std::move(buf), 0, coalesce_key});
+    v->outq.push_back({std::move(buf), 0, coalesce_key, 0});
 
     // A single message is always allowed, even one larger than the limit
     // (e.g. a full frame of a very large surface); the limit bounds backlog.
-    // Coalescing keeps that to one pending frame per surface.
+    // FRAMEs are encoded only at the front of the queue, so they add at most
+    // one frame to the backlog.
     if (v->out_bytes > v->sess->outbound_limit && v->outq.size() > 1) {
         fprintf(stderr,
                 "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
@@ -304,6 +351,122 @@ static void broadcast(xwm_session *sess, const std::shared_ptr<const std::vector
     // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
     for (size_t i = 0; i < sess->viewers.size(); ++i)
         if (!sess->viewers[i]->dead) viewer_enqueue(sess->viewers[i], buf, coalesce_key);
+}
+
+// ---------------------------------------------------------------------------
+// Per-viewer frames
+// ---------------------------------------------------------------------------
+
+// More rects than this are sent as their bounding box instead.
+static constexpr int MAX_FRAME_RECTS = 64;
+
+static xwm_surface_data *find_surface(xwm_state *state, uint32_t id)
+{
+    xwm_surface_data *s;
+    wl_list_for_each(s, &state->surfaces, link) if (s->id == id) return s;
+    return nullptr;
+}
+
+// Record damage to `surface_id` for viewer v (nullptr = whole surface) and
+// make sure a FRAME for it is queued.
+static void viewer_mark_frame(viewer_conn *v, uint32_t surface_id, const pixman_region32_t *damage)
+{
+    if (v->dead) return;
+    viewer_surface &vs = v->surfaces[surface_id];
+    if (damage)
+        pixman_region32_union(&vs.dirty, &vs.dirty, damage);
+    else
+        vs.full = true;
+    if (vs.queued) return; // the queued entry will pick this damage up
+    vs.queued = true;
+    v->outq.push_back({nullptr, 0, 0, surface_id});
+    if (!v->want_write) viewer_flush(v);
+}
+
+// The viewer is about to be told the surface is new (or gone): drop what it
+// had queued for it, and start again from a full frame.
+static void viewer_forget_surface(viewer_conn *v, uint32_t surface_id)
+{
+    for (auto it = v->outq.begin(); it != v->outq.end(); ++it) {
+        if (!it->buf && it->frame_surface == surface_id) {
+            v->outq.erase(it); // placeholders are never partially sent
+            break;
+        }
+    }
+    v->surfaces.erase(surface_id);
+}
+
+static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewer_conn *v,
+                                                                           uint32_t     surface_id)
+{
+    auto vit = v->surfaces.find(surface_id);
+    if (vit == v->surfaces.end()) return nullptr;
+    viewer_surface &vs = vit->second;
+    vs.queued          = false;
+
+    xwm_surface_data *surf = find_surface(v->sess->state, surface_id);
+    if (!surf || surf->snapshot.empty() || !surf->announced ||
+        surf->role == XWM_SURFACE_ROLE_NONE || surf->role == XWM_SURFACE_ROLE_CURSOR) {
+        pixman_region32_clear(&vs.dirty);
+        return nullptr;
+    }
+    const uint32_t w   = (uint32_t)surf->snapshot_width;
+    const uint32_t h   = (uint32_t)surf->snapshot_height;
+    const uint32_t fmt = surf->snapshot_format;
+
+    // Damage rects, unless this viewer needs (or would be better off with)
+    // the whole surface.
+    std::vector<xwm_rect> rects;
+    bool                  full = vs.full || vs.width != w || vs.height != h || vs.format != fmt;
+    if (!full) {
+        pixman_region32_intersect_rect(&vs.dirty, &vs.dirty, 0, 0, w, h);
+        int                   n     = 0;
+        const pixman_box32_t *boxes = pixman_region32_rectangles(&vs.dirty, &n);
+        if (n == 0) return nullptr; // nothing changed since the last frame
+        if (n > MAX_FRAME_RECTS) {
+            boxes = pixman_region32_extents(&vs.dirty);
+            n     = 1;
+        }
+        uint64_t area = 0;
+        for (int i = 0; i < n; ++i) {
+            const auto &b = boxes[i];
+            rects.push_back(
+                {(uint16_t)b.x1, (uint16_t)b.y1, (uint16_t)(b.x2 - b.x1), (uint16_t)(b.y2 - b.y1)});
+            area += (uint64_t)(b.x2 - b.x1) * (uint64_t)(b.y2 - b.y1);
+        }
+        // Mostly-damaged: a full frame (no rects) is simpler and about as big.
+        if (area * 4 >= (uint64_t)w * h * 3) rects.clear();
+    }
+    vs.full   = false;
+    vs.width  = w;
+    vs.height = h;
+    vs.format = fmt;
+    pixman_region32_clear(&vs.dirty);
+
+    // Another viewer may already have needed exactly this update.
+    frame_cache &cache = v->sess->frame_cache_by_surface[surface_id];
+    if (cache.buf && cache.snapshot_gen == surf->snapshot_gen &&
+        cache.rects.size() == rects.size() &&
+        (rects.empty() ||
+         memcmp(cache.rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0))
+        return cache.buf;
+
+    auto msg = std::make_shared<std::vector<uint8_t>>();
+    xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, surf->snapshot.data(),
+                     rects, v->sess->frame_opts);
+    const size_t payload = msg->size() - sizeof(xwm_msg_header);
+    if (payload > UINT32_MAX) {
+        fprintf(stderr, "session: FRAME of %zu bytes exceeds wire limit, dropped\n", payload);
+        vs.full = true;
+        return nullptr;
+    }
+    xwm_msg_header hdr{(uint32_t)XWM_MSG_FRAME, (uint32_t)payload};
+    memcpy(msg->data(), &hdr, sizeof(hdr));
+
+    cache.snapshot_gen = surf->snapshot_gen;
+    cache.rects        = rects;
+    cache.buf          = msg;
+    return cache.buf;
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +554,7 @@ static void handle_surface_configure(xwm_state *state, const xwm_surface_configu
 static void send_hello(viewer_conn *v, const char *session_name)
 {
     xwm_hello hello{};
-    hello.version = 1;
+    hello.version = XWM_PROTOCOL_VERSION;
     strncpy(hello.session_name, session_name, sizeof(hello.session_name) - 1);
     viewer_send(v, XWM_MSG_HELLO, &hello, sizeof(hello));
 }
@@ -430,6 +593,7 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     sn.parent_id  = surf->popup_parent;
     sn.popup_x    = surf->popup_x;
     sn.popup_y    = surf->popup_y;
+    viewer_forget_surface(v, surf->id);
     viewer_send(v, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn));
 
     // XWM_MSG_SURFACE_TITLE if not empty
@@ -448,18 +612,8 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
     }
 
-    // XWM_MSG_FRAME
-    xwm_frame fr{};
-    fr.surface_id       = sn.surface_id;
-    fr.width            = sn.width;
-    fr.height           = sn.height;
-    fr.format           = sn.format;
-    fr.encoding         = XWM_ENC_RAW;
-    fr.num_rects        = 0;
-    fr.pixel_data_bytes = (uint32_t)surf->snapshot.size();
-    viewer_enqueue(
-        v, build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr), surf->snapshot.data(), surf->snapshot.size()),
-        frame_key(fr.surface_id));
+    // XWM_MSG_FRAME (full)
+    viewer_mark_frame(v, surf->id, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -516,11 +670,12 @@ static void accept_viewer(xwm_session *sess, int client_fd)
 
     send_hello(v, sess->name.c_str());
 
-    // Send current state of all surfaces (only windows)
+    // Send current state of all surfaces: announced windows and the cursor
     xwm_surface_data *surf;
     wl_list_for_each(surf, &sess->state->surfaces, link)
     {
-        if (!surf->snapshot.empty()) send_surface_snapshot(v, surf);
+        if (!surf->snapshot.empty() && (surf->announced || surf->role == XWM_SURFACE_ROLE_CURSOR))
+            send_surface_snapshot(v, surf);
     }
 }
 
@@ -855,6 +1010,20 @@ bool session_init(struct xwm_state *state, const char *name)
     sess->name     = name;
     state->session = sess;
 
+    // Frame compression: XWM_FRAME_COMPRESS=0 disables it; updates larger
+    // than XWM_FRAME_COMPRESS_MAX bytes (raw) are always sent uncompressed.
+    if (const char *c = getenv("XWM_FRAME_COMPRESS"))
+        sess->frame_opts.compress = strcmp(c, "0") != 0;
+    if (const char *m = getenv("XWM_FRAME_COMPRESS_MAX")) {
+        char *end            = nullptr;
+        errno                = 0;
+        unsigned long long n = strtoull(m, &end, 10);
+        if (m[0] >= '0' && m[0] <= '9' && end != m && *end == '\0' && errno == 0 && n <= SIZE_MAX)
+            sess->frame_opts.compress_max_bytes = (size_t)n;
+        else
+            fprintf(stderr, "session: ignoring invalid XWM_FRAME_COMPRESS_MAX=%s\n", m);
+    }
+
     if (const char *lim = getenv("XWM_VIEWER_QUEUE_LIMIT")) {
         char *end            = nullptr;
         errno                = 0;
@@ -955,10 +1124,12 @@ void session_destroy(struct xwm_state *state)
     state->session = nullptr;
 }
 
-void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf)
+void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf,
+                             const pixman_region32_t *damage)
 {
     auto *sess = state->session;
     if (!sess || surf->snapshot.empty()) return;
+    surf->snapshot_gen++;
 
     // Don't broadcast surfaces that have no role — this covers wl_surfaces whose
     // xdg_popup was destroyed (role reset to NONE) but whose wl_surface is kept
@@ -968,7 +1139,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
 
     // On the first commit for any surface, announce it to all viewers before
     // the frame so they can set up the right surface type (popup vs toplevel).
-    if (!surf->announced) {
+    bool announce = !surf->announced;
+    if (announce) {
         surf->announced = true;
         xwm_surface_new sn{};
         sn.surface_id = surf->id;
@@ -979,6 +1151,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         sn.parent_id  = surf->popup_parent;
         sn.popup_x    = surf->popup_x;
         sn.popup_y    = surf->popup_y;
+        for (auto *v : sess->viewers)
+            if (!v->dead) viewer_forget_surface(v, surf->id);
         broadcast(sess, build_msg(XWM_MSG_SURFACE_NEW, &sn, sizeof(sn)));
 
         if (!surf->app_id.empty()) {
@@ -989,27 +1163,20 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         }
     }
 
-    xwm_frame fr{};
-    fr.surface_id       = surf->id;
-    fr.width            = (uint32_t)surf->snapshot_width;
-    fr.height           = (uint32_t)surf->snapshot_height;
-    fr.format           = surf->snapshot_format;
-    fr.num_rects        = 0;
-    fr.encoding         = XWM_ENC_RAW;
-    fr.pixel_data_bytes = (uint32_t)surf->snapshot.size();
-
-    // One buffer shared by every viewer's queue.  A viewer that still has an
-    // unsent frame for this surface has it replaced by this newer one.
-    broadcast(
-        sess,
-        build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr), surf->snapshot.data(), surf->snapshot.size()),
-        frame_key(fr.surface_id));
+    // Index loop: viewer_mark_frame may disconnect (but never erases) viewers.
+    for (size_t i = 0; i < sess->viewers.size(); ++i)
+        if (!sess->viewers[i]->dead)
+            viewer_mark_frame(sess->viewers[i], surf->id, announce ? nullptr : damage);
 }
 
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
 {
     auto *sess = state->session;
     if (!sess) return;
+
+    for (auto *v : sess->viewers)
+        if (!v->dead) viewer_forget_surface(v, surface_id);
+    sess->frame_cache_by_surface.erase(surface_id);
 
     xwm_surface_del sd{surface_id};
     broadcast(sess, build_msg(XWM_MSG_SURFACE_DEL, &sd, sizeof(sd)));

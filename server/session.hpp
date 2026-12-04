@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <vector>
 #include "../common/wire.hpp"
+#include <pixman.h>
 
 struct xwm_state;
 struct xwm_surface_data;
@@ -12,7 +13,11 @@ struct xwm_surface_data;
 bool session_init(struct xwm_state *state, const char *name);
 
 // Called from compositor.cpp after every surface commit with a fresh snapshot.
-void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf);
+// Tell viewers that `damage` (snapshot coordinates) of surf's snapshot changed.
+// Frames are encoded per viewer when they are actually sent, so a slow viewer
+// gets one update covering all damage since its last frame.
+void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf,
+                             const pixman_region32_t *damage);
 
 // Called when a surface is destroyed.
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id);

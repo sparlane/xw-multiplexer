@@ -82,8 +82,12 @@ WAYLAND_DISPLAY=$sock ./tests/test_slow_viewer "$vsock"
 check test_slow_viewer $?
 WAYLAND_DISPLAY=$sock ./tests/test_clipboard_large "$vsock"
 check test_clipboard_large $?
+WAYLAND_DISPLAY=$sock ./tests/test_frame_damage "$vsock"
+check test_frame_damage $?
 "$conn_test"
 check test_viewer_conn $?
+./tests/test_frame_codec
+check test_frame_codec $?
 
 if [ -n "$viewer" ]; then
     if [ -n "$real_display" ]; then

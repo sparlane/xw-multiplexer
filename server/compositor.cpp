@@ -82,7 +82,12 @@ static void surface_commit(wl_client *, wl_resource *res)
     wl_resource *frame_cb     = d->pending.frame_callback;
     d->pending.frame_callback = nullptr;
 
-    // Read pixel snapshot from the committed buffer
+    // Read pixel snapshot from the committed buffer.  Only a newly attached
+    // buffer changes the content; a commit without one (e.g. just to request
+    // a frame callback) has nothing to send.
+    bool              new_content = false;
+    pixman_region32_t damage;
+    pixman_region32_init(&damage);
     if (d->current.buffer) {
         struct wl_shm_buffer *shm = wl_shm_buffer_get(d->current.buffer);
         if (shm) {
@@ -90,42 +95,56 @@ static void surface_commit(wl_client *, wl_resource *res)
             int32_t  h      = wl_shm_buffer_get_height(shm);
             uint32_t fmt    = wl_shm_buffer_get_format(shm);
             int32_t  stride = wl_shm_buffer_get_stride(shm);
-            size_t   nbytes = (size_t)stride * (size_t)h;
 
-            wl_shm_buffer_begin_access(shm);
-            const void *data = wl_shm_buffer_get_data(shm);
-            d->snapshot.assign((const uint8_t *)data, (const uint8_t *)data + nbytes);
-            wl_shm_buffer_end_access(shm);
-
-            d->snapshot_width  = w;
-            d->snapshot_height = h;
-            d->snapshot_format = fmt;
-
-            // Crop snapshot to window geometry if set
+            // Crop to the window geometry if set
+            int32_t cx = 0, cy = 0, cw = w, ch = h;
             if (d->wgeom_w > 0 && d->wgeom_h > 0) {
-                int32_t cx = std::max(d->wgeom_x, 0);
-                int32_t cy = std::max(d->wgeom_y, 0);
-                int32_t cw = std::min(d->wgeom_w, w - cx);
-                int32_t ch = std::min(d->wgeom_h, h - cy);
-                if (cw > 0 && ch > 0 && (cx > 0 || cy > 0 || cw < w || ch < h)) {
-                    std::vector<uint8_t> cropped((size_t)cw * ch * 4);
-                    for (int32_t row = 0; row < ch; ++row) {
-                        const uint8_t *src_row =
-                            d->snapshot.data() + (ptrdiff_t)(cy + row) * stride + (ptrdiff_t)cx * 4;
-                        memcpy(cropped.data() + (size_t)row * cw * 4, src_row, (size_t)cw * 4);
-                    }
-                    d->snapshot        = std::move(cropped);
-                    d->snapshot_width  = cw;
-                    d->snapshot_height = ch;
+                int32_t gx = std::max(d->wgeom_x, 0);
+                int32_t gy = std::max(d->wgeom_y, 0);
+                int32_t gw = std::min(d->wgeom_w, w - gx);
+                int32_t gh = std::min(d->wgeom_h, h - gy);
+                if (gw > 0 && gh > 0) {
+                    cx = gx;
+                    cy = gy;
+                    cw = gw;
+                    ch = gh;
                 }
             }
 
-            // Verify first pixel is non-zero (debug)
-            if (nbytes >= 4) {
-                uint32_t px;
-                memcpy(&px, d->snapshot.data(), 4);
-                std::cout << "surface_commit: " << w << "x" << h << " first_pixel=0x" << std::hex
-                          << px << std::dec << std::endl;
+            // Anything that changes the frame's shape needs a full update.
+            const bool reshaped = d->snapshot.empty() || cw != d->snapshot_width ||
+                                  ch != d->snapshot_height || fmt != d->snapshot_format ||
+                                  cx != d->snapshot_crop_x || cy != d->snapshot_crop_y;
+
+            // Copy the cropped area, dropping any row padding in the client's
+            // buffer so the snapshot is tightly packed.
+            const size_t row = (size_t)cw * 4;
+            d->snapshot.resize(row * (size_t)ch);
+            wl_shm_buffer_begin_access(shm);
+            const uint8_t *src = (const uint8_t *)wl_shm_buffer_get_data(shm);
+            for (int32_t y = 0; y < ch; ++y)
+                memcpy(d->snapshot.data() + (size_t)y * row,
+                       src + (ptrdiff_t)(cy + y) * stride + (ptrdiff_t)cx * 4, row);
+            wl_shm_buffer_end_access(shm);
+
+            d->snapshot_width  = cw;
+            d->snapshot_height = ch;
+            d->snapshot_format = fmt;
+            d->snapshot_crop_x = cx;
+            d->snapshot_crop_y = cy;
+            new_content        = true;
+
+            // Damage in snapshot coordinates.  No damage with a new buffer is
+            // treated as full damage rather than trusting the client.
+            if (reshaped || d->current.damage.empty()) {
+                pixman_region32_init_rect(&damage, 0, 0, (unsigned)cw, (unsigned)ch);
+            } else {
+                for (const auto &r : d->current.damage) {
+                    if (r.w <= 0 || r.h <= 0) continue;
+                    pixman_region32_union_rect(&damage, &damage, r.x - cx, r.y - cy, (unsigned)r.w,
+                                               (unsigned)r.h);
+                }
+                pixman_region32_intersect_rect(&damage, &damage, 0, 0, (unsigned)cw, (unsigned)ch);
             }
 
             // Release the buffer back to the client immediately
@@ -136,13 +155,14 @@ static void surface_commit(wl_client *, wl_resource *res)
 
     // Broadcast the new snapshot to all attached viewers.
     // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular frames.
-    if (d->state && !d->snapshot.empty()) {
+    if (d->state && new_content && !d->snapshot.empty()) {
         if (d->state->cursor_surface == res)
             session_send_cursor(d->state, d, d->state->cursor_hotspot_x,
                                 d->state->cursor_hotspot_y);
-        else
-            session_broadcast_frame(d->state, d);
+        else if (pixman_region32_not_empty(&damage))
+            session_broadcast_frame(d->state, d, &damage);
     }
+    pixman_region32_fini(&damage);
 
     // Store the frame callback for the 60Hz timer to fire.
     // If there's no frame timer yet (e.g. early startup), fire immediately.
