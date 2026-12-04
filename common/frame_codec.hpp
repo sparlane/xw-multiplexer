@@ -1,0 +1,53 @@
+#pragma once
+/*
+ * XWM_MSG_FRAME encoding and decoding, shared by xw-server and xw-view.
+ *
+ * Payload layout (see xwm_frame in wire.hpp):
+ *   xwm_frame header
+ *   num_rects * xwm_rect            (0 rects = the whole surface)
+ *   pixel data, pixel_data_bytes long
+ *
+ * Pixel data is the covered pixels packed tightly (width*4 bytes per row):
+ * the whole surface for a full frame, otherwise each rect's rows in order.
+ * With XWM_ENC_ZLIB (or the older alias XWM_ENC_DIRTY) that byte stream is
+ * zlib-deflated; with XWM_ENC_RAW it is sent as is.
+ *
+ * A rect update is only valid against a framebuffer of the same width,
+ * height and format; the server sends a full frame first and on any size
+ * or format change.
+ */
+#include "wire.hpp"
+#include <stddef.h>
+#include <stdint.h>
+#include <vector>
+
+struct xwm_framebuffer {
+    uint32_t             width  = 0;
+    uint32_t             height = 0;
+    uint32_t             format = 0;
+    std::vector<uint8_t> pixels; // width*height*4, tightly packed
+};
+
+struct xwm_encode_options {
+    bool   compress           = true;
+    int    zlib_level         = 1;          // Z_BEST_SPEED
+    size_t compress_max_bytes = 1u << 20;   // larger updates are sent raw
+    size_t sample_bytes       = 64u << 10;  // trial-compress this much first...
+    double min_sample_ratio   = 1.5;        // ...and send raw if it shrinks less
+};
+
+// Encode a FRAME payload into out (which is cleared), leaving `prefix` zero
+// bytes at the front for the caller's message header.  `pixels` is the whole
+// surface, tightly packed.  Empty `rects` sends the full surface; rects must
+// lie within the surface.
+void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id,
+                      uint32_t width, uint32_t height, uint32_t format, const uint8_t *pixels,
+                      const std::vector<xwm_rect> &rects, const xwm_encode_options &opt);
+
+// Apply a FRAME payload to fb.  A full frame (re)initialises fb; a rect update
+// requires fb to already match the frame's size and format.  On success,
+// fills *rects (if non-null) with the updated rects (empty = whole surface).
+// Returns false, leaving fb unchanged, if the payload is malformed or
+// doesn't apply; *error (if non-null) then says why.
+bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
+                     std::vector<xwm_rect> *rects, const char **error = nullptr);

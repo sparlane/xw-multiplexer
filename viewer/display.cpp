@@ -390,8 +390,10 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id, uint32
 // ---------------------------------------------------------------------------
 // Render a received frame into the viewer window
 // ---------------------------------------------------------------------------
+// pixels: the whole surface.  rects: the parts that changed (nullptr or
+// empty = everything); only those are copied and damaged when possible.
 static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_frame &fr,
-                            const uint8_t *pixels)
+                            const uint8_t *pixels, const std::vector<xwm_rect> *rects = nullptr)
 {
     if (fr.width > MAX_SURFACE_DIMENSION || fr.height > MAX_SURFACE_DIMENSION) {
         fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit\n", fr.width, fr.height);
@@ -409,14 +411,25 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
         return;
     }
 
-    if (fr.width != vs->width || fr.height != vs->height) {
+    bool resized = fr.width != vs->width || fr.height != vs->height;
+    if (resized) {
         if (!vs_alloc_shm(impl, vs, fr.width, fr.height)) return;
     }
 
-    memcpy(vs->shm_data, pixels, std::min(pixel_bytes, vs->shm_size));
-
     wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
-    wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
+    if (!resized && rects && !rects->empty() && pixel_bytes <= vs->shm_size) {
+        const size_t stride = (size_t)fr.width * 4;
+        for (const auto &r : *rects) {
+            for (uint32_t y = r.y; y < (uint32_t)r.y + r.h; ++y) {
+                const size_t off = y * stride + (size_t)r.x * 4;
+                memcpy((uint8_t *)vs->shm_data + off, pixels + off, (size_t)r.w * 4);
+            }
+            wl_surface_damage_buffer(vs->wl_surf, r.x, r.y, r.w, r.h);
+        }
+    } else {
+        memcpy(vs->shm_data, pixels, std::min(pixel_bytes, vs->shm_size));
+        wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
+    }
     wl_surface_commit(vs->wl_surf);
     wl_display_flush(impl->display);
 }
@@ -833,8 +846,9 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     case XWM_MSG_HELLO: {
         if (payload.size() < sizeof(xwm_hello)) break;
         auto *h = (const xwm_hello *)payload.data();
-        if (h->version != 1) {
-            fprintf(stderr, "xw-view: unsupported protocol version %u (expected 1)\n", h->version);
+        if (h->version != XWM_PROTOCOL_VERSION) {
+            fprintf(stderr, "xw-view: unsupported protocol version %u (expected %u)\n", h->version,
+                    XWM_PROTOCOL_VERSION);
             if (impl->main_loop)
                 g_main_loop_quit(impl->main_loop);
             else
@@ -890,8 +904,10 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         break;
     }
     case XWM_MSG_SURFACE_DEL: {
-        auto *sd     = (const xwm_surface_del *)payload.data();
-        auto  pop_it = impl->popups.find(sd->surface_id);
+        if (payload.size() < sizeof(xwm_surface_del)) break;
+        auto *sd = (const xwm_surface_del *)payload.data();
+        impl->framebuffers.erase(sd->surface_id);
+        auto pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
             popup_destroy_wayland(impl, pop_it->second);
             impl->popups.erase(pop_it);
@@ -943,31 +959,30 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     }
     case XWM_MSG_FRAME: {
         if (payload.size() < sizeof(xwm_frame)) break;
-        auto *fr = (const xwm_frame *)payload.data();
-        if (fr->width > MAX_SURFACE_DIMENSION || fr->height > MAX_SURFACE_DIMENSION) {
-            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n", fr->width,
-                    fr->height);
+        xwm_frame hdr;
+        memcpy(&hdr, payload.data(), sizeof(hdr));
+        if (hdr.width > MAX_SURFACE_DIMENSION || hdr.height > MAX_SURFACE_DIMENSION) {
+            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n", hdr.width,
+                    hdr.height);
             break;
         }
-        if (payload.size() < sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes) {
-            fprintf(stderr, "xw-view: FRAME payload too short (%zu < %zu), discarding\n",
-                    payload.size(), sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes);
+        // Apply the update (full frame or damage rects) to this surface's
+        // framebuffer; everything below renders from the whole framebuffer.
+        xwm_framebuffer      &fb = impl->framebuffers[hdr.surface_id];
+        std::vector<xwm_rect> rects;
+        const char           *err = nullptr;
+        if (!xwm_apply_frame(fb, payload.data(), payload.size(), &rects, &err)) {
+            fprintf(stderr, "xw-view: bad FRAME for surface %u (%s), discarding\n", hdr.surface_id,
+                    err);
+            if (fb.pixels.empty()) impl->framebuffers.erase(hdr.surface_id);
             break;
         }
-        const uint8_t       *pixels = payload.data() + sizeof(xwm_frame);
-        std::vector<uint8_t> decompressed;
-
-        if (fr->encoding == XWM_ENC_ZLIB) {
-            uLongf expected = (uLongf)fr->width * fr->height * 4;
-            decompressed.resize(expected);
-            uLongf got            = expected;
-            uLong  compressed_len = (uLong)(payload.size() - sizeof(xwm_frame));
-            if (uncompress(decompressed.data(), &got, pixels, compressed_len) != Z_OK) {
-                std::cerr << "xw-view: zlib decompress failed\n";
-                break;
-            }
-            pixels = decompressed.data();
-        }
+        xwm_frame full_hdr        = hdr;
+        full_hdr.encoding         = XWM_ENC_RAW;
+        full_hdr.num_rects        = 0;
+        full_hdr.pixel_data_bytes = (uint32_t)fb.pixels.size();
+        const xwm_frame *fr       = &full_hdr;
+        const uint8_t   *pixels   = fb.pixels.data();
 
         auto pop_it = impl->popups.find(fr->surface_id);
         if (pop_it != impl->popups.end()) {
@@ -977,20 +992,11 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
 
         auto pend_it = impl->pending_surfaces.find(fr->surface_id);
         if (pend_it != impl->pending_surfaces.end()) {
-            size_t pixel_bytes = (size_t)fr->width * fr->height * 4;
-            // For RAW frames, pixels points into payload; clamp to bytes actually
-            // present (fr->pixel_data_bytes was validated, but may be < pixel_bytes
-            // on a malformed frame).  For ZLIB, pixels is decompressed[] which is
-            // exactly pixel_bytes.
-            size_t    copy_bytes    = (fr->encoding == XWM_ENC_ZLIB)
-                                          ? pixel_bytes
-                                          : std::min(pixel_bytes, payload.size() - sizeof(xwm_frame));
-            xwm_frame stored        = *fr;
-            stored.encoding         = XWM_ENC_RAW;
-            stored.pixel_data_bytes = (uint32_t)copy_bytes;
-            auto &buf               = pend_it->second.last_frame_payload;
+            // Keep the latest whole frame for when the surface is shown.
+            const size_t copy_bytes = fb.pixels.size();
+            auto        &buf        = pend_it->second.last_frame_payload;
             buf.resize(sizeof(xwm_frame) + copy_bytes);
-            memcpy(buf.data(), &stored, sizeof(xwm_frame));
+            memcpy(buf.data(), fr, sizeof(xwm_frame));
             memcpy(buf.data() + sizeof(xwm_frame), pixels, copy_bytes);
             break;
         }
@@ -1004,7 +1010,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                 vs_render_frame(impl, vs, *fr, pixels);
             }
         } else {
-            vs_render_frame(impl, it->second, *fr, pixels);
+            vs_render_frame(impl, it->second, *fr, pixels, &rects);
         }
         break;
     }

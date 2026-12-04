@@ -1,6 +1,7 @@
 #pragma once
 
 #include <wayland-server.h>
+#include <pixman.h>
 #include <stdint.h>
 #include <vector>
 #include <string>
@@ -33,11 +34,15 @@ struct xwm_surface_data {
     xwm_surface_pending pending;
     xwm_surface_pending current;
 
-    // Last committed pixel snapshot (ARGB8888/XRGB8888)
+    // Last committed pixel snapshot (ARGB8888/XRGB8888), tightly packed
+    // (snapshot_width*4 bytes per row) and cropped to the window geometry.
     std::vector<uint8_t> snapshot;
     int32_t              snapshot_width  = 0;
     int32_t              snapshot_height = 0;
     uint32_t             snapshot_format = 0;
+    int32_t              snapshot_crop_x = 0; // buffer offset of the snapshot's origin
+    int32_t              snapshot_crop_y = 0;
+    uint64_t             snapshot_gen    = 0; // bumped for each new snapshot sent to viewers
 
     // Linked xdg_surface resource for the top-level role, if any.
     wl_resource *xdg_surface_res = nullptr;
