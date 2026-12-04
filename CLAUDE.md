@@ -55,8 +55,8 @@ server/
   compositor.cpp/.hpp — wl_compositor + wl_surface: double-buffering, shm pixel snapshot, wl_callback
   xdg_shell.cpp/.hpp  — xdg_wm_base + xdg_surface + xdg_toplevel: configure handshake
   session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, frame broadcast, input dispatch, primary-viewer tracking
-  seat.cpp/.hpp       — wl_seat + wl_keyboard + wl_pointer: xkbcommon keymap, input forwarding
-  output.cpp/.hpp     — wl_output: geometry + mode advertisement
+  seat.cpp/.hpp       — wl_seat + wl_keyboard + wl_pointer: keymap (from the primary viewer), input forwarding
+  output.cpp/.hpp     — wl_output: advertises the primary viewer's output (size/refresh/scale), wl_surface.enter
   data_device.cpp/.hpp— wl_data_device_manager stub (required for GTK apps to start)
 viewer/
   main.cpp            — arg parsing, connect to xw-server viewer socket, run event loops
@@ -72,6 +72,7 @@ tests/
   test_viewer_conn.cpp — unit test for the viewer's buffered reader (no server needed)
   test_frame_damage.cpp — damage-rect FRAMEs rebuild the app's buffer exactly (padded stride, stalled/late viewers)
   test_frame_codec.cpp — unit test for common/frame_codec.cpp: round trips, compression choice, malformed input
+  test_primary_env.cpp — output size/scale, keymap and repeat follow the primary viewer; key/modifier forwarding
 ```
 
 Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-file prototype — no longer built by the Makefile.
@@ -80,13 +81,13 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 
 - **Server globals**: each Wayland global has a `_bind` callback that allocates per-client state and calls `wl_resource_set_implementation`. Destructors (`*_destroy`) free heap allocations.
 - **Frame pacing**: on each `wl_surface.commit` with a new buffer, `surface_commit` copies the buffer into a tightly packed snapshot (cropped to the window geometry) and passes the damage, in snapshot coordinates, to `session_broadcast_frame`. A commit without a new buffer sends nothing. A 60Hz `wl_event_loop_add_timer` (`compositor_tick`) fires pending frame callbacks.
-- **XWM protocol** (`common/wire.hpp`): 8-byte header (`msg_type` + `payload_length`) followed by a typed payload. Messages: `HELLO`, `SURFACE_NEW/DEL`, `FRAME`, `INPUT_KEY/PTR`, `ATTACH_ACK`. `HELLO` carries `XWM_PROTOCOL_VERSION` (2); viewer and server must match. A `FRAME` covers the whole surface (`num_rects == 0`) or a list of damage rects, with RAW or ZLIB pixels; the format is documented in `common/frame_codec.hpp`, and both sides must use that code to encode/decode.
+- **XWM protocol** (`common/wire.hpp`): 8-byte header (`msg_type` + `payload_length`) followed by a typed payload. Messages: `HELLO`, `SURFACE_NEW/DEL`, `FRAME`, `INPUT_KEY/PTR`, `ATTACH_ACK`. `HELLO` carries `XWM_PROTOCOL_VERSION` (3); viewer and server must match. A `FRAME` covers the whole surface (`num_rects == 0`) or a list of damage rects, with RAW or ZLIB pixels, and carries the surface's `buffer_scale` (the viewer sets it on its window so scale-N content shows at its logical size); the format is documented in `common/frame_codec.hpp`, and both sides must use that code to encode/decode.
 - **Viewer I/O**: viewer sockets are non-blocking on the server. Every outbound message goes through `viewer_enqueue()` into a per-viewer queue drained on `WL_EVENT_WRITABLE`; never write to a viewer fd directly. FRAMEs are lazy: each viewer accumulates damage per surface (`viewer_surface`) and has at most one placeholder queue entry per surface, encoded from the latest snapshot only when it reaches the front of the queue (`encode_frame_for_viewer`). A slow viewer therefore gets one update covering all damage since its last frame. A viewer gets a full frame first, after `SURFACE_NEW`, and whenever size or format changes. Compression (zlib level 1) runs on the event loop, so it's capped: updates over `XWM_FRAME_COMPRESS_MAX` raw bytes (default 1 MiB) go uncompressed, and `XWM_FRAME_COMPRESS=0` turns it off. CURSOR messages coalesce (a queued, unstarted older one is dropped). A viewer whose backlog exceeds `XWM_VIEWER_QUEUE_LIMIT` bytes (default 128 MiB) is disconnected. Inbound data is buffered per viewer and only complete messages are dispatched. Viewers are referenced by a stable `id`, not by fd.
-- **Primary viewer**: the first viewer to send `ATTACH_ACK` becomes primary and receives forwarded input events from the server's `wl_seat`.
+- **Primary viewer**: the first viewer to connect is primary; a viewer that sends keyboard input or a pointer enter claims it, and when the primary disconnects the next viewer is promoted. Only the primary's input is forwarded to apps, and the session follows the primary's display: each viewer reports the real output its windows are on (`VIEWER_OUTPUT`: size, refresh, scale) and its real keyboard's keymap and repeat settings (`VIEWER_KEYMAP`). The server remembers every viewer's reports and applies the primary's (`apply_primary_env`): every bound `wl_output` gets the new geometry/mode/scale/done, every `wl_keyboard` the new keymap/repeat info, and configured toplevels get `configure_bounds` (logical output size) plus their last configure again. Keymaps are compiled with xkbcommon when received; one that doesn't compile is ignored. A primary that hasn't reported anything leaves the current settings in place. Window-geometry crops are in logical units and are multiplied by the buffer scale. `INPUT_KEY` is either a key (its modifier fields are ignored) or, with `key == XWM_KEY_MODIFIERS_ONLY`, a modifier update.
 
 ## Tests
 
-`make check` runs eleven tests sequentially against one live `xw-server` (viewer socket at `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`; `XDG_RUNTIME_DIR` must be set). Tests 10 and 11 don't use the server:
+`make check` runs twelve tests sequentially against one live `xw-server` (viewer socket at `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`; `XDG_RUNTIME_DIR` must be set). Tests 11 and 12 don't use the server:
 
 1. **Pixel commit** (`test_client`) — commits a 64×64 buffer, frame callback fires within 2 s.
 2. **Viewer frame receipt** (`test_viewer_connect`) — viewer receives `XWM_MSG_FRAME`/`SURFACE_NEW`.
@@ -96,10 +97,11 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 7. **Slow viewer** (`test_slow_viewer`) — a viewer that never reads doesn't stall frame callbacks or another viewer.
 8. **Large clipboard** (`test_clipboard_large`) — 1 MiB SEL_FETCHED split across many writes reaches the app intact.
 9. **Damage frames** (`test_frame_damage`) — padded-stride buffer, small damage sent as a small rect update, no FRAME without a new buffer, stalled viewer converges on the final image in few frames, late viewer gets a full frame.
-10. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
-11. **Frame codec** (`test_frame_codec`) — encode/apply round trips and rejection of malformed FRAMEs.
+10. **Primary viewer's environment** (`test_primary_env`) — output size/scale/refresh, keymap and repeat follow the primary viewer (and are ignored from others, or when the keymap doesn't compile), toplevels get new bounds, `wl_surface.enter`, scale-2 frames with a cropped geometry, Shift held across a key press.
+11. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
+12. **Frame codec** (`test_frame_codec`) — encode/apply round trips and rejection of malformed FRAMEs.
 
-The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp`, `test_frame_codec.cpp` and `test_frame_damage.cpp` (C++, linking the code they test); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check`. `leak-check`'s xw-view step needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
+The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp`, `test_frame_codec.cpp`, `test_frame_damage.cpp` and `test_primary_env.cpp` (C++, linking the code they test); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check`. `leak-check`'s xw-view step needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
 
 ## Known gaps
 
@@ -108,5 +110,7 @@ The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and 
 - FRAME compression runs on the compositor's event loop (capped at `XWM_FRAME_COMPRESS_MAX`); large updates are sent raw rather than compressed on a worker thread
 - The viewer keeps one full copy of each surface's pixels (`framebuffers`) besides its SHM buffers; it is also what show-after-hide and pending-surface promotion use
 - Damage is mapped through `wl_surface.set_buffer_scale`, but any non-normal buffer transform falls back to full damage
+- One wl_output only: the session follows the primary viewer's current output, not a multi-monitor layout; fractional scale isn't supported (integer `wl_output.scale` only)
+- `CURSOR` carries no buffer scale, so a scale-2 cursor shows at twice its size in the viewer
 - Session snapshots are in-memory only; no persistence across server restart
 - No EGL/GPU surface support — only software `wl_shm`
