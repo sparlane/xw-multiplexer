@@ -401,9 +401,6 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
     }
     size_t pixel_bytes = (size_t)fr.width * fr.height * 4;
 
-    // Always keep last_pixels current for show-after-hide restore
-    vs->last_pixels.assign(pixels, pixels + pixel_bytes);
-
     if (vs->hidden) {
         // Track dimensions but don't touch the Wayland objects
         vs->width  = fr.width;
@@ -445,10 +442,16 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
     if (!ps.title.empty()) xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
     if (!ps.app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
 
-    if (!ps.last_frame_payload.empty() && ps.last_frame_payload.size() >= sizeof(xwm_frame)) {
-        auto          *fr     = (const xwm_frame *)ps.last_frame_payload.data();
-        const uint8_t *pixels = ps.last_frame_payload.data() + sizeof(xwm_frame);
-        vs_render_frame(impl, vs, *fr, pixels);
+    auto fb_it = impl->framebuffers.find(ps.info.surface_id);
+    if (fb_it != impl->framebuffers.end() && !fb_it->second.pixels.empty()) {
+        const xwm_framebuffer &fb = fb_it->second;
+        xwm_frame              fr{};
+        fr.surface_id       = ps.info.surface_id;
+        fr.width            = fb.width;
+        fr.height           = fb.height;
+        fr.format           = fb.format;
+        fr.pixel_data_bytes = (uint32_t)fb.pixels.size();
+        vs_render_frame(impl, vs, fr, fb.pixels.data());
     }
 
     wl_display_flush(impl->display);
@@ -488,10 +491,11 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
         size_t needed = (size_t)vs->width * vs->height * 4;
         if (needed != vs->shm_size || !vs->shm_data) vs_alloc_shm(impl, vs, vs->width, vs->height);
     }
-    // Restore the last rendered pixels into the SHM buffer
-    if (!vs->last_pixels.empty() && vs->shm_data) {
-        memcpy(vs->shm_data, vs->last_pixels.data(),
-               std::min(vs->last_pixels.size(), vs->shm_size));
+    // Restore the surface's current pixels into the SHM buffer
+    auto fb_it = impl->framebuffers.find(vs->id);
+    if (fb_it != impl->framebuffers.end() && vs->shm_data) {
+        const auto &px = fb_it->second.pixels;
+        memcpy(vs->shm_data, px.data(), std::min(px.size(), vs->shm_size));
     }
 
     // Recreate the xdg role on the existing wl_surface
@@ -742,25 +746,25 @@ static void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::str
         .target = [](void *, struct wl_data_source *, const char *) {},
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
-                auto *impl = (ViewerDisplayImpl *)data;
+                auto *self = (ViewerDisplayImpl *)data;
                 // Real compositor wants data in this MIME type.
                 // Store the fd and send SEL_REQ to server; when SEL_DATA arrives we write it.
-                impl->sel_pending_sends.push_back({std::string(mime), fd});
-                if (impl->conn) {
+                self->sel_pending_sends.push_back({std::string(mime), fd});
+                if (self->conn) {
                     xwm_sel_req req{};
                     strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                    xwm_send(impl->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
+                    xwm_send(self->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
                 }
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
-                auto *impl = (ViewerDisplayImpl *)data;
-                if (impl->sel_source == src) {
+                auto *self = (ViewerDisplayImpl *)data;
+                if (self->sel_source == src) {
                     wl_data_source_destroy(src);
-                    impl->sel_source = nullptr;
+                    self->sel_source = nullptr;
                     // Close any pending send fds
-                    for (auto &[m, f] : impl->sel_pending_sends) close(f);
-                    impl->sel_pending_sends.clear();
+                    for (auto &[m, f] : self->sel_pending_sends) close(f);
+                    self->sel_pending_sends.clear();
                 }
             },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},
@@ -800,24 +804,24 @@ static void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string>
         .target = [](void *, struct wl_data_source *, const char *) {},
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
-                auto *impl = (ViewerDisplayImpl *)data;
-                impl->dnd_pending_sends.push_back({std::string(mime), fd});
-                if (impl->conn) {
+                auto *self = (ViewerDisplayImpl *)data;
+                self->dnd_pending_sends.push_back({std::string(mime), fd});
+                if (self->conn) {
                     xwm_sel_req req{};
                     strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                    xwm_send(impl->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
+                    xwm_send(self->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
                 }
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
-                auto *impl = (ViewerDisplayImpl *)data;
-                if (impl->dnd_source == src) {
+                auto *self = (ViewerDisplayImpl *)data;
+                if (self->dnd_source == src) {
                     wl_data_source_destroy(src);
-                    impl->dnd_source = nullptr;
-                    for (auto &[m, f] : impl->dnd_pending_sends) close(f);
-                    impl->dnd_pending_sends.clear();
+                    self->dnd_source = nullptr;
+                    for (auto &[m, f] : self->dnd_pending_sends) close(f);
+                    self->dnd_pending_sends.clear();
                     // Notify server
-                    if (impl->conn) xwm_send(impl->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
+                    if (self->conn) xwm_send(self->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
                 }
             },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},
@@ -884,6 +888,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             } else {
                 std::cout << "xw-view: ignoring surface id=" << sn->surface_id
                           << " (not in --surface filter)\n";
+                impl->ignored_surfaces.insert(sn->surface_id);
             }
         } else if (!impl->filter_pattern.empty()) {
             std::cout << "xw-view: pending surface id=" << sn->surface_id
@@ -907,6 +912,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (payload.size() < sizeof(xwm_surface_del)) break;
         auto *sd = (const xwm_surface_del *)payload.data();
         impl->framebuffers.erase(sd->surface_id);
+        impl->ignored_surfaces.erase(sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
             popup_destroy_wayland(impl, pop_it->second);
@@ -959,25 +965,34 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     }
     case XWM_MSG_FRAME: {
         if (payload.size() < sizeof(xwm_frame)) break;
-        xwm_frame hdr;
-        memcpy(&hdr, payload.data(), sizeof(hdr));
-        if (hdr.width > MAX_SURFACE_DIMENSION || hdr.height > MAX_SURFACE_DIMENSION) {
-            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n", hdr.width,
-                    hdr.height);
+        xwm_frame fhdr;
+        memcpy(&fhdr, payload.data(), sizeof(fhdr));
+        if (fhdr.width > MAX_SURFACE_DIMENSION || fhdr.height > MAX_SURFACE_DIMENSION) {
+            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n",
+                    fhdr.width, fhdr.height);
             break;
         }
+        // Surfaces excluded by --surface: keep nothing for them.
+        if (impl->ignored_surfaces.count(fhdr.surface_id)) break;
+        // A FRAME before its SURFACE_NEW only shows up as a window if no
+        // filter could have excluded it.
+        if (!impl->popups.count(fhdr.surface_id) &&
+            !impl->pending_surfaces.count(fhdr.surface_id) &&
+            !impl->surfaces.count(fhdr.surface_id) &&
+            (!impl->filter_ids.empty() || !impl->filter_pattern.empty()))
+            break;
         // Apply the update (full frame or damage rects) to this surface's
         // framebuffer; everything below renders from the whole framebuffer.
-        xwm_framebuffer      &fb = impl->framebuffers[hdr.surface_id];
+        xwm_framebuffer      &fb = impl->framebuffers[fhdr.surface_id];
         std::vector<xwm_rect> rects;
         const char           *err = nullptr;
         if (!xwm_apply_frame(fb, payload.data(), payload.size(), &rects, &err)) {
-            fprintf(stderr, "xw-view: bad FRAME for surface %u (%s), discarding\n", hdr.surface_id,
+            fprintf(stderr, "xw-view: bad FRAME for surface %u (%s), discarding\n", fhdr.surface_id,
                     err);
-            if (fb.pixels.empty()) impl->framebuffers.erase(hdr.surface_id);
+            if (fb.pixels.empty()) impl->framebuffers.erase(fhdr.surface_id);
             break;
         }
-        xwm_frame full_hdr        = hdr;
+        xwm_frame full_hdr        = fhdr;
         full_hdr.encoding         = XWM_ENC_RAW;
         full_hdr.num_rects        = 0;
         full_hdr.pixel_data_bytes = (uint32_t)fb.pixels.size();
@@ -992,12 +1007,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
 
         auto pend_it = impl->pending_surfaces.find(fr->surface_id);
         if (pend_it != impl->pending_surfaces.end()) {
-            // Keep the latest whole frame for when the surface is shown.
-            const size_t copy_bytes = fb.pixels.size();
-            auto        &buf        = pend_it->second.last_frame_payload;
-            buf.resize(sizeof(xwm_frame) + copy_bytes);
-            memcpy(buf.data(), fr, sizeof(xwm_frame));
-            memcpy(buf.data() + sizeof(xwm_frame), pixels, copy_bytes);
+            // Not shown yet: the framebuffer keeps its pixels for promotion.
             break;
         }
 

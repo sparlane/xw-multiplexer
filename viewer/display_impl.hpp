@@ -27,9 +27,8 @@ struct ViewerSurface {
     ViewerDisplayImpl *impl;
 
     // Metadata kept for the picker and for show-after-hide restore
-    std::string          title;
-    std::string          app_id;
-    std::vector<uint8_t> last_pixels; // last decompressed ARGB frame
+    std::string title;
+    std::string app_id;
 
     // Wayland client objects — null when surface is hidden
     struct wl_surface   *wl_surf  = nullptr;
@@ -78,7 +77,6 @@ struct PendingSurface {
     std::string     title;
     std::string     app_id;
     // Last frame received while pending (stored decompressed / RAW for replay)
-    std::vector<uint8_t> last_frame_payload; // xwm_frame header + pixel bytes
 };
 
 // ---------------------------------------------------------------------------
@@ -118,9 +116,13 @@ struct ViewerDisplayImpl {
     // Surfaces awaiting a matching title/app-id (only used with filter_pattern)
     std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
 
-    // Current pixels of every surface, by id.  FRAMEs (full or damage
-    // rects) are applied here first; the render paths read from it.
+    // Current pixels of every surface, by id: the only copy outside the SHM
+    // buffers.  FRAMEs (full or damage rects) are applied here first; the
+    // render paths, pending-surface promotion and show-after-hide read it.
     std::unordered_map<uint32_t, xwm_framebuffer> framebuffers;
+
+    // Surfaces excluded by --surface: their FRAMEs are dropped unseen.
+    std::unordered_set<uint32_t> ignored_surfaces;
 
     // Picker window
     Picker    *picker    = nullptr;

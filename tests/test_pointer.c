@@ -14,6 +14,7 @@
  * Usage: WAYLAND_DISPLAY=<sock> test_pointer <viewer-socket-path>
  * Exits 0 if the button event reaches the Wayland client within 3 s.
  */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
