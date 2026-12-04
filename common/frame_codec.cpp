@@ -65,18 +65,20 @@ static size_t try_deflate(uint8_t *dst, size_t dst_cap, const uint8_t *src, size
 }
 
 void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
-                      uint32_t height, uint32_t format, const uint8_t *pixels,
-                      const std::vector<xwm_rect> &rects, const xwm_encode_options &opt)
+                      uint32_t height, uint32_t format, uint32_t buffer_scale,
+                      const uint8_t *pixels, const std::vector<xwm_rect> &rects,
+                      const xwm_encode_options &opt)
 {
     const size_t raw     = covered_bytes(width, height, rects);
     const size_t hdr_len = sizeof(xwm_frame) + rects.size() * sizeof(xwm_rect);
 
     xwm_frame fr{};
-    fr.surface_id = surface_id;
-    fr.width      = width;
-    fr.height     = height;
-    fr.format     = format;
-    fr.num_rects  = (uint32_t)rects.size();
+    fr.surface_id   = surface_id;
+    fr.width        = width;
+    fr.height       = height;
+    fr.format       = format;
+    fr.num_rects    = (uint32_t)rects.size();
+    fr.buffer_scale = buffer_scale;
 
     out.clear();
     if (opt.compress && raw > 0 && raw <= opt.compress_max_bytes) {
@@ -122,6 +124,8 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     if (fr.width == 0 || fr.height == 0 || fr.width > MAX_DIMENSION || fr.height > MAX_DIMENSION)
         return fail(error, "bad frame dimensions");
     if ((uint64_t)fr.width * fr.height > MAX_PIXELS) return fail(error, "frame too large");
+    if (fr.buffer_scale < 1 || fr.buffer_scale > XWM_MAX_BUFFER_SCALE)
+        return fail(error, "bad buffer scale");
     if (fr.num_rects > fr.width * (size_t)fr.height) return fail(error, "too many rects");
 
     const size_t rects_len = (size_t)fr.num_rects * sizeof(xwm_rect);
@@ -135,8 +139,9 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     }
 
     const bool partial = !rects.empty();
-    if (partial && (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
-                    fb.pixels.size() != (size_t)fr.width * fr.height * 4))
+    if (partial &&
+        (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
+         fb.scale != fr.buffer_scale || fb.pixels.size() != (size_t)fr.width * fr.height * 4))
         return fail(error, "rect update does not match current framebuffer");
 
     const uint8_t *data     = payload + sizeof(fr) + rects_len;
@@ -168,6 +173,7 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
         fb.width  = fr.width;
         fb.height = fr.height;
         fb.format = fr.format;
+        fb.scale  = fr.buffer_scale;
         if (!inflated.empty())
             fb.pixels = std::move(inflated); // no second full-size copy
         else

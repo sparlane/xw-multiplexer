@@ -33,6 +33,8 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_INPUT_KEY          = 0x20, // viewer→server: key event
     XWM_MSG_INPUT_PTR          = 0x21, // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK         = 0x30, // viewer→server: viewer is ready
+    XWM_MSG_VIEWER_OUTPUT      = 0x31, // viewer→server: the real output its windows are on
+    XWM_MSG_VIEWER_KEYMAP      = 0x32, // viewer→server: the real keyboard's keymap + repeat
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -63,7 +65,9 @@ enum xwm_encoding : uint32_t {
 // Protocol version carried in XWM_MSG_HELLO.  Viewer and server must match.
 //   1: FRAME always covers the whole surface
 //   2: FRAME may carry damage rects (num_rects > 0), RAW or ZLIB
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 2;
+//   3: FRAME carries the buffer scale; VIEWER_OUTPUT / VIEWER_KEYMAP; a
+//      modifiers-only INPUT_KEY (key == XWM_KEY_MODIFIERS_ONLY) is not a key
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 3;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -170,6 +174,7 @@ struct __attribute__((packed)) xwm_frame {
     uint32_t encoding;         // xwm_encoding
     uint32_t num_rects;        // 0 = whole surface, else rects covered
     uint32_t pixel_data_bytes; // bytes of (possibly compressed) pixel data after the rects
+    uint32_t buffer_scale;     // wl_surface buffer scale (>= 1): pixels per logical unit
 };
 
 // ---------------------------------------------------------------------------
@@ -237,6 +242,37 @@ struct __attribute__((packed)) xwm_cursor {
 // ---------------------------------------------------------------------------
 // XWM_MSG_ATTACH_ACK payload (empty — just the header)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_VIEWER_OUTPUT payload: the real output the viewer's windows are on.
+// The server presents the primary viewer's output to apps as its wl_output.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_viewer_output {
+    int32_t width; // current mode, pixels
+    int32_t height;
+    int32_t refresh_mhz;   // current mode refresh, mHz (0 = unknown)
+    int32_t scale;         // integer output scale (>= 1)
+    int32_t phys_width_mm; // physical size (0 = unknown)
+    int32_t phys_height_mm;
+    char    make[32]; // NUL-terminated
+    char    model[32];
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_VIEWER_KEYMAP payload: header followed by keymap_size bytes of
+// XKB_V1 keymap text (NUL-terminated).  The primary viewer's keymap and repeat
+// settings are what apps get, so keycodes and modifier indices forwarded in
+// INPUT_KEY mean the same thing on both sides.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_viewer_keymap {
+    uint32_t format;       // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
+    int32_t  repeat_rate;  // keys per second (0 = no repeat)
+    int32_t  repeat_delay; // ms
+    uint32_t keymap_size;  // bytes following, including the NUL
+};
+
+// INPUT_KEY with this key carries only a modifier update.
+static constexpr uint32_t XWM_KEY_MODIFIERS_ONLY = 0xFFFFFFFFu;
 
 // ---------------------------------------------------------------------------
 // Clipboard / DnD payload formats

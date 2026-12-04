@@ -1,6 +1,7 @@
 #include "compositor.hpp"
 #include "state.hpp"
 #include "session.hpp"
+#include "output.hpp"
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
 #include <algorithm>
@@ -115,13 +116,17 @@ static void surface_commit(wl_client *, wl_resource *res)
             uint32_t fmt    = wl_shm_buffer_get_format(shm);
             int32_t  stride = wl_shm_buffer_get_stride(shm);
 
-            // Crop to the window geometry if set
-            int32_t cx = 0, cy = 0, cw = w, ch = h;
+            // Crop to the window geometry if set.  The geometry is in surface
+            // (logical) coordinates; the buffer has `scale` pixels per unit.
+            const int32_t scale = std::max(d->current.buffer_scale, 1);
+            int32_t       cx = 0, cy = 0, cw = w, ch = h;
             if (d->wgeom_w > 0 && d->wgeom_h > 0) {
-                int32_t gx = std::max(d->wgeom_x, 0);
-                int32_t gy = std::max(d->wgeom_y, 0);
-                int32_t gw = std::min(d->wgeom_w, w - gx);
-                int32_t gh = std::min(d->wgeom_h, h - gy);
+                int64_t g64x = std::max<int64_t>((int64_t)d->wgeom_x * scale, 0);
+                int64_t g64y = std::max<int64_t>((int64_t)d->wgeom_y * scale, 0);
+                int32_t gx   = (int32_t)std::min<int64_t>(g64x, w);
+                int32_t gy   = (int32_t)std::min<int64_t>(g64y, h);
+                int32_t gw   = (int32_t)std::min<int64_t>((int64_t)d->wgeom_w * scale, w - gx);
+                int32_t gh   = (int32_t)std::min<int64_t>((int64_t)d->wgeom_h * scale, h - gy);
                 if (gw > 0 && gh > 0) {
                     cx = gx;
                     cy = gy;
@@ -133,7 +138,8 @@ static void surface_commit(wl_client *, wl_resource *res)
             // Anything that changes the frame's shape needs a full update.
             const bool reshaped = d->snapshot.empty() || cw != d->snapshot_width ||
                                   ch != d->snapshot_height || fmt != d->snapshot_format ||
-                                  cx != d->snapshot_crop_x || cy != d->snapshot_crop_y;
+                                  cx != d->snapshot_crop_x || cy != d->snapshot_crop_y ||
+                                  scale != d->snapshot_scale;
 
             // Copy the cropped area, dropping any row padding in the client's
             // buffer so the snapshot is tightly packed.
@@ -151,6 +157,7 @@ static void surface_commit(wl_client *, wl_resource *res)
             d->snapshot_format = fmt;
             d->snapshot_crop_x = cx;
             d->snapshot_crop_y = cy;
+            d->snapshot_scale  = scale;
             new_content        = true;
 
             // Damage in snapshot coordinates.  Full damage when the shape
@@ -188,6 +195,12 @@ static void surface_commit(wl_client *, wl_resource *res)
             wl_buffer_send_release(d->current.buffer);
             d->current.buffer = nullptr; // we have our copy
         }
+    }
+
+    // First content: the surface is now on the (single) output.
+    if (new_content && !d->entered && d->state) {
+        d->entered = true;
+        output_send_enter(d->state, res);
     }
 
     // Broadcast the new snapshot to all attached viewers.
@@ -472,5 +485,16 @@ void compositor_tick(struct xwm_state *state)
         surf->current.frame_callback = nullptr;
         wl_callback_send_done(cb, ms);
         wl_resource_destroy(cb);
+    }
+}
+
+void compositor_send_enter_for_output(struct xwm_state *state, struct wl_resource *output_res)
+{
+    wl_client        *client = wl_resource_get_client(output_res);
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (surf->entered && wl_resource_get_client(surf->self) == client)
+            wl_surface_send_enter(surf->self, output_res);
     }
 }

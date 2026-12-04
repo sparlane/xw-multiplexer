@@ -53,7 +53,9 @@ struct xwm_surface_data {
     uint32_t             snapshot_format = 0;
     int32_t              snapshot_crop_x = 0; // buffer offset of the snapshot's origin
     int32_t              snapshot_crop_y = 0;
-    uint64_t             snapshot_gen    = 0; // bumped for each new snapshot sent to viewers
+    uint64_t             snapshot_gen    = 0;     // bumped for each new snapshot sent to viewers
+    int32_t              snapshot_scale  = 1;     // buffer scale of the snapshot
+    bool                 entered         = false; // wl_surface.enter sent
 
     // Linked xdg_surface resource for the top-level role, if any.
     wl_resource *xdg_surface_res = nullptr;
@@ -77,6 +79,10 @@ struct xwm_surface_data {
 };
 
 void compositor_global_create(struct xwm_state *state);
+
+// A client bound a new wl_output: send wl_surface.enter for its surfaces that
+// are already showing content.
+void compositor_send_enter_for_output(struct xwm_state *state, struct wl_resource *output_res);
 void subcompositor_global_create(struct xwm_state *state);
 
 // Returns surface data from a wl_surface resource

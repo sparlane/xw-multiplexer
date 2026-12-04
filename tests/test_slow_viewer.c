@@ -130,7 +130,7 @@ static int connect_viewer(const char *path)
 /* Incremental parser for viewer B: counts complete, well-formed FRAME
  * messages (fixed header present, 256x256, pixel bytes match payload). */
 typedef struct __attribute__((packed)) {
-    uint32_t surface_id, width, height, format, encoding, num_rects, pixel_data_bytes;
+    uint32_t surface_id, width, height, format, encoding, num_rects, pixel_data_bytes, buffer_scale;
 } xwm_frame;
 
 #define FRAME_W 256

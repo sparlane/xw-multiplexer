@@ -94,9 +94,12 @@ int main(int argc, char *argv[])
         std::cout << "xw-view: filter surface id=" << id << "\n";
     }
 
-    // Send ATTACH_ACK
+    // Send ATTACH_ACK, then what we know about our real output (its
+    // properties arrived during display init).
     xwm_msg_header ack{XWM_MSG_ATTACH_ACK, 0};
     conn.send_raw(&ack, sizeof(ack));
+    disp.impl_->conn = &conn;
+    display_report_output(disp.impl_);
 
     // Attach input capture (non-fatal if no seat available)
     input_init(disp.impl_, &conn);

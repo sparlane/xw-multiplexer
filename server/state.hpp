@@ -16,6 +16,28 @@ struct xwm_pending_fetch {
 
 struct xwm_incoming_writer; // data_device.cpp: async write of clipboard data to an app
 
+// What the session's single wl_output advertises.  Follows the primary
+// viewer's real output (XWM_MSG_VIEWER_OUTPUT); these are the defaults until
+// a viewer reports one.
+struct xwm_output_info {
+    int32_t     width          = 1920;
+    int32_t     height         = 1080;
+    int32_t     refresh_mhz    = 60000;
+    int32_t     scale          = 1;
+    int32_t     phys_width_mm  = 527;
+    int32_t     phys_height_mm = 296;
+    std::string make           = "xwm";
+    std::string model          = "virtual";
+
+    bool operator==(const xwm_output_info &o) const
+    {
+        return width == o.width && height == o.height && refresh_mhz == o.refresh_mhz &&
+               scale == o.scale && phys_width_mm == o.phys_width_mm &&
+               phys_height_mm == o.phys_height_mm && make == o.make && model == o.model;
+    }
+    bool operator!=(const xwm_output_info &o) const { return !(*this == o); }
+};
+
 struct xwm_state {
     struct wl_display      *display;
     uint32_t                next_serial;
@@ -25,7 +47,12 @@ struct xwm_state {
     struct wl_resource     *seat_resource;
     struct wl_resource     *keyboard_resource;
     struct wl_resource     *pointer_resource;
-    struct wl_resource     *output_resource;
+    struct wl_list          output_resources;        // every bound wl_output (resource links)
+    xwm_output_info         output;                  // what they advertise
+    struct wl_list          keyboard_resources;      // every wl_keyboard (resource links)
+    std::string             keymap;                  // XKB_V1 text sent to keyboards (no NUL)
+    int32_t                 repeat_rate  = 25;       // keys/s
+    int32_t                 repeat_delay = 600;      // ms
     struct xwm_session     *session;                 // session manager (viewer socket)
     struct wl_event_source *frame_timer;             // 60Hz frame pacing
     struct wl_resource     *cursor_surface;          // current cursor wl_surface (or nullptr)

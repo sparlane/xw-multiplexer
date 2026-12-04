@@ -125,9 +125,25 @@ static void tl_close(void *d, struct xdg_toplevel *t)
     (void)d;
     (void)t;
 }
+// Bound at xdg_wm_base v6: every event up to v6 needs a handler.
+static void toplevel_configure_bounds(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h)
+{
+    (void)data;
+    (void)tl;
+    (void)w;
+    (void)h;
+}
+static void toplevel_wm_capabilities(void *data, struct xdg_toplevel *tl, struct wl_array *caps)
+{
+    (void)data;
+    (void)tl;
+    (void)caps;
+}
 static const struct xdg_toplevel_listener tl_listener = {
-    .configure = tl_configure,
-    .close     = tl_close,
+    .configure        = tl_configure,
+    .close            = tl_close,
+    .configure_bounds = toplevel_configure_bounds,
+    .wm_capabilities  = toplevel_wm_capabilities,
 };
 
 /* Frame callback */

@@ -17,6 +17,20 @@ struct ViewerDisplayImpl;
 struct Picker;
 
 // ---------------------------------------------------------------------------
+// A real-compositor output, as advertised by wl_output
+// ---------------------------------------------------------------------------
+struct ViewerOutput {
+    struct wl_output  *output = nullptr;
+    uint32_t           name   = 0; // registry name
+    int32_t            width = 0, height = 0, refresh_mhz = 0;
+    int32_t            scale         = 1;
+    int32_t            phys_width_mm = 0, phys_height_mm = 0;
+    std::string        make, model;
+    bool               done = false; // a complete set of properties has arrived
+    ViewerDisplayImpl *impl = nullptr;
+};
+
+// ---------------------------------------------------------------------------
 // Per-surface state in the viewer
 // ---------------------------------------------------------------------------
 struct ViewerSurface {
@@ -40,6 +54,8 @@ struct ViewerSurface {
     size_t               shm_size = 0;
     int                  shm_fd   = -1;
 
+    uint32_t buffer_scale = 1; // wl_surface buffer scale last set
+
     bool configured         = false;
     bool needs_resize       = false;
     bool has_pending_config = false;
@@ -55,6 +71,7 @@ struct ViewerSurface {
 // Popup subsurface state
 // ---------------------------------------------------------------------------
 struct ViewerPopup {
+    uint32_t buffer_scale = 1; // wl_surface buffer scale last set
     uint32_t id;
     uint32_t parent_id;
     int32_t  x, y;
@@ -121,6 +138,13 @@ struct ViewerDisplayImpl {
     // render paths, pending-surface promotion and show-after-hide read it.
     std::unordered_map<uint32_t, xwm_framebuffer> framebuffers;
 
+    // Real outputs, and the one the session follows: the output a viewer
+    // window most recently entered (or the first one, before any window).
+    std::vector<ViewerOutput *> outputs;
+    ViewerOutput               *current_output = nullptr;
+    bool                        output_sent    = false;
+    xwm_viewer_output           last_output_sent{};
+
     // Surfaces excluded by --surface: their FRAMEs are dropped unseen.
     std::unordered_set<uint32_t> ignored_surfaces;
 
@@ -163,6 +187,9 @@ struct ViewerDisplayImpl {
 void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);
+
+// Send XWM_MSG_VIEWER_OUTPUT for the output our windows are on, if it changed.
+void display_report_output(ViewerDisplayImpl *impl);
 
 // XWM message dispatcher — defined in display.cpp, called by picker.cpp's GLib source
 void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,

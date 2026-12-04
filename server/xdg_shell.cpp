@@ -94,7 +94,46 @@ struct xdg_toplevel_data {
     bool         moving;
     bool         resizing;
     uint32_t     resize_edges;
+    // Last configure sent, repeated when the output changes.
+    bool                  has_configure = false;
+    int32_t               cfg_width     = 0;
+    int32_t               cfg_height    = 0;
+    std::vector<uint32_t> cfg_states;
 };
+
+// The output's size in logical (surface) coordinates.
+static void output_logical_size(const xwm_state *state, int32_t *w, int32_t *h)
+{
+    int32_t scale = std::max(state->output.scale, 1);
+    *w            = state->output.width / scale;
+    *h            = state->output.height / scale;
+}
+
+// Send configure_bounds (v4+) and configure, remember them, then ack-able
+// xdg_surface.configure.
+static void toplevel_send_full_configure(xwm_state *state, xdg_toplevel_data *d, int32_t width,
+                                         int32_t height, const std::vector<uint32_t> &states)
+{
+    wl_resource *res = d->toplevel_res;
+    if (wl_resource_get_version(res) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION) {
+        int32_t bw, bh;
+        output_logical_size(state, &bw, &bh);
+        xdg_toplevel_send_configure_bounds(res, bw, bh);
+    }
+    struct wl_array arr;
+    wl_array_init(&arr);
+    for (uint32_t st : states) {
+        uint32_t *e = (uint32_t *)wl_array_add(&arr, sizeof(*e));
+        if (e) *e = st;
+    }
+    xdg_toplevel_send_configure(res, width, height, &arr);
+    wl_array_release(&arr);
+    d->has_configure = true;
+    d->cfg_width     = width;
+    d->cfg_height    = height;
+    d->cfg_states    = states;
+    xdg_surface_send_configure(d->xdg_surface_res, xwm_next_serial(state));
+}
 
 static void toplevel_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
@@ -130,21 +169,11 @@ static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t hei
 {
     auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
-
-    struct wl_array state_array;
-    wl_array_init(&state_array);
-    if (states != 0) {
-        uint32_t *state = (uint32_t *)wl_array_add(&state_array, sizeof(*state));
-        if (state) *state = states;
-    }
-    xdg_toplevel_send_configure(res, width, height, &state_array);
-    wl_array_release(&state_array);
-
-    if (sd && sd->state) {
-        uint32_t serial = xwm_next_serial(sd->state);
-        xdg_surface_send_configure(d->xdg_surface_res, serial);
-        sd->configured = true;
-    }
+    if (!sd || !sd->state) return;
+    std::vector<uint32_t> st;
+    if (states != 0) st.push_back(states);
+    toplevel_send_full_configure(sd->state, d, width, height, st);
+    sd->configured = true;
 }
 
 static void broadcast_surface_move(wl_resource *xdg_surface_res)
@@ -201,17 +230,11 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surfa
     if (!surf_d || !surf_d->xdg_surface_res) return;
     auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf_d->xdg_surface_res);
     if (!xdg_d || !xdg_d->toplevel_res) return;
-    struct wl_array states;
-    wl_array_init(&states);
-    if (msg->state != 0) {
-        uint32_t *state_entry = (uint32_t *)wl_array_add(&states, sizeof(*state_entry));
-        if (state_entry) *state_entry = msg->state;
-    }
-    xdg_toplevel_send_configure(xdg_d->toplevel_res, (int32_t)msg->width, (int32_t)msg->height,
-                                &states);
-    wl_array_release(&states);
-    uint32_t serial = xwm_next_serial(state);
-    xdg_surface_send_configure(surf_d->xdg_surface_res, serial);
+    auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(xdg_d->toplevel_res);
+    if (!td) return;
+    std::vector<uint32_t> st;
+    if (msg->state != 0) st.push_back(msg->state);
+    toplevel_send_full_configure(state, td, (int32_t)msg->width, (int32_t)msg->height, st);
     xdg_d->configured = true;
 }
 
@@ -253,8 +276,7 @@ static void toplevel_set_minimized(wl_client *, wl_resource *) {}
 
 static void toplevel_resource_destroy(wl_resource *res)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    free(d);
+    delete (xdg_toplevel_data *)wl_resource_get_user_data(res);
 }
 
 static const struct xdg_toplevel_interface toplevel_implementation = {
@@ -344,7 +366,7 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
 
-    auto *tl_data = (xdg_toplevel_data *)calloc(1, sizeof(xdg_toplevel_data));
+    auto *tl_data = new xdg_toplevel_data{}; // has a std::vector: not calloc
     auto *tl_res  = wl_resource_create(client, &xdg_toplevel_interface,
                                        std::min((uint32_t)wl_resource_get_version(res), 6U), id);
     wl_resource_set_implementation(tl_res, &toplevel_implementation, tl_data,
@@ -359,17 +381,11 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
         if (surf_d) surf_d->role = XWM_SURFACE_ROLE_TOPLEVEL;
     }
 
-    // Send configure handshake: width=0,height=0 means client picks its own size
-    struct wl_array states;
-    wl_array_init(&states);
-    xdg_toplevel_send_configure(tl_res, 0, 0, &states);
-    wl_array_release(&states);
-
-    uint32_t serial = xwm_next_serial(d->state);
-    xdg_surface_send_configure(res, serial);
+    // Configure handshake: width=0,height=0 means the client picks its size
+    toplevel_send_full_configure(d->state, tl_data, 0, 0, {});
     d->configured = true;
 
-    std::cout << "xdg_toplevel: created, configure serial=" << serial << std::endl;
+    std::cout << "xdg_toplevel: created" << std::endl;
 
     // Grant keyboard focus to this surface
     if (d->surface_res) seat_set_keyboard_focus(d->state, d->surface_res);
@@ -534,9 +550,9 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             // Positions are in parent surface coordinates; we use the output
             // dimensions (matching what output.cpp advertises) as the boundary,
             // which is accurate for a window whose left edge is at x=0.
-            constexpr int32_t OUT_W = 1920;
-            constexpr int32_t OUT_H = 1080;
-            uint32_t          ca    = pd->constraint_adjustment;
+            int32_t OUT_W, OUT_H;
+            output_logical_size(d->state, &OUT_W, &OUT_H);
+            uint32_t ca = pd->constraint_adjustment;
 
             // FLIP_X: if popup falls off the right/left, recompute with X-flipped
             // anchor+gravity and keep the result if it actually fits better.
@@ -754,4 +770,20 @@ void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_
         }
     }
     if (n_popups == 0) std::cout << "  (no popup surfaces found)\n";
+}
+
+void xdg_shell_output_changed(struct xwm_state *state)
+{
+    // New bounds: repeat each toplevel's last configure with them.
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (!surf->xdg_surface_res) continue;
+        auto *sd = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
+        if (!sd || !sd->toplevel_res || !sd->configured) continue;
+        auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
+        if (!td || !td->has_configure) continue;
+        std::vector<uint32_t> st = td->cfg_states; // copy: the call overwrites them
+        toplevel_send_full_configure(state, td, td->cfg_width, td->cfg_height, st);
+    }
 }
