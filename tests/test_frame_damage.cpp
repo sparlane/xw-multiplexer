@@ -13,6 +13,14 @@
  *     equal the app's final buffer, in fewer frames than there were commits.
  *  5. Late viewer: C connects afterwards and gets the current image in full.
  *  6. Compression: the flat full frame in step 1 was sent compressed.
+ *  7. Damage flood: >256 damage rects in one commit are sent as a full frame.
+ *  8. Buffer scale 2: wl_surface.damage (surface coordinates) is scaled to
+ *     buffer pixels, so a change covering the scaled area arrives intact.
+ *  9. Stalled viewer + 300 scattered 1-pixel changes: its accumulated damage
+ *     is bounded, and it still converges on the exact final image.
+ * 10. Window geometry crop + damage at extreme int32 coordinates: the server
+ *     must not overflow (UBSan is fatal in the test runs) and the cropped
+ *     image must be right.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_frame_damage <viewer-socket-path>
  */
@@ -29,6 +37,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <limits.h>
 #include <map>
 #include <vector>
 
@@ -189,6 +198,19 @@ static bool matches(Viewer &v, const uint8_t *px)
            it->second.pixels == tight(px);
 }
 
+// As matches(), for a window geometry crop of (x0, y0, cw, ch).
+static bool matches_crop(Viewer &v, const uint8_t *px, uint32_t x0, uint32_t y0, uint32_t cw,
+                         uint32_t ch)
+{
+    auto it = v.fbs.find(v.surface_id);
+    if (it == v.fbs.end() || it->second.width != cw || it->second.height != ch) return false;
+    for (uint32_t y = 0; y < ch; ++y)
+        if (memcmp(&it->second.pixels[(size_t)y * cw * 4],
+                   px + (size_t)(y0 + y) * STRIDE + (size_t)x0 * 4, (size_t)cw * 4) != 0)
+            return false;
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -300,6 +322,77 @@ int main(int argc, char **argv)
     viewer_settle(c);
     CHECK(c.frames == 1 && c.last.num_rects == 0, "step 5: late viewer got %d frames", c.frames);
     CHECK(matches(c, px), "step 5: late viewer's image wrong");
+
+    // ---- 7. damage flood: more than 256 rects in one commit
+    {
+        int before = a.frames;
+        for (int i = 0; i < 300; ++i) {
+            uint32_t x = (uint32_t)(i * 13) % W, y = (uint32_t)(i * 7) % H;
+            fill_rect(px, x, y, 1, 1, 0xFF00FF00u + (uint32_t)i);
+            wl_surface_damage_buffer(surf, (int32_t)x, (int32_t)y, 1, 1);
+        }
+        wl_surface_attach(surf, buf, 0, 0);
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+        viewer_settle(a);
+        CHECK(a.frames == before + 1, "step 7: expected one frame, got %d", a.frames - before);
+        CHECK(a.last.num_rects == 0, "step 7: damage flood not sent as a full frame");
+        CHECK(matches(a, px), "step 7: image wrong after damage flood");
+    }
+
+    // ---- 8. buffer scale 2: surface-coordinate damage covers 2x the pixels
+    {
+        wl_surface_set_buffer_scale(surf, 2);
+        wl_surface_attach(surf, buf, 0, 0);
+        wl_surface_damage_buffer(surf, 0, 0, W, H); // scale change: full refresh
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+        fill_rect(px, 40, 60, 40, 30, 0xFF8040C0u); // buffer pixels 40..80 x 60..90
+        wl_surface_attach(surf, buf, 0, 0);
+        wl_surface_damage(surf, 20, 30, 20, 15); // the same area in surface coordinates
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+        viewer_settle(a);
+        CHECK(matches(a, px), "step 8: surface damage at buffer scale 2 left stale pixels");
+        wl_surface_set_buffer_scale(surf, 1);
+        commit(0, 0, W, H);
+        viewer_settle(a);
+    }
+
+    // ---- 9. stalled viewer, many scattered single-pixel changes
+    {
+        viewer_settle(b);
+        for (int i = 0; i < 4; ++i) { // fill B's socket again
+            fill_noise(px);
+            commit(0, 0, W, H);
+        }
+        for (int i = 0; i < 300; ++i) {
+            uint32_t x = (uint32_t)(i * 37) % W, y = (uint32_t)(i * 11) % H;
+            fill_rect(px, x, y, 1, 1, 0xFF0000FFu + (uint32_t)i);
+            commit((int32_t)x, (int32_t)y, 1, 1);
+        }
+        viewer_settle(a);
+        viewer_settle(b, 300);
+        CHECK(matches(a, px), "step 9: viewer A's image wrong");
+        CHECK(matches(b, px), "step 9: stalled viewer B's image wrong after scattered changes");
+    }
+
+    // ---- 10. cropped window geometry + extreme damage coordinates
+    {
+        const uint32_t gx = 10, gy = 8, gw = W - 20, gh = H - 16;
+        xdg_surface_set_window_geometry(xs, gx, gy, gw, gh);
+        commit(0, 0, W, H);
+        fill_rect(px, 50, 50, 30, 20, 0xFFC0FFEEu);
+        wl_surface_attach(surf, buf, 0, 0);
+        wl_surface_damage_buffer(surf, INT_MIN + 5, INT_MIN + 5, INT_MAX, INT_MAX);
+        wl_surface_damage_buffer(surf, INT_MAX - 5, INT_MAX - 5, INT_MAX, INT_MAX);
+        wl_surface_damage(surf, INT_MIN, 0, INT_MAX, 1);
+        wl_surface_damage_buffer(surf, 50, 50, 30, 20);
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+        viewer_settle(a);
+        CHECK(matches_crop(a, px, gx, gy, gw, gh), "step 10: cropped image wrong");
+    }
 
     CHECK(!a.bad && !b.bad && !c.bad, "a viewer rejected a FRAME");
 

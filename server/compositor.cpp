@@ -40,11 +40,24 @@ static void surface_attach(wl_client *, wl_resource *res, wl_resource *buffer, i
     d->pending.attach_y   = y;
 }
 
+static void add_damage(xwm_surface_pending &p, std::vector<xwm_surface_pending::damage_rect> &list,
+                       int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (w <= 0 || h <= 0 || p.damage_overflow) return;
+    if (p.damage.size() + p.surface_damage.size() >= XWM_MAX_DAMAGE_RECTS) {
+        p.damage_overflow = true;
+        p.damage.clear();
+        p.surface_damage.clear();
+        return;
+    }
+    list.push_back({x, y, w, h});
+}
+
 static void surface_damage(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w,
                            int32_t h)
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
-    d->pending.damage.push_back({x, y, w, h});
+    add_damage(d->pending, d->pending.surface_damage, x, y, w, h);
 }
 
 static void surface_frame(wl_client *client, wl_resource *res, uint32_t callback_id)
@@ -76,8 +89,14 @@ static void surface_commit(wl_client *, wl_resource *res)
         d->pending.has_buffer = false;
         d->pending.buffer     = nullptr;
     }
-    d->current.damage = d->pending.damage;
+    d->current.damage          = std::move(d->pending.damage);
+    d->current.surface_damage  = std::move(d->pending.surface_damage);
+    d->current.damage_overflow = d->pending.damage_overflow;
     d->pending.damage.clear();
+    d->pending.surface_damage.clear();
+    d->pending.damage_overflow  = false;
+    d->current.buffer_scale     = d->pending.buffer_scale;
+    d->current.buffer_transform = d->pending.buffer_transform;
 
     wl_resource *frame_cb     = d->pending.frame_callback;
     d->pending.frame_callback = nullptr;
@@ -134,17 +153,35 @@ static void surface_commit(wl_client *, wl_resource *res)
             d->snapshot_crop_y = cy;
             new_content        = true;
 
-            // Damage in snapshot coordinates.  No damage with a new buffer is
-            // treated as full damage rather than trusting the client.
-            if (reshaped || d->current.damage.empty()) {
+            // Damage in snapshot coordinates.  Full damage when the shape
+            // changed, the client sent too many rects or none at all (not
+            // trusting an undamaged new buffer), or a buffer transform we
+            // don't map damage through is in effect.
+            const auto &cur  = d->current;
+            const bool  full = reshaped || cur.damage_overflow ||
+                              (cur.damage.empty() && cur.surface_damage.empty()) ||
+                              cur.buffer_transform != WL_OUTPUT_TRANSFORM_NORMAL ||
+                              cur.buffer_scale < 1;
+            if (full) {
                 pixman_region32_init_rect(&damage, 0, 0, (unsigned)cw, (unsigned)ch);
             } else {
-                for (const auto &r : d->current.damage) {
-                    if (r.w <= 0 || r.h <= 0) continue;
-                    pixman_region32_union_rect(&damage, &damage, r.x - cx, r.y - cy, (unsigned)r.w,
-                                               (unsigned)r.h);
-                }
-                pixman_region32_intersect_rect(&damage, &damage, 0, 0, (unsigned)cw, (unsigned)ch);
+                // Clip each rect to the snapshot in 64-bit arithmetic: client
+                // coordinates are arbitrary int32 and may not survive scaling
+                // or the crop offset in 32 bits.
+                auto add = [&](int64_t rx, int64_t ry, int64_t rw, int64_t rh) {
+                    int64_t x1 = std::max<int64_t>(rx - cx, 0);
+                    int64_t y1 = std::max<int64_t>(ry - cy, 0);
+                    int64_t x2 = std::min<int64_t>(rx - cx + rw, cw);
+                    int64_t y2 = std::min<int64_t>(ry - cy + rh, ch);
+                    if (x2 > x1 && y2 > y1)
+                        pixman_region32_union_rect(&damage, &damage, (int)x1, (int)y1,
+                                                   (unsigned)(x2 - x1), (unsigned)(y2 - y1));
+                };
+                for (const auto &r : cur.damage) add(r.x, r.y, r.w, r.h);
+                // Surface coordinates -> buffer coordinates
+                const int64_t sc = cur.buffer_scale;
+                for (const auto &r : cur.surface_damage)
+                    add((int64_t)r.x * sc, (int64_t)r.y * sc, (int64_t)r.w * sc, (int64_t)r.h * sc);
             }
 
             // Release the buffer back to the client immediately
@@ -183,14 +220,25 @@ static void surface_commit(wl_client *, wl_resource *res)
     }
 }
 
-static void surface_set_buffer_transform(wl_client *, wl_resource *, int32_t) {}
-static void surface_set_buffer_scale(wl_client *, wl_resource *, int32_t) {}
+static void surface_set_buffer_transform(wl_client *, wl_resource *res, int32_t transform)
+{
+    auto *d                     = (xwm_surface_data *)wl_resource_get_user_data(res);
+    d->pending.buffer_transform = transform;
+}
+static void surface_set_buffer_scale(wl_client *, wl_resource *res, int32_t scale)
+{
+    if (scale < 1) {
+        wl_resource_post_error(res, WL_SURFACE_ERROR_INVALID_SCALE, "buffer scale must be >= 1");
+        return;
+    }
+    auto *d                 = (xwm_surface_data *)wl_resource_get_user_data(res);
+    d->pending.buffer_scale = scale;
+}
 static void surface_damage_buffer(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w,
                                   int32_t h)
 {
-    // Same as surface_damage for our purposes
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
-    d->pending.damage.push_back({x, y, w, h});
+    add_damage(d->pending, d->pending.damage, x, y, w, h);
 }
 
 // wl_surface version 5: offset replaces the x,y args on attach

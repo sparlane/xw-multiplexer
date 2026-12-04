@@ -2,8 +2,10 @@
 #include <string.h>
 #include <zlib.h>
 
-// Largest surface either side will handle (matches the viewer's limit).
+// Largest surface either side will handle (matches the viewer's limit), and a
+// cap on its area so one frame can't demand more than 256 MiB of pixels.
 static constexpr uint32_t MAX_DIMENSION = 16384;
+static constexpr uint64_t MAX_PIXELS    = (uint64_t)64 * 1024 * 1024;
 
 static size_t covered_bytes(uint32_t width, uint32_t height, const std::vector<xwm_rect> &rects)
 {
@@ -119,6 +121,7 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     memcpy(&fr, payload, sizeof(fr));
     if (fr.width == 0 || fr.height == 0 || fr.width > MAX_DIMENSION || fr.height > MAX_DIMENSION)
         return fail(error, "bad frame dimensions");
+    if ((uint64_t)fr.width * fr.height > MAX_PIXELS) return fail(error, "frame too large");
     if (fr.num_rects > fr.width * (size_t)fr.height) return fail(error, "too many rects");
 
     const size_t rects_len = (size_t)fr.num_rects * sizeof(xwm_rect);
@@ -165,7 +168,10 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
         fb.width  = fr.width;
         fb.height = fr.height;
         fb.format = fr.format;
-        fb.pixels.assign(src, src + expected);
+        if (!inflated.empty())
+            fb.pixels = std::move(inflated); // no second full-size copy
+        else
+            fb.pixels.assign(src, src + expected);
     } else {
         const size_t stride = (size_t)fb.width * 4;
         for (const auto &r : rects) {

@@ -205,6 +205,10 @@ static void test_rejects()
         m                = full;
         hdr_of(m)->width = 100000;
         expect_reject("huge width", m, fb);
+        m                 = full;
+        hdr_of(m)->width  = 16384; // each dimension allowed, the area is not
+        hdr_of(m)->height = 16384;
+        expect_reject("area over the pixel cap", m, fb);
         m                    = upd;
         hdr_of(m)->num_rects = 0xFFFFFFFFu;
         expect_reject("absurd rect count", m, fb);
