@@ -84,6 +84,7 @@ void picker_refresh(Picker *p)
 
     // Collect and sort pending surfaces
     std::vector<std::pair<uint32_t, const PendingSurface *>> pends;
+    pends.reserve(p->impl->pending_surfaces.size());
     for (auto &[id, ps] : p->impl->pending_surfaces) pends.push_back({id, &ps});
     std::sort(pends.begin(), pends.end());
 
@@ -160,7 +161,7 @@ static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
     // Read what is available without blocking (bounded per wakeup so a large
     // frame arriving slowly doesn't freeze the UI), then dispatch every
     // complete message.  Partial messages stay buffered for the next wakeup.
-    bool alive = impl->conn->read_available(8 * 1024 * 1024);
+    bool alive = impl->conn->read_available((size_t)8 * 1024 * 1024);
 
     // Reject oversized payloads before buffering — prevents OOM from malformed messages
     static constexpr uint32_t MAX_PAYLOAD_SIZE = 64 * 1024 * 1024; // 64 MiB

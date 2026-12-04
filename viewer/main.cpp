@@ -6,6 +6,9 @@
 #include <iostream>
 #include <cstring>
 #include <cstdlib>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
 #include <unistd.h>
 #include <dirent.h>
 #include <vector>
@@ -27,7 +30,15 @@ int main(int argc, char *argv[])
         } else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
             filter_pattern = argv[++i];
         } else if (strcmp(argv[i], "--surface") == 0 && i + 1 < argc) {
-            filter_ids.push_back((uint32_t)atoi(argv[++i]));
+            const char *arg  = argv[++i];
+            char       *end  = nullptr;
+            errno            = 0;
+            unsigned long id = strtoul(arg, &end, 10);
+            if (arg[0] < '0' || arg[0] > '9' || *end != '\0' || errno != 0 || id > UINT32_MAX) {
+                fprintf(stderr, "xw-view: invalid --surface id '%s'\n", arg);
+                return 1;
+            }
+            filter_ids.push_back((uint32_t)id);
         }
     }
 

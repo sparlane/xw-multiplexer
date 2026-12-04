@@ -147,7 +147,7 @@ int main(void)
 
     /* Create a 64x64 ARGB8888 buffer (solid green) */
     const int width = 64, height = 64, stride = width * 4;
-    size_t    size = (size_t)(stride * height);
+    size_t    size = (size_t)stride * height;
     int       fd   = create_shm_fd(size);
     if (fd < 0) {
         fprintf(stderr, "FAIL: create_shm_fd: %s\n", strerror(errno));

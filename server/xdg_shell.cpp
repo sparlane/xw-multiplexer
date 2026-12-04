@@ -215,7 +215,7 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surfa
     xdg_d->configured = true;
 }
 
-static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t serial)
+static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t /*serial*/)
 {
     auto *d   = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     d->moving = true;
@@ -223,7 +223,7 @@ static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t
     if (d->xdg_surface_res) broadcast_surface_move(d->xdg_surface_res);
 }
 
-static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *, uint32_t serial,
+static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *, uint32_t /*serial*/,
                             uint32_t edges)
 {
     auto *d         = (xdg_toplevel_data *)wl_resource_get_user_data(res);
@@ -640,7 +640,7 @@ static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res, int32
               << std::endl;
 }
 
-static void xdg_surface_ack_configure(wl_client *, wl_resource *res, uint32_t serial)
+static void xdg_surface_ack_configure(wl_client *, wl_resource * /*res*/, uint32_t serial)
 {
     std::cout << "xdg_surface.ack_configure serial=" << serial << std::endl;
 }

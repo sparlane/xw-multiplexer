@@ -90,7 +90,7 @@ static void surface_commit(wl_client *, wl_resource *res)
             int32_t  h      = wl_shm_buffer_get_height(shm);
             uint32_t fmt    = wl_shm_buffer_get_format(shm);
             int32_t  stride = wl_shm_buffer_get_stride(shm);
-            size_t   nbytes = stride * h;
+            size_t   nbytes = (size_t)stride * (size_t)h;
 
             wl_shm_buffer_begin_access(shm);
             const void *data = wl_shm_buffer_get_data(shm);
@@ -110,8 +110,9 @@ static void surface_commit(wl_client *, wl_resource *res)
                 if (cw > 0 && ch > 0 && (cx > 0 || cy > 0 || cw < w || ch < h)) {
                     std::vector<uint8_t> cropped((size_t)cw * ch * 4);
                     for (int32_t row = 0; row < ch; ++row) {
-                        const uint8_t *src_row = d->snapshot.data() + (cy + row) * stride + cx * 4;
-                        memcpy(cropped.data() + row * cw * 4, src_row, (size_t)cw * 4);
+                        const uint8_t *src_row =
+                            d->snapshot.data() + (ptrdiff_t)(cy + row) * stride + (ptrdiff_t)cx * 4;
+                        memcpy(cropped.data() + (size_t)row * cw * 4, src_row, (size_t)cw * 4);
                     }
                     d->snapshot        = std::move(cropped);
                     d->snapshot_width  = cw;
@@ -242,7 +243,7 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
     std::cout << "compositor: create_surface" << std::endl;
 }
 
-static void compositor_create_region(wl_client *client, wl_resource *res, uint32_t id)
+static void compositor_create_region(wl_client *client, wl_resource * /*res*/, uint32_t id)
 {
     auto *d = (xwm_region_data *)calloc(1, sizeof(xwm_region_data));
     auto *r = wl_resource_create(client, &wl_region_interface, 1, id);
@@ -335,7 +336,7 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
 }
 
 static const struct wl_subcompositor_interface subcompositor_implementation = {
-    .destroy = [](wl_client *client, wl_resource *resource) { wl_resource_destroy(resource); },
+    .destroy        = [](wl_client *, wl_resource *resource) { wl_resource_destroy(resource); },
     .get_subsurface = subcompositor_get_subsurface,
 };
 

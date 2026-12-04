@@ -271,7 +271,7 @@ static int run_child(void)
 
     /* Create and commit a buffer */
     const int W = 64, H = 64, stride = W * 4;
-    size_t    sz  = (size_t)(stride * H);
+    size_t    sz  = (size_t)stride * H;
     int       bfd = create_shm_fd(sz);
     if (bfd < 0) {
         fprintf(stderr, "child: create_shm_fd failed\n");

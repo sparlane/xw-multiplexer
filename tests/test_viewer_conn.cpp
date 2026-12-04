@@ -47,9 +47,9 @@ int main()
         size_t   chunk;
     };
     const Spec specs[] = {
-        {0x01, 68, 1, 3},                   // header split 3+3+2...
-        {0x12, 3 * 1024 * 1024, 2, 100003}, // big, uneven chunks
-        {0x13, 0, 3, 1},                    // empty payload, 1-byte writes
+        {0x01, 68, 1, 3},                           // header split 3+3+2...
+        {0x12, (size_t)3 * 1024 * 1024, 2, 100003}, // big, uneven chunks
+        {0x13, 0, 3, 1},                            // empty payload, 1-byte writes
         {0x14, 260, 4, 4096},
     };
     const size_t nspec = sizeof(specs) / sizeof(specs[0]);
@@ -94,8 +94,8 @@ int main()
             fail = 1;
             break;
         }
-        bool                 alive = conn.read_available(64 * 1024); // small cap: partial reads
-        xwm_msg_header       h;
+        bool           alive = conn.read_available((size_t)64 * 1024); // small cap: partial reads
+        xwm_msg_header h;
         std::vector<uint8_t> payload;
         int                  r;
         while ((r = conn.next_message(&h, &payload, 16 * 1024 * 1024)) > 0) {
@@ -114,7 +114,8 @@ int main()
             memcpy(&wh, want.data(), sizeof(wh));
             if (h.msg_type != wh.msg_type || h.payload_length != wh.payload_length ||
                 payload.size() != wh.payload_length ||
-                memcmp(payload.data(), want.data() + sizeof(wh), payload.size()) != 0) {
+                (!payload.empty() &&
+                 memcmp(payload.data(), want.data() + sizeof(wh), payload.size()) != 0)) {
                 fprintf(stderr, "message %zu mismatch (type %u len %u)\n", expect_idx, h.msg_type,
                         h.payload_length);
                 fail = 1;
@@ -132,7 +133,7 @@ int main()
     for (int i = 0; i < 100 && !saw_eof; i++) {
         struct pollfd p = {sv[0], POLLIN, 0};
         poll(&p, 1, 50);
-        if (!conn.read_available(64 * 1024)) saw_eof = true;
+        if (!conn.read_available((size_t)64 * 1024)) saw_eof = true;
     }
 
     int st = 0;

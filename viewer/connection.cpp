@@ -45,7 +45,7 @@ bool ViewerConnection::read_available(size_t max_bytes)
 
     size_t total = 0;
     while (total < max_bytes) {
-        size_t chunk = 256 * 1024;
+        size_t chunk = (size_t)256 * 1024;
         if (chunk > max_bytes - total) chunk = max_bytes - total;
         size_t old = inbuf_.size();
         inbuf_.resize(old + chunk);
@@ -81,7 +81,7 @@ int ViewerConnection::next_message(xwm_msg_header *hdr, std::vector<uint8_t> *pa
     // Release memory once a large message has been fully consumed.
     if (inoff_ == inbuf_.size()) {
         inoff_ = 0;
-        if (inbuf_.capacity() > 4 * 1024 * 1024)
+        if (inbuf_.capacity() > (size_t)4 * 1024 * 1024)
             std::vector<uint8_t>().swap(inbuf_);
         else
             inbuf_.clear();

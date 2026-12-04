@@ -18,8 +18,8 @@
 struct PointerState; // forward declaration — defined below
 
 struct InputState {
-    ViewerDisplayImpl  *impl;
-    ViewerConnection   *conn;
+    ViewerDisplayImpl  *impl               = nullptr;
+    ViewerConnection   *conn               = nullptr;
     struct wl_seat     *seat               = nullptr;
     struct wl_keyboard *keyboard           = nullptr;
     struct wl_pointer  *pointer            = nullptr;
@@ -307,7 +307,7 @@ static const struct wl_seat_listener seat_listener = {
 bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
 {
     // impl->display must already be connected and roundtripped
-    auto *in = new InputState{};
+    auto *in = new InputState();
     in->impl = impl;
     in->conn = conn;
 
