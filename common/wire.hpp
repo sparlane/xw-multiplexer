@@ -289,9 +289,3 @@ static inline bool xwm_send(int fd, xwm_msg_type type,
     if (len > 0 && !write_all(fd, payload, len)) return false;
     return true;
 }
-
-static inline bool xwm_recv_header(int fd, xwm_msg_header *hdr)
-{
-    ssize_t n = read(fd, hdr, sizeof(*hdr));
-    return n == (ssize_t)sizeof(*hdr);
-}

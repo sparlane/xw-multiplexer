@@ -124,6 +124,20 @@ tests/test_input: tests/test_input.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 tests/test_pointer: tests/test_pointer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
+tests/test_slow_viewer: tests/test_slow_viewer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
+	$(CC) -O0 -g -Wall -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+
+tests/test_clipboard_large: tests/test_clipboard_large.c
+	$(CC) -O0 -g -Wall $(CFLAGS_CLIENT) $< -o $@ $(LIBS_CLIENT)
+
+TEST_BINS := tests/test_client tests/test_viewer_connect \
+             tests/test_titled_client tests/test_viewer_lifecycle \
+             tests/test_viewer_multi tests/test_input tests/test_pointer \
+             tests/test_slow_viewer tests/test_clipboard_large
+
+# Viewer socket lives in $XDG_RUNTIME_DIR (the server falls back to /tmp)
+RUNTIME_DIR = $${XDG_RUNTIME_DIR:-/tmp}
+
 # Smoke tests:
 #  test1: app commits buffer, server reads pixels correctly
 #  test2: viewer connects, app commits frame, viewer receives it
@@ -131,11 +145,11 @@ tests/test_pointer: tests/test_pointer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 #  test4: two viewers both receive frames
 #  test5: keyboard input forwarded from viewer to Wayland client
 #  test6: pointer button input forwarded from viewer to Wayland client
-check: xw-server tests/test_client tests/test_viewer_connect \
-       tests/test_titled_client tests/test_viewer_lifecycle \
-       tests/test_viewer_multi tests/test_input tests/test_pointer
+#  test7: a viewer that never reads does not stall the app or other viewers
+#  test8: a large clipboard payload split across many writes is reassembled
+check: xw-server $(TEST_BINS)
 	@SOCK=xwm-test-$$$$; \
-	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
+	VSOCK=$(RUNTIME_DIR)/xwm-$$SOCK.viewer.sock; \
 	./xw-server --socket $$SOCK & SPID=$$!; \
 	sleep 0.4; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
@@ -156,19 +170,22 @@ check: xw-server tests/test_client tests/test_viewer_connect \
 	RESULT5=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
 	RESULT6=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_slow_viewer $$VSOCK; \
+	RESULT7=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
+	RESULT8=$$?; \
 	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
-	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] || exit 1
+	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
+	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] || exit 1
 
 # Leak-check: rebuild server+viewer with LSan, run full test sequence, kill
 # cleanly, verify exit code 0 (LSan exits 23 if any heap leak is detected).
 # The viewer check requires a real Wayland compositor (WAYLAND_DISPLAY set);
 # it is skipped automatically when running headless.
-leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_connect \
-            tests/test_titled_client tests/test_viewer_lifecycle \
-            tests/test_viewer_multi tests/test_input tests/test_pointer
+leak-check: xw-server-lsan xw-view-lsan $(TEST_BINS)
 	@SOCK=xwm-leak-$$$$; \
-	VSOCK=/run/user/$$(id -u)/xwm-$$SOCK.viewer.sock; \
+	VSOCK=$(RUNTIME_DIR)/xwm-$$SOCK.viewer.sock; \
 	LSAN_OPTIONS=exitcode=23:leak_check_at_exit=1 \
 	  ./xw-server-lsan --socket $$SOCK & SPID=$$!; \
 	sleep 0.4; \
@@ -190,6 +207,10 @@ leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_conn
 	RESULT5=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
 	RESULT6=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_slow_viewer $$VSOCK; \
+	RESULT7=$$?; \
+	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
+	RESULT8=$$?; \
 	VIEWLEAK=0; \
 	if [ -n "$$WAYLAND_DISPLAY" ]; then \
 	  LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
@@ -211,8 +232,9 @@ leak-check: xw-server-lsan xw-view-lsan tests/test_client tests/test_viewer_conn
 	kill -TERM $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; SLEAK=$$?; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
 	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
+	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] \
 	  && [ $$SLEAK -eq 0 ] && [ $$VIEWLEAK -eq 0 ] \
-	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
+	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6/$$RESULT7/$$RESULT8 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
 	echo "leak-check: PASS"
 
 clean:
@@ -226,6 +248,8 @@ clean:
 	      tests/test_viewer_multi \
 	      tests/test_input \
 	      tests/test_pointer \
+	      tests/test_slow_viewer \
+	      tests/test_clipboard_large \
 	      $(GEN_C) $(GEN_H)
 
 .PHONY: all check leak-check clean
