@@ -78,7 +78,7 @@ static void test_round_trips()
 
         std::vector<uint8_t> msg;
         xwm_framebuffer      fb;
-        xwm_encode_frame(msg, 0, 7, w, h, 1, img.data(), {}, opt);
+        xwm_encode_frame(msg, 0, 7, w, h, 1, 1, img.data(), {}, opt);
         std::vector<xwm_rect> got;
         CHECK(apply_msg(fb, msg, &got), "full frame %ux%u rejected", w, h);
         CHECK(got.empty(), "full frame reported rects");
@@ -94,7 +94,7 @@ static void test_round_trips()
                 paint(img, w, h, r, noisy);
                 rects.push_back(r);
             }
-            xwm_encode_frame(msg, 8, 7, w, h, 1, img.data(), rects, opt);
+            xwm_encode_frame(msg, 8, 7, w, h, 1, 1, img.data(), rects, opt);
             const char *err = nullptr;
             CHECK(xwm_apply_frame(fb, msg.data() + 8, msg.size() - 8, &got, &err),
                   "rect update rejected: %s", err ? err : "?");
@@ -114,7 +114,7 @@ static void test_compression_choice()
     std::vector<uint8_t> msg;
     xwm_frame            fr;
 
-    xwm_encode_frame(msg, 0, 1, w, h, 1, flat.data(), {}, {});
+    xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {}, {});
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_ZLIB, "flat frame not compressed");
     CHECK(fr.pixel_data_bytes * 50 < w * h * 4, "flat frame compressed only to %u bytes",
@@ -125,22 +125,22 @@ static void test_compression_choice()
     const uint32_t       nw = 320, nh = 240;
     std::vector<uint8_t> big_noise((size_t)nw * nh * 4);
     paint(big_noise, nw, nh, {0, 0, nw, nh}, true);
-    xwm_encode_frame(msg, 0, 1, nw, nh, 1, big_noise.data(), {}, {});
+    xwm_encode_frame(msg, 0, 1, nw, nh, 1, 1, big_noise.data(), {}, {});
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_RAW, "noise frame should fall back to RAW");
 
     xwm_encode_options off;
     off.compress = false;
-    xwm_encode_frame(msg, 0, 1, w, h, 1, flat.data(), {}, off);
+    xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {}, off);
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_RAW, "compress=false still compressed");
 
     xwm_encode_options capped;
     capped.compress_max_bytes = 1000;
-    xwm_encode_frame(msg, 0, 1, w, h, 1, flat.data(), {}, capped);
+    xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {}, capped);
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_RAW, "update above compress_max_bytes was compressed");
-    xwm_encode_frame(msg, 0, 1, w, h, 1, flat.data(), {{0, 0, 10, 10}}, capped);
+    xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {{0, 0, 10, 10}}, capped);
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_ZLIB, "small update under the cap not compressed");
 }
@@ -152,12 +152,12 @@ static void test_rejects()
     paint(img, w, h, {0, 0, w, h}, false);
     xwm_framebuffer      fb;
     std::vector<uint8_t> full;
-    xwm_encode_frame(full, 0, 3, w, h, 1, img.data(), {}, {});
+    xwm_encode_frame(full, 0, 3, w, h, 1, 1, img.data(), {}, {});
     CHECK(apply_msg(fb, full), "baseline full frame rejected");
     const xwm_framebuffer before = fb;
 
     std::vector<uint8_t> upd;
-    xwm_encode_frame(upd, 0, 3, w, h, 1, img.data(), {{4, 4, 8, 8}}, {});
+    xwm_encode_frame(upd, 0, 3, w, h, 1, 1, img.data(), {{4, 4, 8, 8}}, {});
 
     auto expect_reject = [&](const char *what, std::vector<uint8_t> m, xwm_framebuffer target) {
         xwm_framebuffer copy = target;
@@ -179,8 +179,8 @@ static void test_rejects()
     expect_reject("rect update with no framebuffer", upd, xwm_framebuffer{});
     {
         std::vector<uint8_t> m;
-        xwm_encode_frame(m, 0, 3, w, h + 1, 1, std::vector<uint8_t>((size_t)w * (h + 1) * 4).data(),
-                         {{0, 0, 1, 1}}, {});
+        xwm_encode_frame(m, 0, 3, w, h + 1, 1, 1,
+                         std::vector<uint8_t>((size_t)w * (h + 1) * 4).data(), {{0, 0, 1, 1}}, {});
         expect_reject("rect update with size mismatch", m, fb);
         std::vector<uint8_t> m2 = upd;
         hdr_of(m2)->format      = 0;
@@ -217,7 +217,7 @@ static void test_rejects()
         xwm_encode_options raw;
         raw.compress = false;
         std::vector<uint8_t> m;
-        xwm_encode_frame(m, 0, 3, w, h, 1, img.data(), {}, raw);
+        xwm_encode_frame(m, 0, 3, w, h, 1, 1, img.data(), {}, raw);
         hdr_of(m)->pixel_data_bytes -= 4;
         expect_reject("raw size mismatch", m, fb);
     }
@@ -229,6 +229,24 @@ static void test_rejects()
         expect_reject("corrupt zlib", m, fb);
     }
     CHECK(fb.pixels == before.pixels, "framebuffer changed by rejected frames");
+
+    // Buffer scale: out-of-range values are rejected; a rect update must match
+    // the framebuffer's scale; a full frame sets it.
+    {
+        std::vector<uint8_t> m  = full;
+        hdr_of(m)->buffer_scale = 0;
+        expect_reject("buffer scale 0", m, fb);
+        hdr_of(m)->buffer_scale = XWM_MAX_BUFFER_SCALE + 1;
+        expect_reject("buffer scale too large", m, fb);
+        m                       = upd;
+        hdr_of(m)->buffer_scale = 2;
+        expect_reject("rect update with a different scale", m, fb);
+        xwm_framebuffer scaled;
+        xwm_encode_frame(m, 0, 3, w, h, 1, 2, img.data(), {}, {});
+        CHECK(apply_msg(scaled, m) && scaled.scale == 2, "full frame did not set scale 2");
+        xwm_encode_frame(m, 0, 3, w, h, 1, 2, img.data(), {{4, 4, 8, 8}}, {});
+        CHECK(apply_msg(scaled, m), "rect update at matching scale 2 rejected");
+    }
 
     // The alias XWM_ENC_DIRTY is accepted like ZLIB.
     std::vector<uint8_t> alias = upd;

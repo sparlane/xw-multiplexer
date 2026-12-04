@@ -14,11 +14,11 @@
 // Keyboard
 // ---------------------------------------------------------------------------
 
-static int create_keymap_fd(size_t *size_out)
+// The built-in keymap until a viewer reports its own.
+static std::string default_keymap()
 {
     struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (!ctx) return -1;
-
+    if (!ctx) return {};
     struct xkb_rule_names names = {
         .rules   = "evdev",
         .model   = "pc105",
@@ -27,43 +27,50 @@ static int create_keymap_fd(size_t *size_out)
         .options = "",
     };
     struct xkb_keymap *km = xkb_keymap_new_from_names(ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if (!km) {
-        xkb_context_unref(ctx);
-        return -1;
+    std::string        out;
+    if (km) {
+        if (char *str = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1)) {
+            out = str;
+            free(str);
+        }
+        xkb_keymap_unref(km);
     }
-
-    char *km_str = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1);
-    xkb_keymap_unref(km);
     xkb_context_unref(ctx);
-    if (!km_str) return -1;
+    return out;
+}
 
-    size_t len = strlen(km_str) + 1;
-    *size_out  = len;
-
-    int fd = memfd_create("xwm-keymap", MFD_CLOEXEC);
-    if (fd < 0) {
-        free(km_str);
-        return -1;
-    }
-
-    if (ftruncate(fd, len) < 0) {
+// A sealed-size memfd holding the keymap text plus its NUL.
+static int create_keymap_fd(const std::string &keymap, size_t *size_out)
+{
+    if (keymap.empty()) return -1;
+    size_t len = keymap.size() + 1;
+    int    fd  = memfd_create("xwm-keymap", MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)len) < 0) {
         close(fd);
-        free(km_str);
         return -1;
     }
-
     void *ptr = mmap(nullptr, len, PROT_WRITE, MAP_SHARED, fd, 0);
     if (ptr == MAP_FAILED) {
         close(fd);
-        free(km_str);
         return -1;
     }
-
-    memcpy(ptr, km_str, len);
+    memcpy(ptr, keymap.c_str(), len);
     munmap(ptr, len);
-    free(km_str);
-
+    *size_out = len;
     return fd;
+}
+
+static void send_keymap(struct xwm_state *state, wl_resource *kbd)
+{
+    size_t size = 0;
+    int    fd   = create_keymap_fd(state->keymap, &size);
+    if (fd >= 0) {
+        wl_keyboard_send_keymap(kbd, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)size);
+        close(fd);
+    }
+    if (wl_resource_get_version(kbd) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
+        wl_keyboard_send_repeat_info(kbd, state->repeat_rate, state->repeat_delay);
 }
 
 static void keyboard_release(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -75,6 +82,7 @@ static const struct wl_keyboard_interface keyboard_implementation = {
 static void keyboard_resource_destroy(wl_resource *res)
 {
     struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    wl_list_remove(wl_resource_get_link(res));
     if (state && state->keyboard_resource == res) state->keyboard_resource = nullptr;
 }
 
@@ -154,17 +162,10 @@ static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t
     auto *res = wl_resource_create(client, &wl_keyboard_interface,
                                    std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
     wl_resource_set_implementation(res, &keyboard_implementation, state, keyboard_resource_destroy);
+    wl_list_insert(&state->keyboard_resources, wl_resource_get_link(res));
     state->keyboard_resource = res;
 
-    size_t km_size = 0;
-    int    km_fd   = create_keymap_fd(&km_size);
-    if (km_fd >= 0) {
-        wl_keyboard_send_keymap(res, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, km_fd, km_size);
-        close(km_fd);
-    }
-
-    // Send repeat info (no repeat initially)
-    if (wl_resource_get_version(res) >= 4) wl_keyboard_send_repeat_info(res, 25, 600);
+    send_keymap(state, res);
 }
 
 static void seat_get_touch(wl_client *, wl_resource *, uint32_t) {}
@@ -203,6 +204,8 @@ static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t 
 void seat_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->cursor_surface_listener.link);
+    wl_list_init(&state->keyboard_resources);
+    state->keymap      = default_keymap();
     state->seat_global = wl_global_create(state->display, &wl_seat_interface, 9, state, seat_bind);
 }
 
@@ -294,4 +297,41 @@ void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surfac
     wl_array_init(&empty);
     wl_keyboard_send_enter(state->keyboard_resource, serial, surface, &empty);
     wl_array_release(&empty);
+}
+std::string seat_normalize_keymap(const char *text)
+{
+    // Compile it: never hand apps a keymap xkbcommon can't parse.  The
+    // re-serialised form is what apps get.
+    struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!ctx) return {};
+    struct xkb_keymap *km = xkb_keymap_new_from_string(ctx, text, XKB_KEYMAP_FORMAT_TEXT_V1,
+                                                       XKB_KEYMAP_COMPILE_NO_FLAGS);
+    std::string        normalized;
+    if (km) {
+        if (char *str = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1)) {
+            normalized = str;
+            free(str);
+        }
+        xkb_keymap_unref(km);
+    }
+    xkb_context_unref(ctx);
+    return normalized;
+}
+
+void seat_set_keymap(struct xwm_state *state, const std::string &keymap, int32_t repeat_rate,
+                     int32_t repeat_delay)
+{
+    repeat_rate  = std::max(repeat_rate, 0);
+    repeat_delay = std::max(repeat_delay, 0);
+    if (keymap.empty() || (keymap == state->keymap && repeat_rate == state->repeat_rate &&
+                           repeat_delay == state->repeat_delay))
+        return;
+    state->keymap       = keymap;
+    state->repeat_rate  = repeat_rate;
+    state->repeat_delay = repeat_delay;
+
+    wl_resource *kbd;
+    wl_resource_for_each(kbd, &state->keyboard_resources) send_keymap(state, kbd);
+    std::cout << "seat: keymap updated (" << state->keymap.size() << " bytes, repeat "
+              << repeat_rate << "/s after " << repeat_delay << "ms)\n";
 }

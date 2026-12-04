@@ -8,4 +8,8 @@ struct xwm_state;
 void xdg_shell_global_create(struct xwm_state *state);
 void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surface_configure *msg);
 // Send popup_done to the grabbed popup if clicked_surface_id is outside it
+// The output changed: send each configured toplevel new bounds (and its last
+// configure again).
+void xdg_shell_output_changed(struct xwm_state *state);
+
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id);

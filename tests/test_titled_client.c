@@ -66,9 +66,25 @@ static void toplevel_close(void *data, struct xdg_toplevel *tl)
     (void)data;
     (void)tl;
 }
+// Bound at xdg_wm_base v6: every event up to v6 needs a handler.
+static void toplevel_configure_bounds(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h)
+{
+    (void)data;
+    (void)tl;
+    (void)w;
+    (void)h;
+}
+static void toplevel_wm_capabilities(void *data, struct xdg_toplevel *tl, struct wl_array *caps)
+{
+    (void)data;
+    (void)tl;
+    (void)caps;
+}
 static const struct xdg_toplevel_listener toplevel_listener = {
-    .configure = toplevel_configure,
-    .close     = toplevel_close,
+    .configure        = toplevel_configure,
+    .close            = toplevel_close,
+    .configure_bounds = toplevel_configure_bounds,
+    .wm_capabilities  = toplevel_wm_capabilities,
 };
 
 static void frame_callback_done(void *data, struct wl_callback *cb, uint32_t time)

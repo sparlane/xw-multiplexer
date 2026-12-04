@@ -84,6 +84,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_clipboard_large "$vsock"
 check test_clipboard_large $?
 WAYLAND_DISPLAY=$sock ./tests/test_frame_damage "$vsock"
 check test_frame_damage $?
+WAYLAND_DISPLAY=$sock ./tests/test_primary_env "$vsock"
+check test_primary_env $?
 "$conn_test"
 check test_viewer_conn $?
 ./tests/test_frame_codec

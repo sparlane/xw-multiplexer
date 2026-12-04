@@ -13,19 +13,22 @@
  * zlib-deflated; with XWM_ENC_RAW it is sent as is.
  *
  * A rect update is only valid against a framebuffer of the same width,
- * height and format; the server sends a full frame first and on any size
- * or format change.
+ * height, format and buffer scale; the server sends a full frame first and
+ * whenever any of those change.  buffer_scale must be 1..XWM_MAX_BUFFER_SCALE.
  */
 #include "wire.hpp"
 #include <stddef.h>
 #include <stdint.h>
 #include <vector>
 
+static constexpr uint32_t XWM_MAX_BUFFER_SCALE = 8;
+
 struct xwm_framebuffer {
     uint32_t             width  = 0;
     uint32_t             height = 0;
     uint32_t             format = 0;
-    std::vector<uint8_t> pixels; // width*height*4, tightly packed
+    uint32_t             scale  = 1; // buffer scale: pixels per logical unit
+    std::vector<uint8_t> pixels;     // width*height*4, tightly packed
 };
 
 struct xwm_encode_options {
@@ -41,11 +44,12 @@ struct xwm_encode_options {
 // surface, tightly packed.  Empty `rects` sends the full surface; rects must
 // lie within the surface.
 void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
-                      uint32_t height, uint32_t format, const uint8_t *pixels,
-                      const std::vector<xwm_rect> &rects, const xwm_encode_options &opt);
+                      uint32_t height, uint32_t format, uint32_t buffer_scale,
+                      const uint8_t *pixels, const std::vector<xwm_rect> &rects,
+                      const xwm_encode_options &opt);
 
 // Apply a FRAME payload to fb.  A full frame (re)initialises fb; a rect update
-// requires fb to already match the frame's size and format.  On success,
+// requires fb to already match the frame's size, format and buffer scale.  On success,
 // fills *rects (if non-null) with the updated rects (empty = whole surface).
 // Returns false, leaving fb unchanged, if the payload is malformed or
 // doesn't apply; *error (if non-null) then says why.

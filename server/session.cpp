@@ -4,6 +4,7 @@
 #include "seat.hpp"
 #include "xdg_shell.hpp"
 #include "data_device.hpp"
+#include "output.hpp"
 #include "../common/wire.hpp"
 #include "../common/frame_codec.hpp"
 #include "../xdg-shell-server.h"
@@ -41,6 +42,9 @@ static constexpr uint32_t MAX_INBOUND_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
 // whose incomplete message pushes the total past this is disconnected.
 static constexpr size_t MAX_INBOUND_TOTAL = (size_t)64 * 1024 * 1024; // 64 MiB
 
+// Largest keymap a viewer may send (real ones are tens of KiB).
+static constexpr uint32_t MAX_KEYMAP_BYTES = 1024 * 1024;
+
 // SEL_INCOMING sanity limits.
 static constexpr uint32_t MAX_SEL_MIMES       = 64;
 static constexpr size_t   MAX_SEL_OFFER_BYTES = (size_t)64 * 1024;
@@ -77,10 +81,10 @@ struct out_msg {
 
 // What one viewer has of one surface.
 struct viewer_surface {
-    pixman_region32_t dirty;                             // changed since the last FRAME was encoded
-    bool              full   = true;                     // next FRAME must be a full frame
-    bool              queued = false;                    // a placeholder FRAME entry is in outq
-    uint32_t          width = 0, height = 0, format = 0; // as last sent
+    pixman_region32_t dirty;          // changed since the last FRAME was encoded
+    bool              full   = true;  // next FRAME must be a full frame
+    bool              queued = false; // a placeholder FRAME entry is in outq
+    uint32_t          width = 0, height = 0, format = 0, scale = 0; // as last sent
 
     viewer_surface() { pixman_region32_init(&dirty); }
     ~viewer_surface() { pixman_region32_fini(&dirty); }
@@ -102,6 +106,15 @@ struct viewer_conn {
     size_t               out_bytes = 0; // unsent bytes of encoded messages in outq
 
     std::map<uint32_t, viewer_surface> surfaces; // by surface id
+
+    // What this viewer reported about its real display; applied to the
+    // session while it is the primary viewer.
+    bool            has_output = false;
+    xwm_output_info output;
+    bool            has_keymap = false;
+    std::string     keymap;
+    int32_t         repeat_rate  = 0;
+    int32_t         repeat_delay = 0;
 };
 
 // Last FRAME encoded for a surface, reused when another viewer needs exactly
@@ -172,6 +185,20 @@ static viewer_conn *viewer_by_id(xwm_session *sess, uint64_t id)
 }
 
 // ---------------------------------------------------------------------------
+// The session's output and keymap follow the primary viewer.  Called whenever
+// the primary viewer changes or reports something new.  A primary viewer that
+// hasn't reported anything leaves the current settings alone.
+// ---------------------------------------------------------------------------
+static void apply_primary_env(xwm_session *sess)
+{
+    viewer_conn *v = primary_viewer(sess);
+    if (!v) return;
+    if (v->has_output && output_update(sess->state, v->output))
+        xdg_shell_output_changed(sess->state);
+    if (v->has_keymap) seat_set_keymap(sess->state, v->keymap, v->repeat_rate, v->repeat_delay);
+}
+
+// ---------------------------------------------------------------------------
 // Disconnect: closes the socket and frees buffers.  The viewer_conn object
 // stays in sess->viewers (marked dead) until reap_dead_viewers() runs from a
 // context where no callback can still hold a pointer to it.
@@ -205,6 +232,7 @@ static void viewer_disconnect(viewer_conn *v)
             if (!other->dead) {
                 other->is_primary = true;
                 std::cout << "session: promoted fd=" << other->fd << " to primary\n";
+                apply_primary_env(sess);
                 break;
             }
         }
@@ -434,11 +462,12 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
     const uint32_t w   = (uint32_t)surf->snapshot_width;
     const uint32_t h   = (uint32_t)surf->snapshot_height;
     const uint32_t fmt = surf->snapshot_format;
+    const uint32_t sc  = (uint32_t)surf->snapshot_scale;
 
     // Damage rects, unless this viewer needs (or would be better off with)
     // the whole surface.
     std::vector<xwm_rect> rects;
-    bool                  full = vs.full || vs.width != w || vs.height != h || vs.format != fmt;
+    bool full = vs.full || vs.width != w || vs.height != h || vs.format != fmt || vs.scale != sc;
     if (!full) {
         pixman_region32_intersect_rect(&vs.dirty, &vs.dirty, 0, 0, w, h);
         int                   n     = 0;
@@ -462,6 +491,7 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
     vs.width  = w;
     vs.height = h;
     vs.format = fmt;
+    vs.scale  = sc;
     pixman_region32_clear(&vs.dirty);
 
     // Another viewer may already have needed exactly this update.
@@ -473,7 +503,7 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
     }
 
     auto msg = std::make_shared<std::vector<uint8_t>>();
-    xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, surf->snapshot.data(),
+    xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, sc, surf->snapshot.data(),
                      rects, v->sess->frame_opts);
     const size_t payload = msg->size() - sizeof(xwm_msg_header);
     if (payload > UINT32_MAX) {
@@ -731,12 +761,64 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         std::cout << "session: fd=" << fd << " claimed primary\n";
         for (auto *other : sess->viewers) other->is_primary = false;
         v->is_primary = true;
+        apply_primary_env(sess);
     };
 
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_ATTACH_ACK:
         std::cout << "session: viewer ack fd=" << fd << std::endl;
         break;
+
+    case XWM_MSG_VIEWER_OUTPUT: {
+        if (size < sizeof(xwm_viewer_output)) break;
+        xwm_viewer_output o;
+        memcpy(&o, data, sizeof(o));
+        if (o.width < 1 || o.height < 1 || o.width > 16384 || o.height > 16384 || o.scale < 1 ||
+            o.scale > (int32_t)XWM_MAX_BUFFER_SCALE || o.refresh_mhz < 0 || o.phys_width_mm < 0 ||
+            o.phys_height_mm < 0) {
+            fprintf(stderr, "session: ignoring invalid VIEWER_OUTPUT from fd=%d\n", fd);
+            break;
+        }
+        o.make[sizeof(o.make) - 1]   = '\0';
+        o.model[sizeof(o.model) - 1] = '\0';
+        v->output.width              = o.width;
+        v->output.height             = o.height;
+        v->output.refresh_mhz        = o.refresh_mhz;
+        v->output.scale              = o.scale;
+        v->output.phys_width_mm      = o.phys_width_mm;
+        v->output.phys_height_mm     = o.phys_height_mm;
+        v->output.make               = o.make[0] ? o.make : "xwm";
+        v->output.model              = o.model[0] ? o.model : "virtual";
+        v->has_output                = true;
+        if (v->is_primary) apply_primary_env(sess);
+        break;
+    }
+
+    case XWM_MSG_VIEWER_KEYMAP: {
+        if (size < sizeof(xwm_viewer_keymap)) break;
+        xwm_viewer_keymap kh;
+        memcpy(&kh, data, sizeof(kh));
+        const char *text  = (const char *)(data + sizeof(kh));
+        size_t      avail = size - sizeof(kh);
+        if (kh.format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || kh.keymap_size == 0 ||
+            kh.keymap_size > avail || kh.keymap_size > MAX_KEYMAP_BYTES ||
+            text[kh.keymap_size - 1] != '\0') {
+            fprintf(stderr, "session: ignoring invalid VIEWER_KEYMAP from fd=%d\n", fd);
+            break;
+        }
+        // Validate now, so a bad keymap never replaces this viewer's last good one.
+        std::string normalized = seat_normalize_keymap(text);
+        if (normalized.empty()) {
+            fprintf(stderr, "session: VIEWER_KEYMAP from fd=%d does not compile, ignored\n", fd);
+            break;
+        }
+        v->keymap       = std::move(normalized);
+        v->repeat_rate  = kh.repeat_rate;
+        v->repeat_delay = kh.repeat_delay;
+        v->has_keymap   = true;
+        if (v->is_primary) apply_primary_env(sess);
+        break;
+    }
 
     case XWM_MSG_SURFACE_CONFIGURE: {
         if (!v->is_primary) break;
@@ -752,8 +834,13 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         if (size < sizeof(xwm_input_key)) break;
         xwm_input_key k;
         memcpy(&k, data, sizeof(k));
-        seat_send_key(sess->state, k.time_ms, k.key, k.state);
-        seat_send_modifiers(sess->state, k.mods_depressed, k.mods_latched, k.mods_locked, k.group);
+        // A key event carries no modifier state (the viewer sends modifier
+        // changes separately), so don't forward its zeroed mods fields.
+        if (k.key == XWM_KEY_MODIFIERS_ONLY)
+            seat_send_modifiers(sess->state, k.mods_depressed, k.mods_latched, k.mods_locked,
+                                k.group);
+        else
+            seat_send_key(sess->state, k.time_ms, k.key, k.state);
         break;
     }
 

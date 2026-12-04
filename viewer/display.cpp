@@ -104,6 +104,102 @@ static const struct xdg_toplevel_listener toplevel_listener = {
 };
 
 // ---------------------------------------------------------------------------
+// Real outputs: tell the server about the one our windows are on
+// ---------------------------------------------------------------------------
+void display_report_output(ViewerDisplayImpl *impl)
+{
+    ViewerOutput *o = impl->current_output;
+    if (!o) {
+        for (auto *cand : impl->outputs)
+            if (cand->done && cand->width > 0) {
+                o = cand;
+                break;
+            }
+    }
+    if (!o || !o->done || o->width <= 0 || o->height <= 0 || !impl->conn) return;
+
+    xwm_viewer_output msg{};
+    msg.width          = o->width;
+    msg.height         = o->height;
+    msg.refresh_mhz    = o->refresh_mhz;
+    msg.scale          = std::max(o->scale, 1);
+    msg.phys_width_mm  = o->phys_width_mm;
+    msg.phys_height_mm = o->phys_height_mm;
+    strncpy(msg.make, o->make.c_str(), sizeof(msg.make) - 1);
+    strncpy(msg.model, o->model.c_str(), sizeof(msg.model) - 1);
+    if (impl->output_sent && memcmp(&msg, &impl->last_output_sent, sizeof(msg)) == 0) return;
+    impl->last_output_sent = msg;
+    impl->output_sent      = true;
+    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_OUTPUT, &msg, sizeof(msg));
+    std::cout << "xw-view: reporting output " << msg.width << "x" << msg.height << " scale "
+              << msg.scale << "\n";
+}
+
+static void output_geometry(void *data, struct wl_output *, int32_t, int32_t, int32_t pw,
+                            int32_t ph, int32_t, const char *make, const char *model, int32_t)
+{
+    auto *o           = (ViewerOutput *)data;
+    o->phys_width_mm  = pw;
+    o->phys_height_mm = ph;
+    o->make           = make ? make : "";
+    o->model          = model ? model : "";
+}
+static void output_mode(void *data, struct wl_output *, uint32_t flags, int32_t w, int32_t h,
+                        int32_t refresh)
+{
+    auto *o = (ViewerOutput *)data;
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) return;
+    o->width       = w;
+    o->height      = h;
+    o->refresh_mhz = refresh;
+}
+static void output_done(void *data, struct wl_output *)
+{
+    auto *o = (ViewerOutput *)data;
+    o->done = true;
+    // Report if it's the output we follow (or we don't follow one yet).
+    if (!o->impl->current_output || o->impl->current_output == o) display_report_output(o->impl);
+}
+static void output_scale(void *data, struct wl_output *, int32_t factor)
+{
+    ((ViewerOutput *)data)->scale = factor;
+}
+static void output_name(void *, struct wl_output *, const char *) {}
+static void output_description(void *, struct wl_output *, const char *) {}
+static const struct wl_output_listener output_listener = {
+    .geometry    = output_geometry,
+    .mode        = output_mode,
+    .done        = output_done,
+    .scale       = output_scale,
+    .name        = output_name,
+    .description = output_description,
+};
+
+static ViewerOutput *find_output(ViewerDisplayImpl *impl, struct wl_output *wo)
+{
+    for (auto *o : impl->outputs)
+        if (o->output == wo) return o;
+    return nullptr;
+}
+
+// Viewer windows: follow the output they are on.
+static void vs_surface_enter(void *data, struct wl_surface *, struct wl_output *wo)
+{
+    auto *impl = (ViewerDisplayImpl *)data;
+    if (ViewerOutput *o = find_output(impl, wo)) {
+        impl->current_output = o;
+        display_report_output(impl);
+    }
+}
+static void vs_surface_leave(void *, struct wl_surface *, struct wl_output *) {}
+static const struct wl_surface_listener vs_surface_listener = {
+    .enter                      = vs_surface_enter,
+    .leave                      = vs_surface_leave,
+    .preferred_buffer_scale     = nullptr,
+    .preferred_buffer_transform = nullptr,
+};
+
+// ---------------------------------------------------------------------------
 // Registry listener
 // ---------------------------------------------------------------------------
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface,
@@ -125,9 +221,33 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         impl->data_device_manager = (wl_data_device_manager *)wl_registry_bind(
             reg, name, &wl_data_device_manager_interface, version < 3 ? version : 3);
+    } else if (strcmp(iface, wl_output_interface.name) == 0 && version >= 2) {
+        auto *o   = new ViewerOutput{};
+        o->name   = name;
+        o->impl   = impl;
+        o->output = (wl_output *)wl_registry_bind(reg, name, &wl_output_interface,
+                                                  version < 4 ? version : 4);
+        wl_output_add_listener(o->output, &output_listener, o);
+        impl->outputs.push_back(o);
     }
 }
-static void registry_global_remove(void *, struct wl_registry *, uint32_t) {}
+static void registry_global_remove(void *data, struct wl_registry *, uint32_t name)
+{
+    auto *impl = (ViewerDisplayImpl *)data;
+    for (auto it = impl->outputs.begin(); it != impl->outputs.end(); ++it) {
+        if ((*it)->name != name) continue;
+        ViewerOutput *o = *it;
+        impl->outputs.erase(it);
+        if (impl->current_output == o) impl->current_output = nullptr;
+        if (wl_output_get_version(o->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+            wl_output_release(o->output);
+        else
+            wl_output_destroy(o->output);
+        delete o;
+        display_report_output(impl); // fall back to another output
+        break;
+    }
+}
 static const struct wl_registry_listener registry_listener = {
     .global        = registry_global,
     .global_remove = registry_global_remove,
@@ -235,7 +355,7 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
 
 // Upload new pixel data to the popup subsurface.
 static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width,
-                               uint32_t height, const uint8_t *pixels)
+                               uint32_t height, uint32_t scale, const uint8_t *pixels)
 {
     if (!pop.wl_surf) popup_create_subsurface(impl, pop);
     if (!pop.wl_surf) return;
@@ -289,6 +409,11 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32
     // Reposition subsurface if position changed
     wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
 
+    if (scale < 1 || width % scale || height % scale) scale = 1;
+    if (scale != pop.buffer_scale) {
+        wl_surface_set_buffer_scale(pop.wl_surf, (int32_t)scale);
+        pop.buffer_scale = scale;
+    }
     wl_surface_attach(pop.wl_surf, pop.buffer, 0, 0);
     wl_surface_damage_buffer(pop.wl_surf, 0, 0, (int32_t)width, (int32_t)height);
     wl_surface_commit(pop.wl_surf);
@@ -333,7 +458,8 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
     vs->impl               = impl;
     vs->has_pending_config = false;
 
-    vs->wl_surf  = wl_compositor_create_surface(impl->compositor);
+    vs->wl_surf = wl_compositor_create_surface(impl->compositor);
+    wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, impl);
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
 
@@ -413,6 +539,16 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
         if (!vs_alloc_shm(impl, vs, fr.width, fr.height)) return;
     }
 
+    // Show scale-N content at its logical size.  A buffer that isn't a
+    // multiple of the scale would be a protocol error, so fall back to 1.
+    uint32_t scale = fr.buffer_scale;
+    if (scale < 1 || fr.width % scale || fr.height % scale) scale = 1;
+    if (scale != vs->buffer_scale) {
+        wl_surface_set_buffer_scale(vs->wl_surf, (int32_t)scale);
+        vs->buffer_scale = scale;
+        resized          = true; // logical size changed: redraw everything
+    }
+
     wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
     if (!resized && rects && !rects->empty() && pixel_bytes <= vs->shm_size) {
         const size_t stride = (size_t)fr.width * 4;
@@ -450,6 +586,7 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
         fr.width            = fb.width;
         fr.height           = fb.height;
         fr.format           = fb.format;
+        fr.buffer_scale     = fb.scale;
         fr.pixel_data_bytes = (uint32_t)fb.pixels.size();
         vs_render_frame(impl, vs, fr, fb.pixels.data());
     }
@@ -608,6 +745,15 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->incoming_offer) wl_data_offer_destroy(impl_->incoming_offer);
     if (impl_->data_device) wl_data_device_release(impl_->data_device);
     if (impl_->data_device_manager) wl_data_device_manager_destroy(impl_->data_device_manager);
+
+    for (auto *o : impl_->outputs) {
+        if (wl_output_get_version(o->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+            wl_output_release(o->output);
+        else
+            wl_output_destroy(o->output);
+        delete o;
+    }
+    impl_->outputs.clear();
 
     if (impl_->wm_base) xdg_wm_base_destroy(impl_->wm_base);
     if (impl_->shm) wl_shm_destroy(impl_->shm);
@@ -1001,7 +1147,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
 
         auto pop_it = impl->popups.find(fr->surface_id);
         if (pop_it != impl->popups.end()) {
-            popup_render_frame(impl, pop_it->second, fr->width, fr->height, pixels);
+            popup_render_frame(impl, pop_it->second, fr->width, fr->height, fr->buffer_scale,
+                               pixels);
             break;
         }
 

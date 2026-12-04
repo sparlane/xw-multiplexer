@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 
 #include <wayland-server.h>
 
@@ -20,3 +21,12 @@ void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms, wl_fixe
 void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms, uint32_t button,
                               uint32_t button_state);
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface);
+
+// Compile an XKB_V1 keymap and return it re-serialised, or "" if it doesn't
+// compile.  Only normalised keymaps are given to seat_set_keymap.
+std::string seat_normalize_keymap(const char *text);
+
+// Replace the keymap and repeat settings sent to every wl_keyboard (no-op if
+// unchanged).  `keymap` must come from seat_normalize_keymap.
+void seat_set_keymap(struct xwm_state *state, const std::string &keymap, int32_t repeat_rate,
+                     int32_t repeat_delay);

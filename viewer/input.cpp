@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <vector>
 #include <string>
 
@@ -25,6 +26,9 @@ struct InputState {
     struct wl_pointer  *pointer            = nullptr;
     uint32_t            focused_surface_id = 0;
     PointerState       *ps                 = nullptr; // owned; freed by input_cleanup()
+    std::string         keymap;                       // real keyboard's XKB_V1 keymap
+    int32_t             repeat_rate  = 25;
+    int32_t             repeat_delay = 600;
 };
 
 // ---------------------------------------------------------------------------
@@ -115,9 +119,34 @@ static void dd_selection(void *data, struct wl_data_device *, struct wl_data_off
 // ---------------------------------------------------------------------------
 // Keyboard listener
 // ---------------------------------------------------------------------------
-static void kbd_keymap(void *, struct wl_keyboard *, uint32_t, int32_t fd, uint32_t)
+// Forward the real keyboard's keymap and repeat settings: the keycodes and
+// modifier masks we forward only mean the right thing to apps under it.
+static void send_keymap(InputState *in)
 {
-    close(fd); // we don't use the real keymap — the server has its own
+    if (in->keymap.empty() || !in->conn) return;
+    xwm_viewer_keymap hdr{};
+    hdr.format       = WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1;
+    hdr.repeat_rate  = in->repeat_rate;
+    hdr.repeat_delay = in->repeat_delay;
+    hdr.keymap_size  = (uint32_t)in->keymap.size() + 1;
+    std::vector<uint8_t> payload(sizeof(hdr) + hdr.keymap_size);
+    memcpy(payload.data(), &hdr, sizeof(hdr));
+    memcpy(payload.data() + sizeof(hdr), in->keymap.c_str(), hdr.keymap_size);
+    xwm_send(in->conn->fd(), XWM_MSG_VIEWER_KEYMAP, payload.data(), (uint32_t)payload.size());
+}
+
+static void kbd_keymap(void *data, struct wl_keyboard *, uint32_t format, int32_t fd, uint32_t size)
+{
+    auto *in = (InputState *)data;
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0 && size <= 1024 * 1024) {
+        void *map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED) {
+            in->keymap.assign((const char *)map, strnlen((const char *)map, size));
+            munmap(map, size);
+            send_keymap(in);
+        }
+    }
+    close(fd);
 }
 
 static void kbd_enter(void *data, struct wl_keyboard *, uint32_t, struct wl_surface *surf,
@@ -155,7 +184,7 @@ static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t d
     // A real implementation would batch this; for now it works
     xwm_input_key msg{};
     msg.surface_id     = in->focused_surface_id;
-    msg.key            = UINT32_MAX; // sentinel: modifiers-only update
+    msg.key            = XWM_KEY_MODIFIERS_ONLY;
     msg.mods_depressed = depressed;
     msg.mods_latched   = latched;
     msg.mods_locked    = locked;
@@ -163,7 +192,13 @@ static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t d
     xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
 }
 
-static void kbd_repeat_info(void *, struct wl_keyboard *, int32_t, int32_t) {}
+static void kbd_repeat_info(void *data, struct wl_keyboard *, int32_t rate, int32_t delay)
+{
+    auto *in         = (InputState *)data;
+    in->repeat_rate  = rate;
+    in->repeat_delay = delay;
+    send_keymap(in);
+}
 
 static const struct wl_keyboard_listener kbd_listener = {
     .keymap      = kbd_keymap,
