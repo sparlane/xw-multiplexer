@@ -62,8 +62,8 @@ static size_t try_deflate(uint8_t *dst, size_t dst_cap, const uint8_t *src, size
     return out;
 }
 
-void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id,
-                      uint32_t width, uint32_t height, uint32_t format, const uint8_t *pixels,
+void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
+                      uint32_t height, uint32_t format, const uint8_t *pixels,
                       const std::vector<xwm_rect> &rects, const xwm_encode_options &opt)
 {
     const size_t raw     = covered_bytes(width, height, rects);
@@ -132,14 +132,13 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     }
 
     const bool partial = !rects.empty();
-    if (partial &&
-        (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
-         fb.pixels.size() != (size_t)fr.width * fr.height * 4))
+    if (partial && (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
+                    fb.pixels.size() != (size_t)fr.width * fr.height * 4))
         return fail(error, "rect update does not match current framebuffer");
 
-    const uint8_t *data      = payload + sizeof(fr) + rects_len;
-    const size_t   data_len  = len - sizeof(fr) - rects_len;
-    const size_t   expected  = covered_bytes(fr.width, fr.height, rects);
+    const uint8_t *data     = payload + sizeof(fr) + rects_len;
+    const size_t   data_len = len - sizeof(fr) - rects_len;
+    const size_t   expected = covered_bytes(fr.width, fr.height, rects);
     if (data_len < fr.pixel_data_bytes) return fail(error, "payload shorter than pixel data");
 
     std::vector<uint8_t> inflated;
@@ -152,8 +151,7 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     case XWM_ENC_DIRTY: {
         inflated.resize(expected);
         uLongf got = (uLongf)expected;
-        if (uncompress(inflated.data(), &got, data, fr.pixel_data_bytes) != Z_OK ||
-            got != expected)
+        if (uncompress(inflated.data(), &got, data, fr.pixel_data_bytes) != Z_OK || got != expected)
             return fail(error, "zlib data corrupt or wrong size");
         src = inflated.data();
         break;

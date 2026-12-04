@@ -243,7 +243,8 @@ clean:
 # file.  CI runs format-check with clang-format 18; other major versions may
 # format differently.
 CLANG_FORMAT ?= clang-format
-FORMAT_FILES  = $(shell git ls-files '*.c' '*.cpp' '*.h' '*.hpp')
+# Tracked files plus new, not-yet-added ones (but not ignored/generated files)
+FORMAT_FILES  = $(shell git ls-files --cached --others --exclude-standard '*.c' '*.cpp' '*.h' '*.hpp')
 
 format:
 	$(CLANG_FORMAT) -i $(FORMAT_FILES)

@@ -30,18 +30,18 @@ struct xwm_framebuffer {
 
 struct xwm_encode_options {
     bool   compress           = true;
-    int    zlib_level         = 1;          // Z_BEST_SPEED
-    size_t compress_max_bytes = 1u << 20;   // larger updates are sent raw
-    size_t sample_bytes       = 64u << 10;  // trial-compress this much first...
-    double min_sample_ratio   = 1.5;        // ...and send raw if it shrinks less
+    int    zlib_level         = 1;         // Z_BEST_SPEED
+    size_t compress_max_bytes = 1u << 20;  // larger updates are sent raw
+    size_t sample_bytes       = 64u << 10; // trial-compress this much first...
+    double min_sample_ratio   = 1.5;       // ...and send raw if it shrinks less
 };
 
 // Encode a FRAME payload into out (which is cleared), leaving `prefix` zero
 // bytes at the front for the caller's message header.  `pixels` is the whole
 // surface, tightly packed.  Empty `rects` sends the full surface; rects must
 // lie within the surface.
-void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id,
-                      uint32_t width, uint32_t height, uint32_t format, const uint8_t *pixels,
+void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
+                      uint32_t height, uint32_t format, const uint8_t *pixels,
                       const std::vector<xwm_rect> &rects, const xwm_encode_options &opt);
 
 // Apply a FRAME payload to fb.  A full frame (re)initialises fb; a rect update
