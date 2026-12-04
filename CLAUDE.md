@@ -20,7 +20,7 @@ make scan          # clang static analyzer (scan-build) over a rebuild; reports 
 
 **Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
-Build flags: `-O2 -g -ggdb -Wall -Werror -fsanitize=undefined`.
+Build flags: `-O2 -g -ggdb -Wall -Wshadow -Werror -fsanitize=undefined`. Tests are built with `-Wall -Wshadow` (warnings, not errors) and `make tidy` turns compiler warnings in them into errors.
 Dependencies resolved via `pkg-config`: `wayland-server xkbcommon pixman-1 zlib` (server), `wayland-client zlib` (viewer).
 
 **Generated files** (`xdg-shell-server.{c,h}` and `xdg-shell-client.{c,h}`) are produced by `wayland-scanner` from `/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml` and are gitignored. Make regenerates them automatically.
@@ -106,6 +106,7 @@ The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and 
 - `xdg_popup` geometry computed as 0,0,1,1 placeholder
 - `wl_region` input regions tracked but not used in pointer hit-testing
 - FRAME compression runs on the compositor's event loop (capped at `XWM_FRAME_COMPRESS_MAX`); large updates are sent raw rather than compressed on a worker thread
-- The viewer keeps a full copy of each surface's pixels (`framebuffers`) in addition to its SHM buffers
+- The viewer keeps one full copy of each surface's pixels (`framebuffers`) besides its SHM buffers; it is also what show-after-hide and pending-surface promotion use
+- Damage is mapped through `wl_surface.set_buffer_scale`, but any non-normal buffer transform falls back to full damage
 - Session snapshots are in-memory only; no persistence across server restart
 - No EGL/GPU surface support — only software `wl_shm`
