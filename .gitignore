@@ -16,3 +16,4 @@ tests/test_clipboard_large
 tests/test_viewer_conn
 xw-server-lsan
 xw-view-lsan
+*.d
