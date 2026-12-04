@@ -9,10 +9,11 @@
 #                    compositor in WAYLAND_DISPLAY; skipped otherwise) and fail
 #                    if it exits non-zero after SIGTERM (e.g. LSan found leaks)
 #
-# Sanitizer settings come from the environment (ASAN_OPTIONS, LSAN_OPTIONS);
-# UBSan reports are always made fatal.  The server is stopped with SIGTERM and
-# must exit 0, so sanitizer errors in the server fail the run even when every
-# test passed.
+# Every test process's exit status is checked, including the app clients
+# that drive the viewer-side tests.  Sanitizer settings come from the
+# environment (ASAN_OPTIONS, LSAN_OPTIONS); UBSan reports are always made
+# fatal.  The server is stopped with SIGTERM and must exit 0, so sanitizer
+# errors in the server fail the run even when every test passed.
 set -u
 
 label=check
@@ -32,7 +33,9 @@ server=$1
 
 # The default build compiles UBSan in recover mode (report and continue);
 # halt so undefined behaviour fails the tests instead of scrolling past.
-UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
+# Inherited options go first: the last occurrence wins, so halt_on_error=1
+# can't be overridden from the environment.
+UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}print_stacktrace=1:halt_on_error=1"
 export UBSAN_OPTIONS
 
 real_display=${WAYLAND_DISPLAY:-}
@@ -56,16 +59,19 @@ check test_client $?
 ./tests/test_viewer_connect "$vsock" & vpid=$!
 sleep 0.1
 WAYLAND_DISPLAY=$sock ./tests/test_client
+check test_viewer_connect/test_client $?
 wait $vpid; check test_viewer_connect $?
 
 ./tests/test_viewer_lifecycle "$vsock" & vpid=$!
 sleep 0.1
 WAYLAND_DISPLAY=$sock ./tests/test_titled_client
+check test_viewer_lifecycle/test_titled_client $?
 wait $vpid; check test_viewer_lifecycle $?
 
 ./tests/test_viewer_multi "$vsock" & vpid=$!
 sleep 0.1
 WAYLAND_DISPLAY=$sock ./tests/test_client
+check test_viewer_multi/test_client $?
 wait $vpid; check test_viewer_multi $?
 
 WAYLAND_DISPLAY=$sock ./tests/test_input "$vsock"
@@ -85,12 +91,16 @@ if [ -n "$viewer" ]; then
         sleep 0.4
         if kill -0 $xvpid 2>/dev/null; then
             WAYLAND_DISPLAY=$sock ./tests/test_client >/dev/null 2>&1
+            check xw-view/test_client $?
             sleep 0.2
             kill -TERM $xvpid 2>/dev/null
             wait $xvpid; check xw-view $?
         else
-            wait $xvpid
-            echo "$label: viewer SKIP (xw-view exited before the test could run)"
+            # Exited before it could be tested (crash, failed startup,
+            # sanitizer error): a failure, whatever its exit status.
+            wait $xvpid; status=$?
+            echo "$label: xw-view exited early (status $status)"
+            check xw-view-early-exit 1
         fi
     else
         echo "$label: viewer SKIP (WAYLAND_DISPLAY not set)"
