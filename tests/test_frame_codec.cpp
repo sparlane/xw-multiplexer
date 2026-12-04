@@ -54,7 +54,7 @@ static xwm_rect random_rect(uint32_t w, uint32_t h)
 }
 
 static bool apply_msg(xwm_framebuffer &fb, const std::vector<uint8_t> &msg,
-                  std::vector<xwm_rect> *rects = nullptr, const char **err = nullptr)
+                      std::vector<xwm_rect> *rects = nullptr, const char **err = nullptr)
 {
     return xwm_apply_frame(fb, msg.data(), msg.size(), rects, err);
 }
@@ -62,16 +62,16 @@ static bool apply_msg(xwm_framebuffer &fb, const std::vector<uint8_t> &msg,
 static void test_round_trips()
 {
     const xwm_encode_options variants[] = {
-        {},                                       // default: compress up to 1 MiB
-        {false, 1, 1u << 20, 64u << 10, 1.5},     // never compress
-        {true, 1, 4096, 1024, 1.5},               // tiny cap: big updates go raw
-        {true, 6, 1u << 30, 512, 100.0},          // demanding sample ratio
+        {},                                   // default: compress up to 1 MiB
+        {false, 1, 1u << 20, 64u << 10, 1.5}, // never compress
+        {true, 1, 4096, 1024, 1.5},           // tiny cap: big updates go raw
+        {true, 6, 1u << 30, 512, 100.0},      // demanding sample ratio
     };
     int frames = 0;
     for (int iter = 0; iter < 200; ++iter) {
         const xwm_encode_options &opt = variants[iter % 4];
-        uint32_t w = 1 + rnd() % 300, h = 1 + rnd() % 200;
-        bool     noisy = (iter % 3) == 0;
+        uint32_t                  w = 1 + rnd() % 300, h = 1 + rnd() % 200;
+        bool                      noisy = (iter % 3) == 0;
 
         std::vector<uint8_t> img((size_t)w * h * 4);
         paint(img, w, h, {0, 0, (uint16_t)w, (uint16_t)h}, noisy);
@@ -171,8 +171,8 @@ static void test_rejects()
     };
     auto hdr_of = [](std::vector<uint8_t> &m) { return reinterpret_cast<xwm_frame *>(m.data()); };
 
-    for (size_t cut : {(size_t)0, (size_t)10, sizeof(xwm_frame), sizeof(xwm_frame) + 4,
-                       upd.size() - 1})
+    for (size_t cut :
+         {(size_t)0, (size_t)10, sizeof(xwm_frame), sizeof(xwm_frame) + 4, upd.size() - 1})
         expect_reject("truncated", std::vector<uint8_t>(upd.begin(), upd.begin() + cut), fb);
 
     // Rect update against an empty / differently sized / other-format framebuffer.
@@ -199,13 +199,13 @@ static void test_rejects()
         std::vector<uint8_t> m = full;
         hdr_of(m)->encoding    = 9;
         expect_reject("unknown encoding", m, fb);
-        m                   = full;
-        hdr_of(m)->width    = 0;
+        m                = full;
+        hdr_of(m)->width = 0;
         expect_reject("zero width", m, fb);
-        m                   = full;
-        hdr_of(m)->width    = 100000;
+        m                = full;
+        hdr_of(m)->width = 100000;
         expect_reject("huge width", m, fb);
-        m                   = upd;
+        m                    = upd;
         hdr_of(m)->num_rects = 0xFFFFFFFFu;
         expect_reject("absurd rect count", m, fb);
     }

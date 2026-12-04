@@ -57,8 +57,8 @@ struct Viewer {
     std::map<uint32_t, xwm_framebuffer> fbs;
     uint32_t                            surface_id = 0; // last SURFACE_NEW
     int                                 frames     = 0;
-    xwm_frame                           last{};          // header of the last FRAME
-    size_t                              last_len = 0;    // its payload length
+    xwm_frame                           last{};       // header of the last FRAME
+    size_t                              last_len = 0; // its payload length
     bool                                bad      = false;
 };
 
@@ -115,8 +115,8 @@ static void viewer_settle(Viewer &v, int quiet_ms = 150)
 {
     long until = now_ms() + quiet_ms;
     while (now_ms() < until) {
-        int before = v.frames;
-        size_t pend = v.in.size();
+        int    before = v.frames;
+        size_t pend   = v.in.size();
         viewer_pump(v, 20);
         if (v.frames != before || v.in.size() != pend) until = now_ms() + quiet_ms;
     }
@@ -130,7 +130,7 @@ static bool           configured;
 
 static void ping(void *, xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
 static const xdg_wm_base_listener wm_listener = {ping};
-static void xs_configure(void *, xdg_surface *s, uint32_t serial)
+static void                       xs_configure(void *, xdg_surface *s, uint32_t serial)
 {
     configured = true;
     xdg_surface_ack_configure(s, serial);
@@ -150,7 +150,7 @@ static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface,
         xdg_wm_base_add_listener(wm_base, &wm_listener, nullptr);
     }
 }
-static void reg_remove(void *, wl_registry *, uint32_t) {}
+static void                       reg_remove(void *, wl_registry *, uint32_t) {}
 static const wl_registry_listener reg_listener = {reg_global, reg_remove};
 
 static const uint32_t W = 256, H = 200, STRIDE = W * 4 + 64; // padded rows
@@ -168,7 +168,7 @@ static void     fill_noise(uint8_t *px)
 {
     for (uint32_t y = 0; y < H; ++y)
         for (uint32_t x = 0; x < W; ++x) {
-            rng              = rng * 1103515245u + 12345u;
+            rng               = rng * 1103515245u + 12345u;
             row_ptr(px, y)[x] = 0xFF000000u | (rng >> 8);
         }
 }
@@ -177,7 +177,8 @@ static void     fill_noise(uint8_t *px)
 static std::vector<uint8_t> tight(const uint8_t *px)
 {
     std::vector<uint8_t> out((size_t)W * H * 4);
-    for (uint32_t y = 0; y < H; ++y) memcpy(&out[(size_t)y * W * 4], px + (size_t)y * STRIDE, (size_t)W * 4);
+    for (uint32_t y = 0; y < H; ++y)
+        memcpy(&out[(size_t)y * W * 4], px + (size_t)y * STRIDE, (size_t)W * 4);
     return out;
 }
 
@@ -216,8 +217,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "test_frame_damage: missing globals\n");
         return 1;
     }
-    wl_surface   *surf = wl_compositor_create_surface(compositor);
-    xdg_surface  *xs   = xdg_wm_base_get_xdg_surface(wm_base, surf);
+    wl_surface  *surf = wl_compositor_create_surface(compositor);
+    xdg_surface *xs   = xdg_wm_base_get_xdg_surface(wm_base, surf);
     xdg_surface_add_listener(xs, &xs_listener, nullptr);
     xdg_toplevel *tl = xdg_surface_get_toplevel(xs);
     xdg_toplevel_add_listener(tl, &tl_listener, nullptr);
@@ -244,7 +245,8 @@ int main(int argc, char **argv)
     // ---- 1. full frame with padded rows; 6. it was compressed
     fill_rect(px, 0, 0, W, H, 0xFF2040A0u);
     fill_rect(px, 10, 10, 50, 30, 0xFFFFFFFFu);
-    memset(px + (size_t)W * 4, 0xAB, STRIDE - (size_t)W * 4); // garbage in the padding must not leak
+    memset(px + (size_t)W * 4, 0xAB,
+           STRIDE - (size_t)W * 4); // garbage in the padding must not leak
     commit(0, 0, W, H);
     viewer_settle(a);
     CHECK(a.frames == 1, "step 1: expected 1 frame, got %d", a.frames);
