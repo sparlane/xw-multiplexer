@@ -12,6 +12,20 @@ permissions:
   contents: read
 
 jobs:
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-format 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-18
+
+      - name: make format-check
+        run: make format-check CLANG_FORMAT=clang-format-18
+
   build-and-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

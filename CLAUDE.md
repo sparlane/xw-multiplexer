@@ -8,7 +8,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 make all      # build xw-server and xw-view binaries
 make check    # build and run the smoke test suite (exits 0 on pass)
 make clean    # remove all build artifacts and generated files
+make format        # reformat all tracked C/C++ files with clang-format
+make format-check  # fail if any file isn't formatted (run by CI)
 ```
+
+**Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
 Build flags: `-O2 -g -ggdb -Wall -Werror -fsanitize=undefined`.
 Dependencies resolved via `pkg-config`: `wayland-server xkbcommon pixman-1 zlib` (server), `wayland-client zlib` (viewer).
