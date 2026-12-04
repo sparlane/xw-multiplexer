@@ -20,17 +20,20 @@ int main(int argc, char *argv[])
     const char           *filter_pattern = nullptr;
     std::vector<uint32_t> filter_ids;
 
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--list") == 0) {
+    // Options taking a value consume the following argument; unknown
+    // arguments (and a value-taking option at the end) are ignored.
+    int i = 1;
+    while (i < argc) {
+        const char *opt     = argv[i++];
+        const bool  has_val = i < argc; // value, if any, is argv[i]
+        if (strcmp(opt, "--list") == 0) {
             list_sessions = true;
-            continue;
-        }
-        if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
-            server_path = argv[++i];
-        } else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
-            filter_pattern = argv[++i];
-        } else if (strcmp(argv[i], "--surface") == 0 && i + 1 < argc) {
-            const char *arg  = argv[++i];
+        } else if (strcmp(opt, "--server") == 0 && has_val) {
+            server_path = argv[i++];
+        } else if (strcmp(opt, "--filter") == 0 && has_val) {
+            filter_pattern = argv[i++];
+        } else if (strcmp(opt, "--surface") == 0 && has_val) {
+            const char *arg  = argv[i++];
             char       *end  = nullptr;
             errno            = 0;
             unsigned long id = strtoul(arg, &end, 10);
