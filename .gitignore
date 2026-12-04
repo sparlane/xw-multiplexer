@@ -20,3 +20,4 @@ xw-view-lsan
 tests/test_viewer_conn-asan
 xw-server-asan
 scan-report/
+.scan-build/
