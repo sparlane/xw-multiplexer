@@ -73,7 +73,7 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 
 ## Tests
 
-`make check` runs nine tests sequentially against one live `xw-server` (viewer socket at `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`, falling back to `/tmp`):
+`make check` runs nine tests sequentially against one live `xw-server` (viewer socket at `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`; `XDG_RUNTIME_DIR` must be set). Test 9 doesn't use the server:
 
 1. **Pixel commit** (`test_client`) — commits a 64×64 buffer, frame callback fires within 2 s.
 2. **Viewer frame receipt** (`test_viewer_connect`) — viewer receives `XWM_MSG_FRAME`/`SURFACE_NEW`.
@@ -84,13 +84,12 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 8. **Large clipboard** (`test_clipboard_large`) — 1 MiB SEL_FETCHED split across many writes reaches the app intact.
 9. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
 
-Tests are compiled without UBSan. `make leak-check` runs the same sequence against an LSan build; its xw-view check needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
+Tests are plain C except `test_viewer_conn.cpp` (C++, links `viewer/connection.cpp`); all are compiled without UBSan. `make leak-check` runs the same sequence against an LSan build; its xw-view check needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
 
 ## Known gaps
 
 - `xdg_popup` geometry computed as 0,0,1,1 placeholder
 - `wl_region` input regions tracked but not used in pointer hit-testing
-- Clipboard data delivered to an app (`data_device_deliver_incoming_fetch`) is written to the app's pipe with blocking writes; an app that doesn't read its pipe can still stall the server
 - `XWM_ENC_DIRTY` encoding not implemented — server sends only raw (`XWM_ENC_RAW`) or zlib full-frame (`XWM_ENC_ZLIB`)
 - Session snapshots are in-memory only; no persistence across server restart
 - No EGL/GPU surface support — only software `wl_shm`

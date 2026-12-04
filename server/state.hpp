@@ -9,9 +9,12 @@ struct xwm_session; // defined in session.cpp
 
 // Pending incoming fetch: app called wl_data_offer.receive(), waiting for viewer data.
 struct xwm_pending_fetch {
-    int         fd;   // write end of app's pipe (close after writing)
+    int         fd;         // write end of app's pipe (close after writing)
     std::string mime;
+    uint64_t    viewer_id;  // viewer that was sent SEL_FETCH for this request
 };
+
+struct xwm_incoming_writer; // data_device.cpp: async write of clipboard data to an app
 
 struct xwm_state {
     struct wl_display *display;
@@ -39,6 +42,9 @@ struct xwm_state {
     bool                        has_incoming_sel = false;
     // Pending receive() calls: app is waiting for data from the incoming selection
     std::vector<xwm_pending_fetch> incoming_pending;
+    // Clipboard data being written (non-blocking) into apps' receive pipes
+    std::vector<xwm_incoming_writer *> incoming_writers;
+    size_t                         incoming_writer_bytes = 0;
 
     // Drag-and-drop
     struct wl_resource *dnd_source  = nullptr; // current DnD source (wl_data_source)

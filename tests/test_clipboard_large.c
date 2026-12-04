@@ -10,7 +10,13 @@
  *   app    — binds wl_data_device, receives the offer, calls
  *            wl_data_offer.receive() and reads the pipe to EOF.
  *
- * Pass: the app reads exactly the bytes the viewer sent.
+ * The app does a wl_display roundtrip *before* draining its pipe: the server
+ * must deliver into the pipe without blocking, or the roundtrip never
+ * completes.  Finally the app asks again and the viewer disconnects without
+ * answering: the app's pipe must reach EOF rather than stay open forever.
+ *
+ * Pass: the app reads exactly the bytes the viewer sent, and the abandoned
+ * request ends in EOF.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_clipboard_large <viewer-socket-path>
  */
@@ -207,6 +213,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* --- app: talk to the server before reading the pipe.  A server that
+     * writes the 1 MiB into the 64 KiB pipe synchronously is stuck until we
+     * read, so this roundtrip would hang (alarm fires). --- */
+    if (wl_display_roundtrip(dpy) < 0) {
+        fprintf(stderr, "test_clipboard_large: FAIL roundtrip while paste pending\n");
+        return 1;
+    }
+
     /* --- app: read pipe to EOF and compare --- */
     uint8_t *got = malloc(DATA_BYTES + 1);
     size_t got_len = 0;
@@ -221,16 +235,35 @@ int main(int argc, char **argv)
 
     int ok = got_len == DATA_BYTES && memcmp(got, data, DATA_BYTES) == 0;
     free(got); free(data);
-    wl_data_offer_destroy(sel_offer);
-    wl_data_device_destroy(dd);
-    wl_display_disconnect(dpy);
-    close(vfd);
-
     if (!ok) {
         fprintf(stderr, "test_clipboard_large: FAIL app read %zu bytes (expected %d)%s\n",
                 got_len, DATA_BYTES, got_len == DATA_BYTES ? ", content mismatch" : "");
         return 1;
     }
+
+    /* --- abandoned request: viewer hangs up instead of answering --- */
+    if (pipe2(pfd, O_CLOEXEC) < 0) { perror("pipe2"); return 1; }
+    wl_data_offer_receive(sel_offer, MIME, pfd[1]);
+    wl_display_flush(dpy);
+    close(pfd[1]);
+    if (wait_for_msg(vfd, XWM_MSG_SEL_FETCH, 2000) < 0) {
+        fprintf(stderr, "test_clipboard_large: FAIL no second SEL_FETCH\n"); return 1;
+    }
+    close(vfd);
+    {
+        struct pollfd p = { pfd[0], POLLIN, 0 };
+        char c;
+        if (poll(&p, 1, 2000) <= 0 || read(pfd[0], &c, 1) != 0) {
+            fprintf(stderr, "test_clipboard_large: FAIL pipe not closed after viewer left\n");
+            return 1;
+        }
+    }
+    close(pfd[0]);
+
+    wl_data_offer_destroy(sel_offer);
+    wl_data_device_destroy(dd);
+    wl_display_disconnect(dpy);
+
     printf("test_clipboard_large: OK (%d bytes)\n", DATA_BYTES);
     return 0;
 }

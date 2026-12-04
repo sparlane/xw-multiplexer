@@ -8,6 +8,8 @@
 #include <string>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <string.h>
 
 // ---------------------------------------------------------------------------
 // Per-instance structures
@@ -106,9 +108,11 @@ static void offer_receive(wl_client *, wl_resource *res,
         if (m == mime_type) { found = true; break; }
     if (!found) { close(fd); return; }
 
-    // Queue the fetch: app is waiting, viewer will deliver data
-    state->incoming_pending.push_back({ fd, std::string(mime_type) });
-    session_send_sel_fetch(state, mime_type);
+    // Ask the primary viewer for the data; the app waits on its pipe.  With
+    // no viewer to ask, close the pipe now so the app sees EOF.
+    uint64_t viewer_id = session_send_sel_fetch(state, mime_type);
+    if (viewer_id == 0) { close(fd); return; }
+    state->incoming_pending.push_back({ fd, std::string(mime_type), viewer_id });
 }
 
 static void offer_finish(wl_client *, wl_resource *) {}
@@ -294,30 +298,139 @@ void data_device_set_incoming_selection(struct xwm_state *state,
 }
 
 // ---------------------------------------------------------------------------
+// Incoming clipboard delivery: data from the viewer is written into the app's
+// pipe without blocking.  Whatever doesn't fit is written as the pipe drains
+// (WL_EVENT_WRITABLE), so an app that never reads can't stall the server.
+// ---------------------------------------------------------------------------
+
+// Cap on clipboard bytes waiting to be written into apps' pipes; a delivery
+// that would exceed it is dropped (the app sees EOF).
+static constexpr size_t MAX_INCOMING_WRITER_BYTES = 64u * 1024 * 1024;
+
+struct xwm_incoming_writer {
+    struct xwm_state       *state;
+    int                     fd;
+    std::vector<uint8_t>    data;
+    size_t                  off;
+    struct wl_event_source *source;
+};
+
+static void writer_free(xwm_incoming_writer *w)
+{
+    auto *state = w->state;
+    if (w->source) wl_event_source_remove(w->source);
+    close(w->fd);
+    state->incoming_writer_bytes -= w->data.size();
+    auto &vec = state->incoming_writers;
+    vec.erase(std::remove(vec.begin(), vec.end(), w), vec.end());
+    delete w;
+}
+
+// Write as much as the pipe accepts.  Returns true when finished (all data
+// written or the app closed its end).
+static bool writer_pump(xwm_incoming_writer *w)
+{
+    while (w->off < w->data.size()) {
+        ssize_t n = write(w->fd, w->data.data() + w->off, w->data.size() - w->off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return false;
+            return true; // EPIPE etc.: app gave up
+        }
+        w->off += (size_t)n;
+    }
+    return true;
+}
+
+static int on_writer_writable(int /*fd*/, uint32_t mask, void *data)
+{
+    auto *w = (xwm_incoming_writer *)data;
+    if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) || writer_pump(w))
+        writer_free(w);
+    return 0;
+}
+
+static void start_incoming_write(struct xwm_state *state, int fd,
+                                 const uint8_t *data, uint32_t nbytes)
+{
+    if (nbytes == 0) { close(fd); return; }
+
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return; }
+
+    // Fast path: small payloads usually fit in the pipe buffer.
+    size_t off = 0;
+    while (off < nbytes) {
+        ssize_t n = write(fd, data + off, nbytes - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            close(fd);
+            return;
+        }
+        off += (size_t)n;
+    }
+    if (off == nbytes) { close(fd); return; }
+
+    size_t rest = nbytes - off;
+    if (state->incoming_writer_bytes + rest > MAX_INCOMING_WRITER_BYTES) {
+        fprintf(stderr, "data_device: clipboard backlog limit reached, "
+                "truncating paste\n");
+        close(fd);
+        return;
+    }
+
+    auto *w   = new xwm_incoming_writer{};
+    w->state  = state;
+    w->fd     = fd;
+    w->data.assign(data + off, data + nbytes);
+    w->off    = 0;
+    w->source = wl_event_loop_add_fd(wl_display_get_event_loop(state->display),
+                                     fd, WL_EVENT_WRITABLE, on_writer_writable, w);
+    if (!w->source) { close(fd); delete w; return; }
+    state->incoming_writer_bytes += w->data.size();
+    state->incoming_writers.push_back(w);
+}
+
+// ---------------------------------------------------------------------------
 // Called from session.cpp when SEL_FETCHED arrives: deliver the data to the
 // app that called wl_data_offer.receive().
 // ---------------------------------------------------------------------------
 void data_device_deliver_incoming_fetch(struct xwm_state *state,
+                                         uint64_t viewer_id,
                                          const char *mime,
                                          const uint8_t *data, uint32_t nbytes)
 {
     for (auto it = state->incoming_pending.begin();
          it != state->incoming_pending.end(); ++it) {
-        if (it->mime == mime) {
-            // Write data to app's pipe fd
-            if (nbytes > 0) {
-                const uint8_t *p = data;
-                uint32_t left = nbytes;
-                while (left > 0) {
-                    ssize_t n = write(it->fd, p, left);
-                    if (n <= 0) break;
-                    p += n; left -= (uint32_t)n;
-                }
-            }
-            close(it->fd);
+        if (it->viewer_id == viewer_id && it->mime == mime) {
+            int fd = it->fd;
             state->incoming_pending.erase(it);
+            start_incoming_write(state, fd, data, nbytes);
             return;
         }
     }
-    // No matching pending request — discard
+    // No matching request from this viewer — discard
+}
+
+void data_device_cancel_fetches_for_viewer(struct xwm_state *state,
+                                            uint64_t viewer_id)
+{
+    auto &v = state->incoming_pending;
+    for (auto it = v.begin(); it != v.end();) {
+        if (it->viewer_id == viewer_id) {
+            close(it->fd);
+            it = v.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void data_device_destroy(struct xwm_state *state)
+{
+    while (!state->incoming_writers.empty())
+        writer_free(state->incoming_writers.back());
+    for (auto &p : state->incoming_pending) close(p.fd);
+    state->incoming_pending.clear();
 }

@@ -100,6 +100,7 @@ int main(int argc, char *argv[])
 
     wl_event_source_remove(state->frame_timer);
     session_destroy(state);
+    data_device_destroy(state);
     wl_display_destroy(display);
     delete state;
     return 0;
