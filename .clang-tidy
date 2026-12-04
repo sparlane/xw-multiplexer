@@ -1,0 +1,33 @@
+# clang-tidy configuration, enforced by `make tidy` in CI (clang-tidy 18).
+# Bug-finding checks only; pure style checks are left to .clang-format.
+# performance-enum-size is off: wire.hpp enums are uint32_t on purpose.
+# The clang static analyzer runs separately via `make scan` (scan-build).
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-casting-through-void,
+  -bugprone-narrowing-conversions,
+  performance-*,
+  -performance-avoid-endl,
+  -performance-enum-size,
+  cert-err34-c,
+  cert-err52-cpp,
+  cert-err60-cpp,
+  cert-flp30-c,
+  cert-msc50-cpp,
+  cert-msc51-cpp,
+  cert-oop57-cpp,
+  misc-misplaced-const,
+  misc-redundant-expression,
+  misc-static-assert,
+  misc-throw-by-value-catch-by-reference,
+  misc-unconventional-assign-operator,
+  misc-uniqueptr-reset-release,
+  misc-unused-parameters
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(server|viewer|common|tests)/.*'
+CheckOptions:
+  misc-unused-parameters.StrictMode: false
+  # Feature-test macro, not a reserved-name violation.
+  bugprone-reserved-identifier.AllowedIdentifiers: "_GNU_SOURCE"

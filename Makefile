@@ -1,8 +1,14 @@
 PC_FILES        := wayland-server xkbcommon pixman-1 zlib
 PC_FILES_VIEWER := wayland-client zlib gtk4
 
-CC  := gcc
+# Default to GCC, but honour CC/CXX from the environment or command line
+# (scan-build injects its analyzer wrappers that way).
+ifeq ($(origin CC),default)
+CC := gcc
+endif
+ifeq ($(origin CXX),default)
 CXX := g++
+endif
 
 BASE_FLAGS := -O2 -g -ggdb -Wall -Werror -fsanitize=undefined -MMD -MP \
               $(shell pkg-config --cflags $(PC_FILES))
@@ -56,9 +62,11 @@ VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 SERVER_OBJS      := $(SERVER_SRCS:.cpp=.o)      $(GEN_SERVER_C:.c=.o)
 SERVER_LSAN_OBJS := $(SERVER_SRCS:.cpp=.lsan.o) $(GEN_SERVER_C:.c=.lsan.o)
 VIEWER_LSAN_OBJS := $(VIEWER_SRCS:.cpp=.lsan.o) $(GEN_CLIENT_C:.c=.lsan.o)
+SERVER_ASAN_OBJS := $(SERVER_SRCS:.cpp=.asan.o) $(GEN_SERVER_C:.c=.asan.o)
 
 # Server objects need the server header; viewer objects need the client header
-$(SERVER_SRCS:.cpp=.o) $(SERVER_SRCS:.cpp=.lsan.o) xdg-shell-server.o xdg-shell-server.lsan.o: $(GEN_SERVER_H)
+$(SERVER_SRCS:.cpp=.o) $(SERVER_SRCS:.cpp=.lsan.o) $(SERVER_SRCS:.cpp=.asan.o) \
+  xdg-shell-server.o xdg-shell-server.lsan.o xdg-shell-server.asan.o: $(GEN_SERVER_H)
 $(VIEWER_SRCS:.cpp=.o) $(VIEWER_SRCS:.cpp=.lsan.o) viewer/picker.o xdg-shell-client.o xdg-shell-client.lsan.o: $(GEN_CLIENT_H)
 
 # Pattern rules — viewer uses wayland-client flags, server uses wayland-server
@@ -83,12 +91,25 @@ viewer/%.lsan.o: viewer/%.cpp
 %.lsan.o: %.c
 	$(CC) $(CFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
 
+# ASan + UBSan objects: errors abort immediately (no recovery), frame pointers
+# kept for readable stacks.  ASan includes LeakSanitizer.
+ASAN_EXTRA := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+
+server/%.asan.o: server/%.cpp
+	$(CXX) $(CXXFLAGS) $(ASAN_EXTRA) -I. -c $< -o $@
+
+%.asan.o: %.c
+	$(CC) $(CFLAGS) $(ASAN_EXTRA) -I. -c $< -o $@
+
 # Binaries
 xw-server: $(SERVER_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(LIBS)
 
 xw-server-lsan: $(SERVER_LSAN_OBJS)
 	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -o $@ $^ $(LIBS)
+
+xw-server-asan: $(SERVER_ASAN_OBJS)
+	$(CXX) $(CXXFLAGS) $(ASAN_EXTRA) -o $@ $^ $(LIBS)
 
 xw-view-lsan: $(VIEWER_LSAN_OBJS)
 	$(CXX) $(CXXFLAGS_VIEWER) $(LSAN_EXTRA) -o $@ $^ $(LIBS_VIEWER)
@@ -133,6 +154,10 @@ tests/test_clipboard_large: tests/test_clipboard_large.c
 tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
 	$(CXX) -O0 -g -Wall -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
 
+# Same unit test with viewer/connection.cpp under ASan + UBSan
+tests/test_viewer_conn-asan: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
+	$(CXX) -O1 -g -Wall -std=c++17 $(ASAN_EXTRA) -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+
 TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_titled_client tests/test_viewer_lifecycle \
              tests/test_viewer_multi tests/test_input tests/test_pointer \
@@ -142,115 +167,38 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
 # Both sockets live in $XDG_RUNTIME_DIR; libwayland refuses to start without it.
 RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 
-# Smoke tests:
-#  test1: app commits buffer, server reads pixels correctly
-#  test2: viewer connects, app commits frame, viewer receives it
-#  test3: surface lifecycle messages (HELLO, SURFACE_NEW, TITLE, APP_ID, FRAME, DEL)
-#  test4: two viewers both receive frames
-#  test5: keyboard input forwarded from viewer to Wayland client
-#  test6: pointer button input forwarded from viewer to Wayland client
-#  test7: a viewer that never reads does not stall the app or other viewers
-#  test8: a large clipboard payload split across many writes is reassembled
-#  test9: viewer-side reader reassembles messages split across reads (no server)
+# Integration tests (tests/run_tests.sh runs them against one xw-server):
+#  test_client          app commits a buffer, frame callback fires
+#  test_viewer_connect  viewer connects, receives a frame
+#  test_viewer_lifecycle  HELLO, SURFACE_NEW, TITLE, APP_ID, FRAME, DEL
+#  test_viewer_multi    two viewers both receive frames
+#  test_input           keyboard input forwarded viewer -> app
+#  test_pointer         pointer button input forwarded viewer -> app
+#  test_slow_viewer     a viewer that never reads doesn't stall the app or others
+#  test_clipboard_large large clipboard payload split across writes is reassembled
+#  test_viewer_conn     viewer-side reader unit test (no server)
+# The server must also exit 0 on SIGTERM, and UBSan reports are fatal.
 check: xw-server $(TEST_BINS)
-	@SOCK=xwm-test-$$$$; \
-	VSOCK=$(RUNTIME_DIR)/xwm-$$SOCK.viewer.sock; \
-	./xw-server --socket $$SOCK & SPID=$$!; \
-	sleep 0.4; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	RESULT1=$$?; \
-	./tests/test_viewer_connect $$VSOCK & VPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	wait $$VPID; RESULT2=$$?; \
-	./tests/test_viewer_lifecycle $$VSOCK & VLPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_titled_client; \
-	wait $$VLPID; RESULT3=$$?; \
-	./tests/test_viewer_multi $$VSOCK & VMPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	wait $$VMPID; RESULT4=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
-	RESULT5=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
-	RESULT6=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_slow_viewer $$VSOCK; \
-	RESULT7=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
-	RESULT8=$$?; \
-	./tests/test_viewer_conn; \
-	RESULT9=$$?; \
-	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
-	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
-	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
-	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] && [ $$RESULT9 -eq 0 ] || exit 1
+	@tests/run_tests.sh ./xw-server
 
-# Leak-check: rebuild server+viewer with LSan, run full test sequence, kill
-# cleanly, verify exit code 0 (LSan exits 23 if any heap leak is detected).
-# The viewer check requires a real Wayland compositor (WAYLAND_DISPLAY set);
-# it is skipped automatically when running headless.
+# Leak-check: server (and, with a real compositor, viewer) built with LSan;
+# LSan exits 23 at shutdown if any heap leak is found.
 leak-check: xw-server-lsan xw-view-lsan $(TEST_BINS)
-	@SOCK=xwm-leak-$$$$; \
-	VSOCK=$(RUNTIME_DIR)/xwm-$$SOCK.viewer.sock; \
-	LSAN_OPTIONS=exitcode=23:leak_check_at_exit=1 \
-	  ./xw-server-lsan --socket $$SOCK & SPID=$$!; \
-	sleep 0.4; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	RESULT1=$$?; \
-	./tests/test_viewer_connect $$VSOCK & VPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	wait $$VPID; RESULT2=$$?; \
-	./tests/test_viewer_lifecycle $$VSOCK & VLPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_titled_client; \
-	wait $$VLPID; RESULT3=$$?; \
-	./tests/test_viewer_multi $$VSOCK & VMPID=$$!; \
-	sleep 0.1; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_client; \
-	wait $$VMPID; RESULT4=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_input $$VSOCK; \
-	RESULT5=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_pointer $$VSOCK; \
-	RESULT6=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_slow_viewer $$VSOCK; \
-	RESULT7=$$?; \
-	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
-	RESULT8=$$?; \
-	./tests/test_viewer_conn; \
-	RESULT9=$$?; \
-	VIEWLEAK=0; \
-	if [ -n "$$WAYLAND_DISPLAY" ]; then \
-	  LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
-	    ./xw-view-lsan --server $$VSOCK & XVPID=$$!; \
-	  sleep 0.4; \
-	  if kill -0 $$XVPID 2>/dev/null; then \
-	    WAYLAND_DISPLAY=$$SOCK ./tests/test_client >/dev/null 2>&1; \
-	    sleep 0.2; \
-	    kill -TERM $$XVPID 2>/dev/null; wait $$XVPID 2>/dev/null; VIEWLEAK=$$?; \
-	    [ $$VIEWLEAK -eq 0 ] && echo "leak-check: viewer PASS" \
-	                         || echo "leak-check: viewer FAIL (lsan=$$VIEWLEAK)"; \
-	  else \
-	    wait $$XVPID 2>/dev/null; \
-	    echo "leak-check: viewer SKIP (xw-view exited before test could run)"; \
-	  fi; \
-	else \
-	  echo "leak-check: viewer SKIP (WAYLAND_DISPLAY not set)"; \
-	fi; \
-	kill -TERM $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; SLEAK=$$?; \
-	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
-	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
-	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] && [ $$RESULT9 -eq 0 ] \
-	  && [ $$SLEAK -eq 0 ] && [ $$VIEWLEAK -eq 0 ] \
-	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6/$$RESULT7/$$RESULT8/$$RESULT9 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
-	echo "leak-check: PASS"
+	@LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
+	  tests/run_tests.sh --label leak-check --viewer ./xw-view-lsan ./xw-server-lsan
+
+# ASan + UBSan: the server and the viewer reader under AddressSanitizer
+# (use-after-free, overflows, leaks) with UBSan errors fatal.
+asan-check: xw-server-asan tests/test_viewer_conn-asan $(TEST_BINS)
+	@ASAN_OPTIONS="detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1" \
+	  tests/run_tests.sh --label asan-check --conn-test ./tests/test_viewer_conn-asan ./xw-server-asan
 
 clean:
 	rm -f $(SERVER_OBJS) xw-server \
 	      $(SERVER_LSAN_OBJS) xw-server-lsan \
 	      $(VIEWER_OBJS) xw-view \
 	      $(VIEWER_LSAN_OBJS) xw-view-lsan \
+	      $(SERVER_ASAN_OBJS) xw-server-asan tests/test_viewer_conn-asan \
 	      tests/test_client.o tests/test_client \
 	      tests/test_titled_client \
 	      tests/test_viewer_lifecycle \
@@ -262,6 +210,7 @@ clean:
 	      tests/test_viewer_conn \
 	      $(GEN_C) $(GEN_H) \
 	      *.d server/*.d viewer/*.d
+	rm -rf scan-report
 
 # Header dependencies generated by -MMD
 -include $(wildcard *.d server/*.d viewer/*.d)
@@ -278,4 +227,24 @@ format:
 format-check:
 	$(CLANG_FORMAT) --dry-run --Werror $(FORMAT_FILES)
 
-.PHONY: all check leak-check clean format format-check
+# Static analysis (CI runs both with LLVM 18).
+#  tidy: clang-tidy with .clang-tidy over every built source; any finding fails.
+#  scan: clang static analyzer (scan-build) over a full rebuild of xw-server and
+#        xw-view; any bug fails.  Objects are still compiled by $(CC)/$(CXX),
+#        so the normal build stays usable.  HTML reports land in scan-report/.
+CLANG_TIDY ?= clang-tidy
+SCAN_BUILD ?= scan-build
+TIDY_C_SRCS   = $(wildcard tests/*.c)
+NODEPS        = $(filter-out -MMD -MP,$(1))
+
+tidy: $(GEN_H)
+	$(CLANG_TIDY) --quiet $(SERVER_SRCS) -- $(call NODEPS,$(CXXFLAGS)) -I.
+	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
+	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -D_GNU_SOURCE -I. $(CFLAGS_CLIENT)
+	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp -- -std=c++17 -I.
+
+scan:
+	$(SCAN_BUILD) --status-bugs -o scan-report --use-cc=$(CC) --use-c++=$(CXX) \
+	  $(MAKE) -B xw-server xw-view
+
+.PHONY: all check leak-check asan-check clean format format-check tidy scan
