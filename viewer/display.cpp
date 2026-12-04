@@ -159,7 +159,7 @@ static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs, uint32_t w,
         fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", w, h);
         return false;
     }
-    vs->shm_size = w * h * 4;
+    vs->shm_size = (size_t)w * h * 4;
     vs->shm_fd   = memfd_create("xwm-viewer-buf", MFD_CLOEXEC);
     if (vs->shm_fd < 0) return false;
     if (ftruncate(vs->shm_fd, (off_t)vs->shm_size) < 0) return false;
@@ -855,7 +855,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             pop.y                        = sn->popup_y;
             pop.width                    = sn->width;
             pop.height                   = sn->height;
-            impl->popups[sn->surface_id] = std::move(pop);
+            impl->popups[sn->surface_id] = pop;
             std::cout << "xw-view: new popup id=" << sn->surface_id << " parent=" << sn->parent_id
                       << " at " << sn->popup_x << "," << sn->popup_y << "\n";
         } else if (!impl->filter_ids.empty()) {

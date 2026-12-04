@@ -47,6 +47,7 @@ int main(int argc, char *argv[])
     if (!socket) {
         std::cerr << "Failed to create Wayland socket\n";
         wl_display_destroy(display);
+        delete state;
         return 1;
     }
     std::cout << "WAYLAND_DISPLAY=" << socket << std::endl;

@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 struct ViewerDisplayImpl;
-struct ViewerConnection;
+class ViewerConnection;
 struct Picker;
 
 Picker *picker_create(ViewerDisplayImpl *impl);

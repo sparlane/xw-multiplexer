@@ -36,16 +36,16 @@ static constexpr uint32_t MAX_INBOUND_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
 
 // Cap on partially received inbound data summed over all viewers.  A viewer
 // whose incomplete message pushes the total past this is disconnected.
-static constexpr size_t MAX_INBOUND_TOTAL = 64u * 1024 * 1024; // 64 MiB
+static constexpr size_t MAX_INBOUND_TOTAL = (size_t)64 * 1024 * 1024; // 64 MiB
 
 // SEL_INCOMING sanity limits.
 static constexpr uint32_t MAX_SEL_MIMES       = 64;
-static constexpr size_t   MAX_SEL_OFFER_BYTES = 64 * 1024;
+static constexpr size_t   MAX_SEL_OFFER_BYTES = (size_t)64 * 1024;
 
 // Default cap on bytes queued for a single viewer.  A viewer whose backlog
 // exceeds this (with more than one message queued) is disconnected.
 // Override with XWM_VIEWER_QUEUE_LIMIT=<bytes>.
-static constexpr size_t DEFAULT_OUTBOUND_LIMIT = 128u * 1024 * 1024; // 128 MiB
+static constexpr size_t DEFAULT_OUTBOUND_LIMIT = (size_t)128 * 1024 * 1024; // 128 MiB
 
 // ---------------------------------------------------------------------------
 // Per-viewer connection
@@ -767,7 +767,7 @@ static bool viewer_read(viewer_conn *v)
     if (v->dead) return false;
     if (off > 0) v->inbuf.erase(v->inbuf.begin(), v->inbuf.begin() + (ptrdiff_t)off);
     // Release memory held after a large message has been consumed.
-    if (v->inbuf.capacity() > 1024 * 1024 && v->inbuf.size() < 65536)
+    if (v->inbuf.capacity() > (size_t)1024 * 1024 && v->inbuf.size() < 65536)
         std::vector<uint8_t>(v->inbuf).swap(v->inbuf);
 
     if (eof) {

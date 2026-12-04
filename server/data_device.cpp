@@ -295,7 +295,7 @@ void data_device_set_incoming_selection(struct xwm_state               *state,
 
 // Cap on clipboard bytes waiting to be written into apps' pipes; a delivery
 // that would exceed it is dropped (the app sees EOF).
-static constexpr size_t MAX_INCOMING_WRITER_BYTES = 64u * 1024 * 1024;
+static constexpr size_t MAX_INCOMING_WRITER_BYTES = (size_t)64 * 1024 * 1024;
 
 struct xwm_incoming_writer {
     struct xwm_state       *state;
