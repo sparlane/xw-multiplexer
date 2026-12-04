@@ -4,6 +4,7 @@
  * Used by test_viewer_lifecycle to exercise SURFACE_TITLE and SURFACE_APP_ID.
  * Exits 0 on success, non-zero on failure.
  */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

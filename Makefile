@@ -10,7 +10,7 @@ ifeq ($(origin CXX),default)
 CXX := g++
 endif
 
-BASE_FLAGS := -O2 -g -ggdb -Wall -Werror -fsanitize=undefined -MMD -MP \
+BASE_FLAGS := -O2 -g -ggdb -Wall -Wshadow -Werror -fsanitize=undefined -MMD -MP \
               $(shell pkg-config --cflags $(PC_FILES))
 CFLAGS     := $(BASE_FLAGS)
 CXXFLAGS   := $(BASE_FLAGS) -std=c++17
@@ -136,48 +136,48 @@ CFLAGS_CLIENT := $(shell pkg-config --cflags $(PC_CLIENT))
 LIBS_CLIENT   := $(shell pkg-config --libs   $(PC_CLIENT))
 
 tests/test_client: tests/test_client.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
 tests/test_viewer_connect: tests/test_viewer_connect.c
-	$(CC) -O0 -g -Wall $< -o $@
+	$(CC) -O0 -g -Wall -Wshadow $< -o $@
 
 tests/test_titled_client: tests/test_titled_client.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
 tests/test_viewer_lifecycle: tests/test_viewer_lifecycle.c
-	$(CC) -O0 -g -Wall $< -o $@
+	$(CC) -O0 -g -Wall -Wshadow $< -o $@
 
 tests/test_viewer_multi: tests/test_viewer_multi.c
-	$(CC) -O0 -g -Wall $< -o $@
+	$(CC) -O0 -g -Wall -Wshadow $< -o $@
 
 tests/test_input: tests/test_input.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
 tests/test_pointer: tests/test_pointer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -D_GNU_SOURCE -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
 tests/test_slow_viewer: tests/test_slow_viewer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
 tests/test_clipboard_large: tests/test_clipboard_large.c
-	$(CC) -O0 -g -Wall $(CFLAGS_CLIENT) $< -o $@ $(LIBS_CLIENT)
+	$(CC) -O0 -g -Wall -Wshadow $(CFLAGS_CLIENT) $< -o $@ $(LIBS_CLIENT)
 
 tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
-	$(CXX) -O0 -g -Wall -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
 
 # Same unit test with viewer/connection.cpp under ASan + UBSan
 tests/test_viewer_conn-asan: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
-	$(CXX) -O1 -g -Wall -std=c++17 $(ASAN_EXTRA) -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 $(ASAN_EXTRA) -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
 
 # xdg-shell client glue for C++ tests (plain C object, no sanitizers)
 tests/xdg-shell-client.o: $(GEN_CLIENT_C) $(GEN_CLIENT_H)
-	$(CC) -O0 -g -Wall -I. $(CFLAGS_CLIENT) -c $(GEN_CLIENT_C) -o $@
+	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) -c $(GEN_CLIENT_C) -o $@
 
 tests/test_frame_codec: tests/test_frame_codec.cpp common/frame_codec.cpp common/frame_codec.hpp common/wire.hpp
-	$(CXX) -O1 -g -Wall -std=c++17 -I. tests/test_frame_codec.cpp common/frame_codec.cpp -o $@ -lz
+	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -I. tests/test_frame_codec.cpp common/frame_codec.cpp -o $@ -lz
 
 tests/test_frame_damage: tests/test_frame_damage.cpp common/frame_codec.cpp common/frame_codec.hpp common/wire.hpp tests/xdg-shell-client.o
-	$(CXX) -O0 -g -Wall -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_frame_damage.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_frame_damage.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz
 
 TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_titled_client tests/test_viewer_lifecycle \
@@ -268,9 +268,9 @@ NODEPS        = $(filter-out -MMD -MP,$(1))
 tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(SERVER_SRCS) -- $(call NODEPS,$(CXXFLAGS)) -I.
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
-	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -D_GNU_SOURCE -I. $(CFLAGS_CLIENT)
-	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp -- -std=c++17 -I.
-	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp -- -std=c++17 -I. $(CFLAGS_CLIENT)
+	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
+	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp -- -Wall -Wshadow -std=c++17 -I.
+	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT)
 
 SCAN_DIR := .scan-build
 
