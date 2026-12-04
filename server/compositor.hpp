@@ -18,12 +18,23 @@ struct xwm_surface_pending {
     bool         has_buffer;
     int32_t      attach_x, attach_y;
     wl_resource *frame_callback; // wl_callback resource
-    // damage rects accumulated since last commit
+    // Damage accumulated since the last commit, kept in the coordinate space
+    // the client used: wl_surface.damage (surface) or .damage_buffer (buffer).
     struct damage_rect {
         int32_t x, y, w, h;
     };
-    std::vector<damage_rect> damage;
+    std::vector<damage_rect> damage;                  // buffer coordinates
+    std::vector<damage_rect> surface_damage;          // surface coordinates
+    bool                     damage_overflow = false; // too many rects: treat as full
+
+    // Double-buffered buffer scale and transform (wl_surface v3+)
+    int32_t buffer_scale     = 1;
+    int32_t buffer_transform = WL_OUTPUT_TRANSFORM_NORMAL;
 };
+
+// More damage rects than this in one commit are treated as full damage, so a
+// client can't make the compositor do unbounded region work.
+static constexpr size_t XWM_MAX_DAMAGE_RECTS = 256;
 
 struct xwm_surface_data {
     wl_resource   *self;

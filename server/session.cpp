@@ -105,11 +105,12 @@ struct viewer_conn {
 };
 
 // Last FRAME encoded for a surface, reused when another viewer needs exactly
-// the same update (same snapshot, same rects).
+// the same update (same snapshot, same rects).  Held weakly: the memory goes
+// away as soon as no viewer queue still holds that frame.
 struct frame_cache {
-    uint64_t                                    snapshot_gen = 0;
-    std::vector<xwm_rect>                       rects;
-    std::shared_ptr<const std::vector<uint8_t>> buf;
+    uint64_t                                  snapshot_gen = 0;
+    std::vector<xwm_rect>                     rects;
+    std::weak_ptr<const std::vector<uint8_t>> buf;
 };
 
 // ---------------------------------------------------------------------------
@@ -249,6 +250,16 @@ static void viewer_flush(viewer_conn *v)
             }
             m.buf = std::move(buf);
             v->out_bytes += m.buf->size();
+            // Same rule as viewer_enqueue: one message may exceed the limit,
+            // a backlog behind it may not.
+            if (v->out_bytes > v->sess->outbound_limit && v->outq.size() > 1) {
+                fprintf(stderr,
+                        "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
+                        "disconnecting\n",
+                        v->fd, v->out_bytes, v->sess->outbound_limit);
+                viewer_disconnect(v);
+                return;
+            }
         }
         const uint8_t *p    = m.buf->data() + m.off;
         size_t         left = m.buf->size() - m.off;
@@ -359,6 +370,10 @@ static void broadcast(xwm_session *sess, const std::shared_ptr<const std::vector
 
 // More rects than this are sent as their bounding box instead.
 static constexpr int MAX_FRAME_RECTS = 64;
+// A viewer's accumulated damage for a surface is collapsed to its bounding
+// box beyond this many rects, so a stalled viewer can't make each union
+// slower and the region bigger without limit.
+static constexpr int MAX_DIRTY_RECTS = 256;
 
 static xwm_surface_data *find_surface(xwm_state *state, uint32_t id)
 {
@@ -373,10 +388,16 @@ static void viewer_mark_frame(viewer_conn *v, uint32_t surface_id, const pixman_
 {
     if (v->dead) return;
     viewer_surface &vs = v->surfaces[surface_id];
-    if (damage)
+    if (damage) {
         pixman_region32_union(&vs.dirty, &vs.dirty, damage);
-    else
+        if (pixman_region32_n_rects(&vs.dirty) > MAX_DIRTY_RECTS) {
+            pixman_box32_t ext = *pixman_region32_extents(&vs.dirty);
+            pixman_region32_fini(&vs.dirty);
+            pixman_region32_init_with_extents(&vs.dirty, &ext);
+        }
+    } else {
         vs.full = true;
+    }
     if (vs.queued) return; // the queued entry will pick this damage up
     vs.queued = true;
     v->outq.push_back({nullptr, 0, 0, surface_id});
@@ -445,11 +466,11 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
 
     // Another viewer may already have needed exactly this update.
     frame_cache &cache = v->sess->frame_cache_by_surface[surface_id];
-    if (cache.buf && cache.snapshot_gen == surf->snapshot_gen &&
-        cache.rects.size() == rects.size() &&
+    if (cache.snapshot_gen == surf->snapshot_gen && cache.rects.size() == rects.size() &&
         (rects.empty() ||
-         memcmp(cache.rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0))
-        return cache.buf;
+         memcmp(cache.rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0)) {
+        if (auto shared = cache.buf.lock()) return shared;
+    }
 
     auto msg = std::make_shared<std::vector<uint8_t>>();
     xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, surf->snapshot.data(),
@@ -464,9 +485,9 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
     memcpy(msg->data(), &hdr, sizeof(hdr));
 
     cache.snapshot_gen = surf->snapshot_gen;
-    cache.rects        = rects;
+    cache.rects        = std::move(rects);
     cache.buf          = msg;
-    return cache.buf;
+    return msg;
 }
 
 // ---------------------------------------------------------------------------
