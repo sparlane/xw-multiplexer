@@ -10,7 +10,13 @@ make check    # build and run the smoke test suite (exits 0 on pass)
 make clean    # remove all build artifacts and generated files
 make format        # reformat all tracked C/C++ files with clang-format
 make format-check  # fail if any file isn't formatted (run by CI)
+make leak-check    # tests against an LSan build of the server (and viewer, if WAYLAND_DISPLAY is set)
+make asan-check    # tests against an ASan+UBSan build (errors fatal)
+make tidy          # clang-tidy with .clang-tidy; any finding fails
+make scan          # clang static analyzer (scan-build) over a rebuild; reports in scan-report/
 ```
+
+**CI** (`.github/workflows/ci.yml`) runs `format-check`, `check`, `leak-check` + `asan-check`, and `tidy` + `scan` on every push and PR; all must pass. CI uses the LLVM 18 tools: pass `CLANG_TIDY=clang-tidy-18` / `SCAN_BUILD=scan-build-18` if your defaults differ. `.github/workflows/codeql.yml` runs GitHub CodeQL (results in the Security tab, not a merge gate). New clang-tidy findings should be fixed, not suppressed; if a check is genuinely wrong for this codebase, disable it in `.clang-tidy` with a comment saying why.
 
 **Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
@@ -88,7 +94,7 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 8. **Large clipboard** (`test_clipboard_large`) — 1 MiB SEL_FETCHED split across many writes reaches the app intact.
 9. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
 
-Tests are plain C except `test_viewer_conn.cpp` (C++, links `viewer/connection.cpp`); all are compiled without UBSan. `make leak-check` runs the same sequence against an LSan build; its xw-view check needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
+The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp` (C++, links `viewer/connection.cpp`); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check`. `leak-check`'s xw-view step needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
 
 ## Known gaps
 

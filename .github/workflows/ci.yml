@@ -52,5 +52,59 @@ jobs:
       - name: make check
         run: make check
 
+  # Server under LeakSanitizer, and under AddressSanitizer + UBSan (fatal).
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev
+
+      - name: Set up runtime dir
+        run: |
+          dir="$RUNNER_TEMP/xdg-runtime"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          echo "XDG_RUNTIME_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: make leak-check
-        run: make leak-check
+        run: make -j"$(nproc)" leak-check
+
+      - name: make asan-check
+        run: make -j"$(nproc)" asan-check
+
+  # clang-tidy (.clang-tidy) and the clang static analyzer; any finding fails.
+  static-analysis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev \
+            clang-18 clang-tidy-18 clang-tools-18
+
+      - name: make tidy
+        run: make tidy CLANG_TIDY=clang-tidy-18
+
+      - name: make scan
+        run: make scan SCAN_BUILD=scan-build-18
+
+      - name: Upload scan-build report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-build-report
+          path: scan-report/
+          if-no-files-found: ignore
