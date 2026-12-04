@@ -60,7 +60,8 @@ void session_send_sel_offer(struct xwm_state *state,
 void session_send_sel_clear(struct xwm_state *state);
 
 // Ask the primary viewer to fetch data from the real compositor's selection (XWM_MSG_SEL_FETCH).
-void session_send_sel_fetch(struct xwm_state *state, const char *mime);
+// Returns the id of the viewer asked, or 0 if there is no primary viewer.
+uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime);
 
 // --- Drag-and-drop ---
 

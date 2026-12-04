@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 
 #include <vector>
 #include <deque>
@@ -31,6 +33,14 @@
 
 // Largest viewer→server payload we accept (clipboard data is the big one).
 static constexpr uint32_t MAX_INBOUND_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
+
+// Cap on partially received inbound data summed over all viewers.  A viewer
+// whose incomplete message pushes the total past this is disconnected.
+static constexpr size_t MAX_INBOUND_TOTAL = 64u * 1024 * 1024; // 64 MiB
+
+// SEL_INCOMING sanity limits.
+static constexpr uint32_t MAX_SEL_MIMES       = 64;
+static constexpr size_t   MAX_SEL_OFFER_BYTES = 64 * 1024;
 
 // Default cap on bytes queued for a single viewer.  A viewer whose backlog
 // exceeds this (with more than one message queued) is disconnected.
@@ -148,6 +158,9 @@ static void viewer_disconnect(viewer_conn *v)
     v->out_bytes = 0;
     std::vector<uint8_t>().swap(v->inbuf);
 
+    // Apps waiting on clipboard data from this viewer get EOF.
+    data_device_cancel_fetches_for_viewer(sess->state, v->id);
+
     // If this was the primary, promote the first surviving viewer
     if (was_primary) {
         for (auto *other : sess->viewers) {
@@ -226,6 +239,11 @@ static std::shared_ptr<const std::vector<uint8_t>>
 build_msg2(xwm_msg_type type, const void *head, size_t head_len,
            const void *tail, size_t tail_len)
 {
+    if (head_len > UINT32_MAX || tail_len > UINT32_MAX - head_len) {
+        fprintf(stderr, "session: outbound message of %zu bytes exceeds wire limit, dropped\n",
+                head_len + tail_len);
+        return nullptr;
+    }
     uint32_t len = (uint32_t)(head_len + tail_len);
     auto buf = std::make_shared<std::vector<uint8_t>>(sizeof(xwm_msg_header) + len);
     xwm_msg_header hdr{ (uint32_t)type, len };
@@ -246,7 +264,7 @@ static void viewer_enqueue(viewer_conn *v,
                            std::shared_ptr<const std::vector<uint8_t>> buf,
                            uint64_t coalesce_key = 0)
 {
-    if (v->dead) return;
+    if (v->dead || !buf) return;
 
     if (coalesce_key) {
         // Drop any older, not-yet-started message with the same key.  The
@@ -263,6 +281,9 @@ static void viewer_enqueue(viewer_conn *v,
     v->out_bytes += buf->size();
     v->outq.push_back({ std::move(buf), 0, coalesce_key });
 
+    // A single message is always allowed, even one larger than the limit
+    // (e.g. a full frame of a very large surface); the limit bounds backlog.
+    // Coalescing keeps that to one pending frame per surface.
     if (v->out_bytes > v->sess->outbound_limit && v->outq.size() > 1) {
         fprintf(stderr, "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
                 "disconnecting\n", v->fd, v->out_bytes, v->sess->outbound_limit);
@@ -284,6 +305,7 @@ static void broadcast(xwm_session *sess,
                       const std::shared_ptr<const std::vector<uint8_t>> &buf,
                       uint64_t coalesce_key = 0)
 {
+    if (!buf) return;
     // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
     for (size_t i = 0; i < sess->viewers.size(); ++i)
         if (!sess->viewers[i]->dead)
@@ -300,11 +322,14 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
     if (mask & WL_EVENT_READABLE) {
         uint8_t buf[4096];
         ssize_t n;
-        while ((n = read(pr->read_fd, buf, sizeof(buf))) > 0)
-            pr->data.insert(pr->data.end(), buf, buf + (size_t)n);
-        // If only READABLE fired (no HANGUP yet) and we got EAGAIN, keep waiting
-        if (!(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) && n < 0 &&
-            (errno == EAGAIN || errno == EWOULDBLOCK))
+        for (;;) {
+            n = read(pr->read_fd, buf, sizeof(buf));
+            if (n > 0) { pr->data.insert(pr->data.end(), buf, buf + (size_t)n); continue; }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        // Not at EOF yet (EAGAIN): keep waiting for more data or the hangup.
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return 0;
     }
 
@@ -634,8 +659,11 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         break;
     }
 
+    // Clipboard / DnD: only the primary viewer (the one the app's selection
+    // and drags are offered to) may read app data or set the selection.
     case XWM_MSG_SEL_REQ: {
         // Viewer wants data from the app's clipboard source
+        if (!v->is_primary) break;
         if (size < sizeof(xwm_sel_req)) break;
         xwm_sel_req req;
         memcpy(&req, data, sizeof(req));
@@ -648,24 +676,40 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
 
     case XWM_MSG_SEL_INCOMING: {
         // Viewer reports that the real compositor set a new selection
-        if (size < sizeof(xwm_sel_offer_hdr)) break;
+        if (!v->is_primary) break;
+        if (size < sizeof(xwm_sel_offer_hdr) || size > MAX_SEL_OFFER_BYTES) break;
         xwm_sel_offer_hdr oh;
         memcpy(&oh, data, sizeof(oh));
+        if (oh.num_mimes > MAX_SEL_MIMES) {
+            fprintf(stderr, "session: SEL_INCOMING with %u MIME types rejected\n",
+                    oh.num_mimes);
+            break;
+        }
         std::vector<std::string> mimes;
         const char *p = (const char *)(data + sizeof(xwm_sel_offer_hdr));
         size_t      rem = size - sizeof(xwm_sel_offer_hdr);
-        for (uint32_t i = 0; i < oh.num_mimes && rem > 0; ++i) {
+        bool        ok  = true;
+        for (uint32_t i = 0; i < oh.num_mimes; ++i) {
             size_t len = strnlen(p, rem);
-            mimes.emplace_back(p, len);
+            // Each entry must be NUL-terminated within the payload.
+            if (len == rem) { ok = false; break; }
+            // Skip entries that can't round-trip through xwm_sel_req.mime.
+            if (len > 0 && len < sizeof(xwm_sel_req::mime))
+                mimes.emplace_back(p, len);
             p   += len + 1;
-            rem -= std::min(rem, len + 1);
+            rem -= len + 1;
+        }
+        if (!ok) {
+            fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
+            break;
         }
         data_device_set_incoming_selection(sess->state, mimes);
         break;
     }
 
     case XWM_MSG_SEL_FETCHED: {
-        // Viewer delivered data from the real compositor's selection
+        // Viewer delivered data from the real compositor's selection.  Only
+        // matched against requests sent to this viewer (see data_device).
         if (size < sizeof(xwm_sel_data_hdr)) break;
         xwm_sel_data_hdr dh;
         memcpy(&dh, data, sizeof(dh));
@@ -673,12 +717,13 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         const uint8_t *data_ptr = data + sizeof(xwm_sel_data_hdr);
         size_t avail = size - sizeof(xwm_sel_data_hdr);
         uint32_t nbytes = (uint32_t)std::min((size_t)dh.nbytes, avail);
-        data_device_deliver_incoming_fetch(sess->state, dh.mime, data_ptr, nbytes);
+        data_device_deliver_incoming_fetch(sess->state, v->id, dh.mime, data_ptr, nbytes);
         break;
     }
 
     case XWM_MSG_DND_DATA_REQ: {
         // Viewer wants DnD data from the app's drag source
+        if (!v->is_primary) break;
         if (size < sizeof(xwm_sel_req)) break;
         xwm_sel_req req;
         memcpy(&req, data, sizeof(req));
@@ -748,6 +793,19 @@ static bool viewer_read(viewer_conn *v)
     if (eof) {
         viewer_disconnect(v);
         return false;
+    }
+
+    // Bound memory held by incomplete messages across all viewers.
+    if (!v->inbuf.empty()) {
+        size_t total = 0;
+        for (auto *o : v->sess->viewers)
+            if (!o->dead) total += o->inbuf.size();
+        if (total > MAX_INBOUND_TOTAL) {
+            fprintf(stderr, "session: pending viewer input %zu bytes exceeds limit, "
+                    "disconnecting fd=%d\n", total, v->fd);
+            viewer_disconnect(v);
+            return false;
+        }
     }
     return true;
 }
@@ -822,15 +880,18 @@ bool session_init(struct xwm_state *state, const char *name)
 
     if (const char *lim = getenv("XWM_VIEWER_QUEUE_LIMIT")) {
         char *end = nullptr;
+        errno = 0;
         unsigned long long v = strtoull(lim, &end, 10);
-        if (end != lim && *end == '\0' && v > 0)
+        // strtoull accepts a leading '-' (wrapping the value); require digits only.
+        if (lim[0] >= '0' && lim[0] <= '9' && end != lim && *end == '\0' &&
+            errno == 0 && v > 0 && v <= SIZE_MAX)
             sess->outbound_limit = (size_t)v;
         else
             fprintf(stderr, "session: ignoring invalid XWM_VIEWER_QUEUE_LIMIT=%s\n", lim);
     }
 
     const char *runtime = getenv("XDG_RUNTIME_DIR");
-    if (!runtime) runtime = "/tmp";
+    if (!runtime || !*runtime) runtime = "/tmp";
     snprintf(sess->sock_path, sizeof(sess->sock_path),
              "%s/xwm-%s.viewer.sock", runtime, name);
 
@@ -1014,13 +1075,17 @@ void session_send_sel_clear(struct xwm_state *state)
     send_to_primary(sess, XWM_MSG_SEL_CLEAR, nullptr, 0);
 }
 
-void session_send_sel_fetch(struct xwm_state *state, const char *mime)
+uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime)
 {
     auto *sess = state->session;
-    if (!sess) return;
+    if (!sess) return 0;
+    viewer_conn *v = primary_viewer(sess);
+    if (!v) return 0;
     xwm_sel_req req{};
     strncpy(req.mime, mime, sizeof(req.mime) - 1);
-    send_to_primary(sess, XWM_MSG_SEL_FETCH, &req, sizeof(req));
+    viewer_send(v, XWM_MSG_SEL_FETCH, &req, sizeof(req));
+    // viewer_send may have disconnected it (queue limit); then nobody will answer.
+    return v->dead ? 0 : v->id;
 }
 
 void session_send_dnd_start(struct xwm_state *state,

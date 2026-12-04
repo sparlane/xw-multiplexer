@@ -92,12 +92,38 @@ static int connect_viewer(const char *path)
     return fd;
 }
 
-/* Incremental parser for viewer B: counts complete FRAME messages. */
-static uint8_t  hdr_buf[8];
-static size_t   hdr_got;
-static uint32_t cur_type;
-static size_t   body_left;
-static int      viewer_frames;
+/* Incremental parser for viewer B: counts complete, well-formed FRAME
+ * messages (fixed header present, 256x256, pixel bytes match payload). */
+typedef struct __attribute__((packed)) {
+    uint32_t surface_id, width, height, format, encoding, num_rects, pixel_data_bytes;
+} xwm_frame;
+
+#define FRAME_W 256
+#define FRAME_H 256
+
+static uint8_t   hdr_buf[8];
+static size_t    hdr_got;
+static uint32_t  cur_type;
+static uint32_t  cur_len;
+static size_t    body_left;
+static uint8_t   fr_buf[sizeof(xwm_frame)];
+static size_t    fr_got;
+static int       viewer_frames;
+static int       bad_frames;
+
+static void finish_message(void)
+{
+    if (cur_type != XWM_MSG_FRAME) return;
+    xwm_frame fr;
+    if (fr_got < sizeof(fr)) { bad_frames++; return; }
+    memcpy(&fr, fr_buf, sizeof(fr));
+    if (fr.width == FRAME_W && fr.height == FRAME_H &&
+        fr.pixel_data_bytes == cur_len - sizeof(fr) &&
+        (fr.encoding != 0 || fr.pixel_data_bytes == FRAME_W * FRAME_H * 4))
+        viewer_frames++;
+    else
+        bad_frames++;
+}
 
 static int drain_viewer(int fd)
 {
@@ -116,18 +142,26 @@ static int drain_viewer(int fd)
                 if (hdr_got == 8) {
                     xwm_msg_header h; memcpy(&h, hdr_buf, 8);
                     cur_type  = h.msg_type;
+                    cur_len   = h.payload_length;
                     body_left = h.payload_length;
+                    fr_got    = 0;
                     if (body_left == 0) {
-                        if (cur_type == XWM_MSG_FRAME) viewer_frames++;
+                        finish_message();
                         hdr_got = 0;
                     }
                 }
             } else {
                 size_t take = body_left;
                 if (take > (size_t)n - off) take = (size_t)n - off;
+                if (fr_got < sizeof(fr_buf)) {
+                    size_t f = sizeof(fr_buf) - fr_got;
+                    if (f > take) f = take;
+                    memcpy(fr_buf + fr_got, buf + off, f);
+                    fr_got += f;
+                }
                 body_left -= take; off += take;
                 if (body_left == 0) {
-                    if (cur_type == XWM_MSG_FRAME) viewer_frames++;
+                    finish_message();
                     hdr_got = 0;
                 }
             }
@@ -171,7 +205,7 @@ int main(int argc, char **argv)
     wl_surface_commit(surf);
     while (!configured && wl_display_roundtrip(dpy) >= 0) {}
 
-    const int W = 256, H = 256, stride = W * 4;
+    const int W = FRAME_W, H = FRAME_H, stride = W * 4;
     size_t size = (size_t)stride * H;
     int mfd = memfd_create("xwm-slow-viewer", MFD_CLOEXEC);
     if (mfd < 0 || ftruncate(mfd, (off_t)size) < 0) { perror("memfd"); return 1; }
@@ -223,9 +257,9 @@ int main(int argc, char **argv)
     wl_surface_destroy(surf);
     wl_display_disconnect(dpy);
 
-    if (frames_done < 20 || viewer_frames < 10) {
-        fprintf(stderr, "test_slow_viewer: FAIL (frame callbacks=%d, good viewer frames=%d)\n",
-                frames_done, viewer_frames);
+    if (frames_done < 20 || viewer_frames < 10 || bad_frames) {
+        fprintf(stderr, "test_slow_viewer: FAIL (frame callbacks=%d, good viewer frames=%d, "
+                "malformed frames=%d)\n", frames_done, viewer_frames, bad_frames);
         return 1;
     }
     printf("test_slow_viewer: OK (frame callbacks=%d, good viewer frames=%d)\n",
