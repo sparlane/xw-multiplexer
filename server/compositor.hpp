@@ -13,49 +13,51 @@ void compositor_tick(struct xwm_state *state);
 
 // Pending/current double-buffer state for a wl_surface
 struct xwm_surface_pending {
-    wl_resource *buffer;        // wl_buffer resource (nullptr = detach)
+    wl_resource *buffer; // wl_buffer resource (nullptr = detach)
     bool         has_buffer;
     int32_t      attach_x, attach_y;
     wl_resource *frame_callback; // wl_callback resource
     // damage rects accumulated since last commit
-    struct damage_rect { int32_t x, y, w, h; };
+    struct damage_rect {
+        int32_t x, y, w, h;
+    };
     std::vector<damage_rect> damage;
 };
 
 struct xwm_surface_data {
-    wl_resource           *self;
-    uint32_t               id = 0;   // stable monotonic surface ID (assigned at create time)
-    xwm_state             *state;
-    struct wl_list         link;         // in state->surfaces
+    wl_resource   *self;
+    uint32_t       id = 0; // stable monotonic surface ID (assigned at create time)
+    xwm_state     *state;
+    struct wl_list link; // in state->surfaces
 
-    xwm_surface_pending    pending;
-    xwm_surface_pending    current;
+    xwm_surface_pending pending;
+    xwm_surface_pending current;
 
     // Last committed pixel snapshot (ARGB8888/XRGB8888)
-    std::vector<uint8_t>   snapshot;
-    int32_t                snapshot_width = 0;
-    int32_t                snapshot_height = 0;
-    uint32_t               snapshot_format = 0;
+    std::vector<uint8_t> snapshot;
+    int32_t              snapshot_width  = 0;
+    int32_t              snapshot_height = 0;
+    uint32_t             snapshot_format = 0;
 
     // Linked xdg_surface resource for the top-level role, if any.
-    wl_resource           *xdg_surface_res = nullptr;
+    wl_resource *xdg_surface_res = nullptr;
 
     // Surface role and popup positioning
-    xwm_surface_role       role         = XWM_SURFACE_ROLE_NONE;
-    std::string            title;
-    std::string            app_id;
-    uint32_t               popup_parent = 0;  // parent surface_id for POPUP role
-    int32_t                popup_x      = 0;
-    int32_t                popup_y      = 0;
+    xwm_surface_role role = XWM_SURFACE_ROLE_NONE;
+    std::string      title;
+    std::string      app_id;
+    uint32_t         popup_parent = 0; // parent surface_id for POPUP role
+    int32_t          popup_x      = 0;
+    int32_t          popup_y      = 0;
 
     // Window geometry from xdg_surface.set_window_geometry (wgeom_w==0 means not set)
-    int32_t                wgeom_x      = 0;
-    int32_t                wgeom_y      = 0;
-    int32_t                wgeom_w      = 0;
-    int32_t                wgeom_h      = 0;
+    int32_t wgeom_x = 0;
+    int32_t wgeom_y = 0;
+    int32_t wgeom_w = 0;
+    int32_t wgeom_h = 0;
 
     // True once SURFACE_NEW has been broadcast to viewers (prevents double-announce)
-    bool                   announced    = false;
+    bool announced = false;
 };
 
 void compositor_global_create(struct xwm_state *state);

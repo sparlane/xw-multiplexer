@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include <utility>   // std::pair
+#include <utility> // std::pair
 
 class ViewerConnection;
 struct ViewerDisplayImpl;
@@ -19,10 +19,10 @@ struct Picker;
 // Per-surface state in the viewer
 // ---------------------------------------------------------------------------
 struct ViewerSurface {
-    uint32_t id;
-    uint32_t width;
-    uint32_t height;
-    uint32_t format;
+    uint32_t           id;
+    uint32_t           width;
+    uint32_t           height;
+    uint32_t           format;
     ViewerDisplayImpl *impl;
 
     // Metadata kept for the picker and for show-after-hide restore
@@ -31,14 +31,14 @@ struct ViewerSurface {
     std::vector<uint8_t> last_pixels; // last decompressed ARGB frame
 
     // Wayland client objects — null when surface is hidden
-    struct wl_surface   *wl_surf   = nullptr;
-    struct xdg_surface  *xdg_surf  = nullptr;
-    struct xdg_toplevel *toplevel  = nullptr;
-    struct wl_shm_pool  *shm_pool  = nullptr;
-    struct wl_buffer    *buffer    = nullptr;
-    void                *shm_data  = nullptr;
-    size_t               shm_size  = 0;
-    int                  shm_fd    = -1;
+    struct wl_surface   *wl_surf  = nullptr;
+    struct xdg_surface  *xdg_surf = nullptr;
+    struct xdg_toplevel *toplevel = nullptr;
+    struct wl_shm_pool  *shm_pool = nullptr;
+    struct wl_buffer    *buffer   = nullptr;
+    void                *shm_data = nullptr;
+    size_t               shm_size = 0;
+    int                  shm_fd   = -1;
 
     bool configured         = false;
     bool needs_resize       = false;
@@ -73,9 +73,9 @@ struct ViewerPopup {
 // Surface deferred by filter — waiting for title/app-id match
 // ---------------------------------------------------------------------------
 struct PendingSurface {
-    xwm_surface_new      info;
-    std::string          title;
-    std::string          app_id;
+    xwm_surface_new info;
+    std::string     title;
+    std::string     app_id;
     // Last frame received while pending (stored decompressed / RAW for replay)
     std::vector<uint8_t> last_frame_payload; // xwm_frame header + pixel bytes
 };
@@ -92,18 +92,18 @@ struct ViewerDisplayImpl {
     struct xdg_wm_base      *wm_base       = nullptr;
 
     // Pointer / cursor state
-    struct wl_pointer  *pointer         = nullptr;
-    struct wl_seat     *seat            = nullptr;
-    struct wl_surface  *cursor_surf     = nullptr;
-    struct wl_buffer   *cursor_buf      = nullptr;
-    void               *cursor_shm      = nullptr;
-    size_t              cursor_size      = 0;
-    int                 cursor_fd        = -1;
-    uint32_t            cursor_width     = 0;
-    uint32_t            cursor_height    = 0;
-    uint32_t            pointer_serial   = 0;
-    uint32_t            last_button_serial = 0;
-    ViewerConnection   *conn             = nullptr;
+    struct wl_pointer *pointer            = nullptr;
+    struct wl_seat    *seat               = nullptr;
+    struct wl_surface *cursor_surf        = nullptr;
+    struct wl_buffer  *cursor_buf         = nullptr;
+    void              *cursor_shm         = nullptr;
+    size_t             cursor_size        = 0;
+    int                cursor_fd          = -1;
+    uint32_t           cursor_width       = 0;
+    uint32_t           cursor_height      = 0;
+    uint32_t           pointer_serial     = 0;
+    uint32_t           last_button_serial = 0;
+    ViewerConnection  *conn               = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id
@@ -118,8 +118,8 @@ struct ViewerDisplayImpl {
     std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
 
     // Picker window
-    Picker      *picker    = nullptr;
-    GMainLoop   *main_loop = nullptr;
+    Picker    *picker    = nullptr;
+    GMainLoop *main_loop = nullptr;
 
     bool running = false;
 
@@ -135,14 +135,14 @@ struct ViewerDisplayImpl {
     // Our outgoing data source (for when the app sets the clipboard)
     struct wl_data_source *sel_source = nullptr;
     // The real compositor's current selection offer (for incoming clipboard)
-    struct wl_data_offer  *incoming_offer = nullptr;
+    struct wl_data_offer *incoming_offer = nullptr;
     // MIME types from the real compositor's current selection
     std::vector<std::string> incoming_offer_mimes;
     // Pending send requests: real compositor asked our sel_source for data in <mime>
     // We sent SEL_REQ to server, waiting for SEL_DATA; when it arrives, write to <fd>.
-    std::vector<std::pair<std::string,int>> sel_pending_sends;   // {mime, write_fd}
+    std::vector<std::pair<std::string, int>> sel_pending_sends; // {mime, write_fd}
     // Pending DnD send requests: same pattern for DnD_DATA_REQ / DND_DATA
-    std::vector<std::pair<std::string,int>> dnd_pending_sends;   // {mime, write_fd}
+    std::vector<std::pair<std::string, int>> dnd_pending_sends; // {mime, write_fd}
 
     // --- Drag-and-drop ---
 
@@ -158,6 +158,5 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);
 
 // XWM message dispatcher — defined in display.cpp, called by picker.cpp's GLib source
-void handle_xwm_message(ViewerDisplayImpl *impl,
-                         const xwm_msg_header &hdr,
-                         std::vector<uint8_t> &payload);
+void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
+                        std::vector<uint8_t> &payload);

@@ -14,18 +14,21 @@
 #include <sys/poll.h>
 #include <stdint.h>
 
-typedef struct { uint32_t msg_type; uint32_t payload_length; } xwm_msg_header;
+typedef struct {
+    uint32_t msg_type;
+    uint32_t payload_length;
+} xwm_msg_header;
 
-#define XWM_MSG_HELLO       0x01
+#define XWM_MSG_HELLO 0x01
 #define XWM_MSG_SURFACE_NEW 0x10
 #define XWM_MSG_SURFACE_DEL 0x11
-#define XWM_MSG_FRAME       0x12
-#define XWM_MSG_ATTACH_ACK  0x30
+#define XWM_MSG_FRAME 0x12
+#define XWM_MSG_ATTACH_ACK 0x30
 
 static int recv_exact(int fd, void *buf, size_t len)
 {
-    uint8_t *p = buf;
-    size_t got = 0;
+    uint8_t *p   = buf;
+    size_t   got = 0;
     while (got < len) {
         ssize_t n = read(fd, p + got, len - got);
         if (n <= 0) return -1;
@@ -42,24 +45,31 @@ int main(int argc, char *argv[])
     }
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) { perror("socket"); return 1; }
+    if (fd < 0) {
+        perror("socket");
+        return 1;
+    }
 
-    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", argv[1]);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("connect"); close(fd); return 1;
+        perror("connect");
+        close(fd);
+        return 1;
     }
 
     // Send ATTACH_ACK
-    xwm_msg_header ack = { XWM_MSG_ATTACH_ACK, 0 };
+    xwm_msg_header ack = {XWM_MSG_ATTACH_ACK, 0};
     if (write(fd, &ack, sizeof(ack)) != (ssize_t)sizeof(ack)) {
-        fprintf(stderr, "FAIL: write attach_ack\n"); close(fd); return 1;
+        fprintf(stderr, "FAIL: write attach_ack\n");
+        close(fd);
+        return 1;
     }
 
     // Wait up to 2 seconds for a FRAME message
     int got_frame = 0;
     for (int tries = 0; tries < 200 && !got_frame; tries++) {
-        struct pollfd pfd = { fd, POLLIN, 0 };
+        struct pollfd pfd = {fd, POLLIN, 0};
         if (poll(&pfd, 1, 10) <= 0) continue;
 
         xwm_msg_header hdr;
@@ -69,14 +79,13 @@ int main(int argc, char *argv[])
         if (hdr.payload_length > 0) {
             uint8_t *buf = malloc(hdr.payload_length);
             if (!buf || recv_exact(fd, buf, hdr.payload_length) < 0) {
-                free(buf); break;
+                free(buf);
+                break;
             }
             free(buf);
         }
 
-        if (hdr.msg_type == XWM_MSG_FRAME || hdr.msg_type == XWM_MSG_SURFACE_NEW) {
-            got_frame = 1;
-        }
+        if (hdr.msg_type == XWM_MSG_FRAME || hdr.msg_type == XWM_MSG_SURFACE_NEW) { got_frame = 1; }
     }
 
     close(fd);

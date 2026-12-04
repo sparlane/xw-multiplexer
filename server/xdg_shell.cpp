@@ -19,21 +19,21 @@ struct xdg_positioner_data {
     int32_t  offset_x, offset_y;
 };
 
-static void positioner_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void positioner_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 static void positioner_set_size(wl_client *, wl_resource *res, int32_t w, int32_t h)
 {
-    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
-    d->width = w; d->height = h;
+    auto *d   = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->width  = w;
+    d->height = h;
 }
-static void positioner_set_anchor_rect(wl_client *, wl_resource *res,
-    int32_t x, int32_t y, int32_t w, int32_t h)
+static void positioner_set_anchor_rect(wl_client *, wl_resource *res, int32_t x, int32_t y,
+                                       int32_t w, int32_t h)
 {
-    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
-    d->anchor_rect_x = x; d->anchor_rect_y = y;
-    d->anchor_rect_w = w; d->anchor_rect_h = h;
+    auto *d          = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->anchor_rect_x = x;
+    d->anchor_rect_y = y;
+    d->anchor_rect_w = w;
+    d->anchor_rect_h = h;
 }
 static void positioner_set_anchor(wl_client *, wl_resource *res, uint32_t anchor)
 {
@@ -49,17 +49,15 @@ static void positioner_set_constraint_adjustment(wl_client *, wl_resource *res, 
 }
 static void positioner_set_offset(wl_client *, wl_resource *res, int32_t x, int32_t y)
 {
-    auto *d = (xdg_positioner_data *)wl_resource_get_user_data(res);
-    d->offset_x = x; d->offset_y = y;
+    auto *d     = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->offset_x = x;
+    d->offset_y = y;
 }
 static void positioner_set_reactive(wl_client *, wl_resource *) {}
 static void positioner_set_parent_size(wl_client *, wl_resource *, int32_t, int32_t) {}
 static void positioner_set_parent_configure(wl_client *, wl_resource *, uint32_t) {}
 
-static void positioner_resource_destroy(wl_resource *res)
-{
-    free(wl_resource_get_user_data(res));
-}
+static void positioner_resource_destroy(wl_resource *res) { free(wl_resource_get_user_data(res)); }
 
 static const struct xdg_positioner_interface positioner_implementation = {
     .destroy                   = positioner_destroy,
@@ -79,11 +77,11 @@ static const struct xdg_positioner_interface positioner_implementation = {
 // ---------------------------------------------------------------------------
 
 struct xdg_surface_data {
-    wl_resource  *surface_res;   // underlying wl_surface
-    wl_resource  *toplevel_res;  // if role is toplevel
-    wl_resource  *popup_res;     // if role is popup
-    xwm_state    *state;
-    bool          configured;
+    wl_resource *surface_res;  // underlying wl_surface
+    wl_resource *toplevel_res; // if role is toplevel
+    wl_resource *popup_res;    // if role is popup
+    xwm_state   *state;
+    bool         configured;
 };
 
 // ---------------------------------------------------------------------------
@@ -98,15 +96,12 @@ struct xdg_toplevel_data {
     uint32_t     resize_edges;
 };
 
-static void toplevel_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void toplevel_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+    auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd   = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (surf) {
         surf->title = title;
@@ -116,8 +111,8 @@ static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 }
 static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+    auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd   = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (surf) {
         surf->app_id = app_id;
@@ -125,12 +120,15 @@ static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_i
     }
     std::cout << "xdg_toplevel: app_id=" << app_id << std::endl;
 }
-static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,
-                                       uint32_t, int32_t, int32_t) {}
-
-static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t height, uint32_t states)
+static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *, uint32_t, int32_t,
+                                      int32_t)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+}
+
+static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t height,
+                                    uint32_t states)
+{
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
 
     struct wl_array state_array;
@@ -179,9 +177,9 @@ static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
 static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surface_id)
 {
     xwm_surface_data *surf;
-    wl_list_for_each(surf, &state->surfaces, link) {
-        if (surf->id == surface_id)
-            return surf->self;
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (surf->id == surface_id) return surf->self;
     }
     return nullptr;
 }
@@ -195,8 +193,7 @@ static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
     session_surface_unmaximize_requested(sd->state, surf->id);
 }
 
-void xdg_shell_handle_surface_configure(struct xwm_state *state,
-                                        const xwm_surface_configure *msg)
+void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surface_configure *msg)
 {
     wl_resource *surface_res = find_surface_resource_by_id(state, msg->surface_id);
     if (!surface_res) return;
@@ -210,8 +207,8 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state,
         uint32_t *state_entry = (uint32_t *)wl_array_add(&states, sizeof(*state_entry));
         if (state_entry) *state_entry = msg->state;
     }
-    xdg_toplevel_send_configure(xdg_d->toplevel_res, (int32_t)msg->width,
-                                (int32_t)msg->height, &states);
+    xdg_toplevel_send_configure(xdg_d->toplevel_res, (int32_t)msg->width, (int32_t)msg->height,
+                                &states);
     wl_array_release(&states);
     uint32_t serial = xwm_next_serial(state);
     xdg_surface_send_configure(surf_d->xdg_surface_res, serial);
@@ -220,22 +217,20 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state,
 
 static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t serial)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *d   = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     d->moving = true;
     send_toplevel_configure(res, 0, 0, 0);
-    if (d->xdg_surface_res)
-        broadcast_surface_move(d->xdg_surface_res);
+    if (d->xdg_surface_res) broadcast_surface_move(d->xdg_surface_res);
 }
 
-static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *,
-                             uint32_t serial, uint32_t edges)
+static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *, uint32_t serial,
+                            uint32_t edges)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    d->resizing = true;
+    auto *d         = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    d->resizing     = true;
     d->resize_edges = edges;
     send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_RESIZING);
-    if (d->xdg_surface_res)
-        broadcast_surface_resize(d->xdg_surface_res, edges);
+    if (d->xdg_surface_res) broadcast_surface_resize(d->xdg_surface_res, edges);
 }
 
 static void toplevel_set_max_size(wl_client *, wl_resource *, int32_t, int32_t) {}
@@ -244,15 +239,13 @@ static void toplevel_set_maximized(wl_client *, wl_resource *res)
 {
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_MAXIMIZED);
-    if (d->xdg_surface_res)
-        broadcast_surface_maximize(d->xdg_surface_res);
+    if (d->xdg_surface_res) broadcast_surface_maximize(d->xdg_surface_res);
 }
 static void toplevel_unset_maximized(wl_client *, wl_resource *res)
 {
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     send_toplevel_configure(res, 0, 0, 0);
-    if (d->xdg_surface_res)
-        broadcast_surface_unmaximize(d->xdg_surface_res);
+    if (d->xdg_surface_res) broadcast_surface_unmaximize(d->xdg_surface_res);
 }
 static void toplevel_set_fullscreen(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_unset_fullscreen(wl_client *, wl_resource *) {}
@@ -265,20 +258,20 @@ static void toplevel_resource_destroy(wl_resource *res)
 }
 
 static const struct xdg_toplevel_interface toplevel_implementation = {
-    .destroy            = toplevel_destroy,
-    .set_parent         = toplevel_set_parent,
-    .set_title          = toplevel_set_title,
-    .set_app_id         = toplevel_set_app_id,
-    .show_window_menu   = toplevel_show_window_menu,
-    .move               = toplevel_move,
-    .resize             = toplevel_resize,
-    .set_max_size       = toplevel_set_max_size,
-    .set_min_size       = toplevel_set_min_size,
-    .set_maximized      = toplevel_set_maximized,
-    .unset_maximized    = toplevel_unset_maximized,
-    .set_fullscreen     = toplevel_set_fullscreen,
-    .unset_fullscreen   = toplevel_unset_fullscreen,
-    .set_minimized      = toplevel_set_minimized,
+    .destroy          = toplevel_destroy,
+    .set_parent       = toplevel_set_parent,
+    .set_title        = toplevel_set_title,
+    .set_app_id       = toplevel_set_app_id,
+    .show_window_menu = toplevel_show_window_menu,
+    .move             = toplevel_move,
+    .resize           = toplevel_resize,
+    .set_max_size     = toplevel_set_max_size,
+    .set_min_size     = toplevel_set_min_size,
+    .set_maximized    = toplevel_set_maximized,
+    .unset_maximized  = toplevel_unset_maximized,
+    .set_fullscreen   = toplevel_set_fullscreen,
+    .unset_fullscreen = toplevel_unset_fullscreen,
+    .set_minimized    = toplevel_set_minimized,
 };
 
 // ---------------------------------------------------------------------------
@@ -291,25 +284,20 @@ struct xdg_popup_data {
     xwm_state   *state;
 };
 
-static void popup_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void popup_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
-static void popup_grab(wl_client *, wl_resource *, wl_resource * /*seat*/,
-                        uint32_t /*serial*/)
+static void popup_grab(wl_client *, wl_resource *, wl_resource * /*seat*/, uint32_t /*serial*/)
 {
     // Grab is tracked implicitly via xdg_surface_data::popup_res.
     // xdg_shell_dismiss_popups handles dismissal for both grabbed and ungrabbed popups.
 }
 
-static void popup_reposition(wl_client *, wl_resource *res,
-                              wl_resource * /*positioner*/, uint32_t token)
+static void popup_reposition(wl_client *, wl_resource *res, wl_resource * /*positioner*/,
+                             uint32_t token)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
     // Acknowledge the reposition request
-    if (wl_resource_get_version(res) >= 3)
-        xdg_popup_send_repositioned(res, token);
+    if (wl_resource_get_version(res) >= 3) xdg_popup_send_repositioned(res, token);
     uint32_t serial = xwm_next_serial(d->state);
     xdg_surface_send_configure(d->xdg_surface_res, serial);
 }
@@ -346,25 +334,21 @@ static const struct xdg_popup_interface popup_implementation = {
     .reposition = popup_reposition,
 };
 
-
 // ---------------------------------------------------------------------------
 // xdg_surface
 // ---------------------------------------------------------------------------
 
-static void xdg_surface_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void xdg_surface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
 static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32_t id)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
 
     auto *tl_data = (xdg_toplevel_data *)calloc(1, sizeof(xdg_toplevel_data));
-    auto *tl_res = wl_resource_create(client, &xdg_toplevel_interface,
-                       std::min((uint32_t)wl_resource_get_version(res), 6U), id);
-    wl_resource_set_implementation(tl_res, &toplevel_implementation,
-                                   tl_data, toplevel_resource_destroy);
+    auto *tl_res  = wl_resource_create(client, &xdg_toplevel_interface,
+                                       std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(tl_res, &toplevel_implementation, tl_data,
+                                   toplevel_resource_destroy);
     tl_data->toplevel_res    = tl_res;
     tl_data->xdg_surface_res = res;
     d->toplevel_res          = tl_res;
@@ -388,8 +372,7 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     std::cout << "xdg_toplevel: created, configure serial=" << serial << std::endl;
 
     // Grant keyboard focus to this surface
-    if (d->surface_res)
-        seat_set_keyboard_focus(d->state, d->surface_res);
+    if (d->surface_res) seat_set_keyboard_focus(d->state, d->surface_res);
 }
 
 // Flip the X component of an xdg_positioner anchor or gravity enum value.
@@ -397,13 +380,20 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
 static uint32_t flip_x(uint32_t v)
 {
     switch (v) {
-    case XDG_POSITIONER_ANCHOR_LEFT:         return XDG_POSITIONER_ANCHOR_RIGHT;
-    case XDG_POSITIONER_ANCHOR_RIGHT:        return XDG_POSITIONER_ANCHOR_LEFT;
-    case XDG_POSITIONER_ANCHOR_TOP_LEFT:     return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
-    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:    return XDG_POSITIONER_ANCHOR_TOP_LEFT;
-    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:  return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
-    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT: return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
-    default: return v;
+    case XDG_POSITIONER_ANCHOR_LEFT:
+        return XDG_POSITIONER_ANCHOR_RIGHT;
+    case XDG_POSITIONER_ANCHOR_RIGHT:
+        return XDG_POSITIONER_ANCHOR_LEFT;
+    case XDG_POSITIONER_ANCHOR_TOP_LEFT:
+        return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
+    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:
+        return XDG_POSITIONER_ANCHOR_TOP_LEFT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:
+        return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT:
+        return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
+    default:
+        return v;
     }
 }
 
@@ -412,43 +402,68 @@ static uint32_t flip_x(uint32_t v)
 static uint32_t flip_y(uint32_t v)
 {
     switch (v) {
-    case XDG_POSITIONER_ANCHOR_TOP:          return XDG_POSITIONER_ANCHOR_BOTTOM;
-    case XDG_POSITIONER_ANCHOR_BOTTOM:       return XDG_POSITIONER_ANCHOR_TOP;
-    case XDG_POSITIONER_ANCHOR_TOP_LEFT:     return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
-    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:  return XDG_POSITIONER_ANCHOR_TOP_LEFT;
-    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:    return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
-    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT: return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
-    default: return v;
+    case XDG_POSITIONER_ANCHOR_TOP:
+        return XDG_POSITIONER_ANCHOR_BOTTOM;
+    case XDG_POSITIONER_ANCHOR_BOTTOM:
+        return XDG_POSITIONER_ANCHOR_TOP;
+    case XDG_POSITIONER_ANCHOR_TOP_LEFT:
+        return XDG_POSITIONER_ANCHOR_BOTTOM_LEFT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:
+        return XDG_POSITIONER_ANCHOR_TOP_LEFT;
+    case XDG_POSITIONER_ANCHOR_TOP_RIGHT:
+        return XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
+    case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT:
+        return XDG_POSITIONER_ANCHOR_TOP_RIGHT;
+    default:
+        return v;
     }
 }
 
 // Compute popup top-left position from an xdg_positioner per the XDG Shell spec.
 // Returns the position relative to the parent surface's content area.
-static void positioner_compute_geometry(const xdg_positioner_data *pd,
-                                         int32_t *out_x, int32_t *out_y)
+static void positioner_compute_geometry(const xdg_positioner_data *pd, int32_t *out_x,
+                                        int32_t *out_y)
 {
     // Step 1: anchor point within the anchor rect
     int32_t ax, ay;
 
     switch (pd->anchor) {
     case XDG_POSITIONER_ANCHOR_TOP_LEFT:
-        ax = pd->anchor_rect_x;                          ay = pd->anchor_rect_y; break;
+        ax = pd->anchor_rect_x;
+        ay = pd->anchor_rect_y;
+        break;
     case XDG_POSITIONER_ANCHOR_TOP:
-        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2; ay = pd->anchor_rect_y; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2;
+        ay = pd->anchor_rect_y;
+        break;
     case XDG_POSITIONER_ANCHOR_TOP_RIGHT:
-        ax = pd->anchor_rect_x + pd->anchor_rect_w;     ay = pd->anchor_rect_y; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w;
+        ay = pd->anchor_rect_y;
+        break;
     case XDG_POSITIONER_ANCHOR_LEFT:
-        ax = pd->anchor_rect_x;                          ay = pd->anchor_rect_y + pd->anchor_rect_h / 2; break;
+        ax = pd->anchor_rect_x;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h / 2;
+        break;
     case XDG_POSITIONER_ANCHOR_RIGHT:
-        ax = pd->anchor_rect_x + pd->anchor_rect_w;     ay = pd->anchor_rect_y + pd->anchor_rect_h / 2; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h / 2;
+        break;
     case XDG_POSITIONER_ANCHOR_BOTTOM_LEFT:
-        ax = pd->anchor_rect_x;                          ay = pd->anchor_rect_y + pd->anchor_rect_h; break;
+        ax = pd->anchor_rect_x;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h;
+        break;
     case XDG_POSITIONER_ANCHOR_BOTTOM:
-        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2; ay = pd->anchor_rect_y + pd->anchor_rect_h; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h;
+        break;
     case XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT:
-        ax = pd->anchor_rect_x + pd->anchor_rect_w;     ay = pd->anchor_rect_y + pd->anchor_rect_h; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h;
+        break;
     default: // NONE
-        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2; ay = pd->anchor_rect_y + pd->anchor_rect_h / 2; break;
+        ax = pd->anchor_rect_x + pd->anchor_rect_w / 2;
+        ay = pd->anchor_rect_y + pd->anchor_rect_h / 2;
+        break;
     }
 
     // Step 2: apply offset
@@ -460,23 +475,41 @@ static void positioner_compute_geometry(const xdg_positioner_data *pd,
 
     switch (pd->gravity) {
     case XDG_POSITIONER_GRAVITY_TOP_LEFT:
-        px = ax - pd->width;  py = ay - pd->height; break;
+        px = ax - pd->width;
+        py = ay - pd->height;
+        break;
     case XDG_POSITIONER_GRAVITY_TOP:
-        px = ax - pd->width / 2; py = ay - pd->height; break;
+        px = ax - pd->width / 2;
+        py = ay - pd->height;
+        break;
     case XDG_POSITIONER_GRAVITY_TOP_RIGHT:
-        px = ax;              py = ay - pd->height; break;
+        px = ax;
+        py = ay - pd->height;
+        break;
     case XDG_POSITIONER_GRAVITY_LEFT:
-        px = ax - pd->width;  py = ay - pd->height / 2; break;
+        px = ax - pd->width;
+        py = ay - pd->height / 2;
+        break;
     case XDG_POSITIONER_GRAVITY_RIGHT:
-        px = ax;              py = ay - pd->height / 2; break;
+        px = ax;
+        py = ay - pd->height / 2;
+        break;
     case XDG_POSITIONER_GRAVITY_BOTTOM_LEFT:
-        px = ax - pd->width;  py = ay; break;
+        px = ax - pd->width;
+        py = ay;
+        break;
     case XDG_POSITIONER_GRAVITY_BOTTOM:
-        px = ax - pd->width / 2; py = ay; break;
+        px = ax - pd->width / 2;
+        py = ay;
+        break;
     case XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT:
-        px = ax;              py = ay; break;
+        px = ax;
+        py = ay;
+        break;
     default: // NONE
-        px = ax - pd->width / 2; py = ay - pd->height / 2; break;
+        px = ax - pd->width / 2;
+        py = ay - pd->height / 2;
+        break;
     }
 
     *out_x = px;
@@ -484,7 +517,7 @@ static void positioner_compute_geometry(const xdg_positioner_data *pd,
 }
 
 static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
-                                   wl_resource *parent, wl_resource *positioner)
+                                  wl_resource *parent, wl_resource *positioner)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
     (void)parent;
@@ -503,50 +536,48 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             // which is accurate for a window whose left edge is at x=0.
             constexpr int32_t OUT_W = 1920;
             constexpr int32_t OUT_H = 1080;
-            uint32_t ca = pd->constraint_adjustment;
+            uint32_t          ca    = pd->constraint_adjustment;
 
             // FLIP_X: if popup falls off the right/left, recompute with X-flipped
             // anchor+gravity and keep the result if it actually fits better.
             if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X) {
                 if (px + pw > OUT_W || px < 0) {
                     xdg_positioner_data flipped = *pd;
-                    flipped.anchor  = flip_x(flipped.anchor);
-                    flipped.gravity = flip_x(flipped.gravity);
+                    flipped.anchor              = flip_x(flipped.anchor);
+                    flipped.gravity             = flip_x(flipped.gravity);
                     int32_t fpx, fpy;
                     positioner_compute_geometry(&flipped, &fpx, &fpy);
                     // Prefer the flipped position if it reduces overflow
                     int32_t cur_overflow = std::max(0, px + pw - OUT_W) + std::max(0, -px);
                     int32_t new_overflow = std::max(0, fpx + pw - OUT_W) + std::max(0, -fpx);
-                    if (new_overflow < cur_overflow)
-                        px = fpx;
+                    if (new_overflow < cur_overflow) px = fpx;
                 }
             }
 
             // SLIDE_X: clamp to output bounds after any flip
             if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X) {
                 if (px + pw > OUT_W) px = OUT_W - pw;
-                if (px < 0)         px = 0;
+                if (px < 0) px = 0;
             }
 
             // FLIP_Y: same logic on the vertical axis
             if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y) {
                 if (py + ph > OUT_H || py < 0) {
                     xdg_positioner_data flipped = *pd;
-                    flipped.anchor  = flip_y(flipped.anchor);
-                    flipped.gravity = flip_y(flipped.gravity);
+                    flipped.anchor              = flip_y(flipped.anchor);
+                    flipped.gravity             = flip_y(flipped.gravity);
                     int32_t fpx, fpy;
                     positioner_compute_geometry(&flipped, &fpx, &fpy);
                     int32_t cur_overflow = std::max(0, py + ph - OUT_H) + std::max(0, -py);
                     int32_t new_overflow = std::max(0, fpy + ph - OUT_H) + std::max(0, -fpy);
-                    if (new_overflow < cur_overflow)
-                        py = fpy;
+                    if (new_overflow < cur_overflow) py = fpy;
                 }
             }
 
             // SLIDE_Y: clamp
             if (ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y) {
                 if (py + ph > OUT_H) py = OUT_H - ph;
-                if (py < 0)         py = 0;
+                if (py < 0) py = 0;
             }
         }
     }
@@ -555,13 +586,13 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
     if (d->surface_res) {
         auto *surf_d = surface_data_from_resource(d->surface_res);
         if (surf_d) {
-            surf_d->role = XWM_SURFACE_ROLE_POPUP;
+            surf_d->role    = XWM_SURFACE_ROLE_POPUP;
             surf_d->popup_x = px;
             surf_d->popup_y = py;
             if (parent) {
                 auto *parent_xdg = (xdg_surface_data *)wl_resource_get_user_data(parent);
                 if (parent_xdg) {
-                    auto *parent_surf_d = surface_data_from_resource(parent_xdg->surface_res);
+                    auto *parent_surf_d  = surface_data_from_resource(parent_xdg->surface_res);
                     surf_d->popup_parent = parent_surf_d ? parent_surf_d->id : 0;
                     // The positioner gives position in parent surface coordinates, but
                     // the viewer renders the parent's snapshot cropped to its window
@@ -576,26 +607,24 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
         }
     }
 
-    auto *pd = (xdg_popup_data *)calloc(1, sizeof(xdg_popup_data));
-    auto *popup_res = wl_resource_create(client, &xdg_popup_interface,
-                          std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    auto *pd            = (xdg_popup_data *)calloc(1, sizeof(xdg_popup_data));
+    auto *popup_res     = wl_resource_create(client, &xdg_popup_interface,
+                                             std::min((uint32_t)wl_resource_get_version(res), 6U), id);
     pd->popup_res       = popup_res;
     pd->xdg_surface_res = res;
     pd->state           = d->state;
-    wl_resource_set_implementation(popup_res, &popup_implementation,
-                                   pd, popup_resource_destroy);
+    wl_resource_set_implementation(popup_res, &popup_implementation, pd, popup_resource_destroy);
     d->popup_res = popup_res;
 
     xdg_popup_send_configure(popup_res, px, py, pw, ph);
     uint32_t serial = xwm_next_serial(d->state);
     xdg_surface_send_configure(res, serial);
-    std::cout << "xdg_popup: created " << pw << "x" << ph
-              << " at " << px << "," << py
+    std::cout << "xdg_popup: created " << pw << "x" << ph << " at " << px << "," << py
               << " serial=" << serial << std::endl;
 }
 
-static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res,
-    int32_t x, int32_t y, int32_t w, int32_t h)
+static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res, int32_t x, int32_t y,
+                                            int32_t w, int32_t h)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
     if (d && d->surface_res) {
@@ -607,8 +636,8 @@ static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res,
             surf_d->wgeom_h = h;
         }
     }
-    std::cout << "xdg_surface.set_window_geometry " << x << "," << y
-              << " " << w << "x" << h << std::endl;
+    std::cout << "xdg_surface.set_window_geometry " << x << "," << y << " " << w << "x" << h
+              << std::endl;
 }
 
 static void xdg_surface_ack_configure(wl_client *, wl_resource *res, uint32_t serial)
@@ -634,22 +663,18 @@ static const struct xdg_surface_interface xdg_surface_implementation = {
 // xdg_wm_base
 // ---------------------------------------------------------------------------
 
-static void wm_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void wm_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
 static void wm_create_positioner(wl_client *client, wl_resource *res, uint32_t id)
 {
     auto *d = (xdg_positioner_data *)calloc(1, sizeof(xdg_positioner_data));
     auto *r = wl_resource_create(client, &xdg_positioner_interface,
-                  std::min((uint32_t)wl_resource_get_version(res), 6U), id);
-    wl_resource_set_implementation(r, &positioner_implementation, d,
-                                   positioner_resource_destroy);
+                                 std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(r, &positioner_implementation, d, positioner_resource_destroy);
 }
 
-static void wm_get_xdg_surface(wl_client *client, wl_resource *res,
-                                uint32_t id, wl_resource *surface)
+static void wm_get_xdg_surface(wl_client *client, wl_resource *res, uint32_t id,
+                               wl_resource *surface)
 {
     if (wl_resource_get_client(surface) != client) {
         wl_resource_post_error(res, XDG_WM_BASE_ERROR_INVALID_SURFACE_STATE,
@@ -659,19 +684,17 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res,
 
     xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
 
-    auto *d = (xdg_surface_data *)calloc(1, sizeof(xdg_surface_data));
+    auto *d        = (xdg_surface_data *)calloc(1, sizeof(xdg_surface_data));
     d->surface_res = surface;
     d->state       = state;
 
     auto *r = wl_resource_create(client, &xdg_surface_interface,
-                  std::min((uint32_t)wl_resource_get_version(res), 6U), id);
-    wl_resource_set_implementation(r, &xdg_surface_implementation, d,
-                                   xdg_surface_resource_destroy);
+                                 std::min((uint32_t)wl_resource_get_version(res), 6U), id);
+    wl_resource_set_implementation(r, &xdg_surface_implementation, d, xdg_surface_resource_destroy);
 
     if (d->surface_res) {
         auto *surf_d = surface_data_from_resource(d->surface_res);
-        if (surf_d)
-            surf_d->xdg_surface_res = r;
+        if (surf_d) surf_d->xdg_surface_res = r;
     }
 
     std::cout << "xdg_wm_base: get_xdg_surface" << std::endl;
@@ -683,19 +706,18 @@ static void wm_pong(wl_client *, wl_resource *, uint32_t serial)
 }
 
 static const struct xdg_wm_base_interface wm_implementation = {
-    .destroy         = wm_destroy,
+    .destroy           = wm_destroy,
     .create_positioner = wm_create_positioner,
-    .get_xdg_surface = wm_get_xdg_surface,
-    .pong            = wm_pong,
+    .get_xdg_surface   = wm_get_xdg_surface,
+    .pong              = wm_pong,
 };
 
-static void xdg_wm_base_bind(wl_client *client, void *data,
-                              uint32_t version, uint32_t id)
+static void xdg_wm_base_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     xwm_state *state = (xwm_state *)data;
 
-    uint32_t v = std::min(version, 6u);
-    auto *res = wl_resource_create(client, &xdg_wm_base_interface, v, id);
+    uint32_t v   = std::min(version, 6u);
+    auto    *res = wl_resource_create(client, &xdg_wm_base_interface, v, id);
     wl_resource_set_implementation(res, &wm_implementation, state, nullptr);
 
     std::cout << "xdg_wm_base: bound version=" << v << std::endl;
@@ -709,26 +731,27 @@ void xdg_shell_global_create(struct xwm_state *state)
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id)
 {
     std::cout << "xdg_popup: dismiss_popups called, clicked=" << clicked_surface_id << std::endl;
-    int n_popups = 0;
+    int               n_popups = 0;
     xwm_surface_data *surf;
-    wl_list_for_each(surf, &state->surfaces, link) {
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
         if (surf->role != XWM_SURFACE_ROLE_POPUP) continue;
         n_popups++;
         uint32_t popup_surface_id = surf->id;
         std::cout << "  popup surface_id=" << popup_surface_id
-                  << " xdg_surface_res=" << (void*)surf->xdg_surface_res << std::endl;
+                  << " xdg_surface_res=" << (void *)surf->xdg_surface_res << std::endl;
         if (!surf->xdg_surface_res) continue;
         auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
-        std::cout << "  xdg_d=" << (void*)xdg_d
-                  << " popup_res=" << (xdg_d ? (void*)xdg_d->popup_res : nullptr) << std::endl;
+        std::cout << "  xdg_d=" << (void *)xdg_d
+                  << " popup_res=" << (xdg_d ? (void *)xdg_d->popup_res : nullptr) << std::endl;
         if (!xdg_d || !xdg_d->popup_res) continue;
         if (clicked_surface_id != popup_surface_id) {
-            std::cout << "xdg_popup: sending popup_done to surface_id=" << popup_surface_id << std::endl;
+            std::cout << "xdg_popup: sending popup_done to surface_id=" << popup_surface_id
+                      << std::endl;
             xdg_popup_send_popup_done(xdg_d->popup_res);
         } else {
             std::cout << "xdg_popup: click was ON the popup, not dismissing\n";
         }
     }
-    if (n_popups == 0)
-        std::cout << "  (no popup surfaces found)\n";
+    if (n_popups == 0) std::cout << "  (no popup surfaces found)\n";
 }

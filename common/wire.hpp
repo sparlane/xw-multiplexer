@@ -18,45 +18,45 @@
 // Message type constants
 // ---------------------------------------------------------------------------
 enum xwm_msg_type : uint32_t {
-    XWM_MSG_HELLO       = 0x01,  // server→viewer: version + session name
-    XWM_MSG_SURFACE_NEW    = 0x10,  // server→viewer: new surface appeared
-    XWM_MSG_SURFACE_DEL    = 0x11,  // server→viewer: surface gone
-    XWM_MSG_SURFACE_MOVE        = 0x15,  // server→viewer: interactive move request
-    XWM_MSG_SURFACE_RESIZE      = 0x16,  // server→viewer: interactive resize request
-    XWM_MSG_SURFACE_MAXIMIZE    = 0x17,  // server→viewer: interactive maximize request
-    XWM_MSG_SURFACE_UNMAXIMIZE  = 0x18,  // server→viewer: interactive unmaximize request
-    XWM_MSG_SURFACE_CONFIGURE   = 0x19,  // viewer→server: local configure event
-    XWM_MSG_FRAME               = 0x12,  // server→viewer: frame update
-    XWM_MSG_CURSOR              = 0x13,  // server→viewer: cursor image + hotspot
-    XWM_MSG_SURFACE_TITLE       = 0x14, // server→viewer: surface title changed
+    XWM_MSG_HELLO              = 0x01, // server→viewer: version + session name
+    XWM_MSG_SURFACE_NEW        = 0x10, // server→viewer: new surface appeared
+    XWM_MSG_SURFACE_DEL        = 0x11, // server→viewer: surface gone
+    XWM_MSG_SURFACE_MOVE       = 0x15, // server→viewer: interactive move request
+    XWM_MSG_SURFACE_RESIZE     = 0x16, // server→viewer: interactive resize request
+    XWM_MSG_SURFACE_MAXIMIZE   = 0x17, // server→viewer: interactive maximize request
+    XWM_MSG_SURFACE_UNMAXIMIZE = 0x18, // server→viewer: interactive unmaximize request
+    XWM_MSG_SURFACE_CONFIGURE  = 0x19, // viewer→server: local configure event
+    XWM_MSG_FRAME              = 0x12, // server→viewer: frame update
+    XWM_MSG_CURSOR             = 0x13, // server→viewer: cursor image + hotspot
+    XWM_MSG_SURFACE_TITLE      = 0x14, // server→viewer: surface title changed
     XWM_MSG_SURFACE_APP_ID     = 0x1B, // server→viewer: surface app-id changed
-    XWM_MSG_INPUT_KEY           = 0x20,  // viewer→server: key event
-    XWM_MSG_INPUT_PTR           = 0x21,  // viewer→server: pointer event
-    XWM_MSG_ATTACH_ACK          = 0x30,  // viewer→server: viewer is ready
+    XWM_MSG_INPUT_KEY          = 0x20, // viewer→server: key event
+    XWM_MSG_INPUT_PTR          = 0x21, // viewer→server: pointer event
+    XWM_MSG_ATTACH_ACK         = 0x30, // viewer→server: viewer is ready
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
-    XWM_MSG_SEL_OFFER    = 0x50,  // server→viewer: app set selection (MIME list)
-    XWM_MSG_SEL_CLEAR    = 0x51,  // server→viewer: app cleared selection
-    XWM_MSG_SEL_REQ      = 0x52,  // viewer→server: request data for MIME type
-    XWM_MSG_SEL_DATA     = 0x53,  // server→viewer: clipboard data response
+    XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
+    XWM_MSG_SEL_CLEAR = 0x51, // server→viewer: app cleared selection
+    XWM_MSG_SEL_REQ   = 0x52, // viewer→server: request data for MIME type
+    XWM_MSG_SEL_DATA  = 0x53, // server→viewer: clipboard data response
 
     // Clipboard — incoming: real compositor clipboard → app
-    XWM_MSG_SEL_INCOMING = 0x54,  // viewer→server: compositor set selection (MIME list)
-    XWM_MSG_SEL_FETCH    = 0x55,  // server→viewer: request data from compositor selection
-    XWM_MSG_SEL_FETCHED  = 0x56,  // viewer→server: compositor selection data response
+    XWM_MSG_SEL_INCOMING = 0x54, // viewer→server: compositor set selection (MIME list)
+    XWM_MSG_SEL_FETCH    = 0x55, // server→viewer: request data from compositor selection
+    XWM_MSG_SEL_FETCHED  = 0x56, // viewer→server: compositor selection data response
 
     // Drag-and-drop (app → real compositor direction)
-    XWM_MSG_DND_START    = 0x60,  // server→viewer: app initiated drag (MIME list + actions)
-    XWM_MSG_DND_CANCEL   = 0x61,  // server→viewer: drag was cancelled
-    XWM_MSG_DND_DATA_REQ = 0x62,  // viewer→server: request DnD data for MIME type
-    XWM_MSG_DND_DATA     = 0x63,  // server→viewer: DnD data response
+    XWM_MSG_DND_START    = 0x60, // server→viewer: app initiated drag (MIME list + actions)
+    XWM_MSG_DND_CANCEL   = 0x61, // server→viewer: drag was cancelled
+    XWM_MSG_DND_DATA_REQ = 0x62, // viewer→server: request DnD data for MIME type
+    XWM_MSG_DND_DATA     = 0x63, // server→viewer: DnD data response
 };
 
 // Encoding values in XWM_MSG_FRAME
 enum xwm_encoding : uint32_t {
-    XWM_ENC_RAW    = 0,   // uncompressed ARGB/XRGB pixels
-    XWM_ENC_ZLIB   = 1,   // zlib-deflate full frame
-    XWM_ENC_DIRTY  = 2,   // zlib-deflate dirty rects only
+    XWM_ENC_RAW   = 0, // uncompressed ARGB/XRGB pixels
+    XWM_ENC_ZLIB  = 1, // zlib-deflate full frame
+    XWM_ENC_DIRTY = 2, // zlib-deflate dirty rects only
 };
 
 // ---------------------------------------------------------------------------
@@ -71,17 +71,17 @@ struct __attribute__((packed)) xwm_msg_header {
 // XWM_MSG_HELLO payload
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_hello {
-    uint32_t version;           // protocol version (currently 1)
-    char     session_name[64];  // null-terminated session name
+    uint32_t version;          // protocol version (currently 1)
+    char     session_name[64]; // null-terminated session name
 };
 
 // Surface role values.  Values 0-2 are transmitted in xwm_surface_new.role.
 // XWM_SURFACE_ROLE_CURSOR (3) is server-internal and never sent over the wire.
 enum xwm_surface_role : uint32_t {
-    XWM_SURFACE_ROLE_NONE     = 0,  // unroled / treated as toplevel
+    XWM_SURFACE_ROLE_NONE     = 0, // unroled / treated as toplevel
     XWM_SURFACE_ROLE_TOPLEVEL = 1,
     XWM_SURFACE_ROLE_POPUP    = 2,
-    XWM_SURFACE_ROLE_CURSOR   = 3,  // server-internal: wl_pointer.set_cursor surface
+    XWM_SURFACE_ROLE_CURSOR   = 3, // server-internal: wl_pointer.set_cursor surface
 };
 
 // ---------------------------------------------------------------------------
@@ -91,11 +91,11 @@ struct __attribute__((packed)) xwm_surface_new {
     uint32_t surface_id;
     uint32_t width;
     uint32_t height;
-    uint32_t format;            // WL_SHM_FORMAT_*
-    uint32_t role;              // xwm_surface_role
-    uint32_t parent_id;         // popup: parent surface_id (0 otherwise)
-    int32_t  popup_x;           // popup: x position relative to parent
-    int32_t  popup_y;           // popup: y position relative to parent
+    uint32_t format;    // WL_SHM_FORMAT_*
+    uint32_t role;      // xwm_surface_role
+    uint32_t parent_id; // popup: parent surface_id (0 otherwise)
+    int32_t  popup_x;   // popup: x position relative to parent
+    int32_t  popup_y;   // popup: y position relative to parent
 };
 
 // ---------------------------------------------------------------------------
@@ -158,10 +158,10 @@ struct __attribute__((packed)) xwm_frame {
     uint32_t surface_id;
     uint32_t width;
     uint32_t height;
-    uint32_t format;            // WL_SHM_FORMAT_*
-    uint32_t encoding;          // xwm_encoding
-    uint32_t num_rects;         // 0 = full frame
-    uint32_t pixel_data_bytes;  // bytes of pixel data following the rects
+    uint32_t format;           // WL_SHM_FORMAT_*
+    uint32_t encoding;         // xwm_encoding
+    uint32_t num_rects;        // 0 = full frame
+    uint32_t pixel_data_bytes; // bytes of pixel data following the rects
 };
 
 // ---------------------------------------------------------------------------
@@ -170,8 +170,8 @@ struct __attribute__((packed)) xwm_frame {
 struct __attribute__((packed)) xwm_input_key {
     uint32_t surface_id;
     uint32_t time_ms;
-    uint32_t key;               // Linux evdev keycode
-    uint32_t state;             // WL_KEYBOARD_KEY_STATE_*
+    uint32_t key;   // Linux evdev keycode
+    uint32_t state; // WL_KEYBOARD_KEY_STATE_*
     uint32_t mods_depressed;
     uint32_t mods_latched;
     uint32_t mods_locked;
@@ -192,11 +192,11 @@ enum xwm_ptr_event : uint32_t {
 struct __attribute__((packed)) xwm_input_ptr {
     uint32_t surface_id;
     uint32_t time_ms;
-    uint32_t event_type;        // xwm_ptr_event
-    int32_t  x;                 // wl_fixed (as raw int32)
+    uint32_t event_type; // xwm_ptr_event
+    int32_t  x;          // wl_fixed (as raw int32)
     int32_t  y;
-    uint32_t button;            // for BUTTON events (Linux BTN_*)
-    uint32_t button_state;      // WL_POINTER_BUTTON_STATE_*
+    uint32_t button;       // for BUTTON events (Linux BTN_*)
+    uint32_t button_state; // WL_POINTER_BUTTON_STATE_*
 };
 
 // ---------------------------------------------------------------------------
@@ -240,12 +240,12 @@ struct __attribute__((packed)) xwm_cursor {
 // DND_START also carries a uint32_t actions field *before* the MIME strings:
 //   uint32_t num_mimes; uint32_t actions; [MIME strings...]
 struct __attribute__((packed)) xwm_sel_offer_hdr {
-    uint32_t num_mimes;   // followed by num_mimes null-terminated strings
+    uint32_t num_mimes; // followed by num_mimes null-terminated strings
 };
 
 struct __attribute__((packed)) xwm_dnd_start_hdr {
-    uint32_t num_mimes;   // followed by num_mimes null-terminated strings
-    uint32_t actions;     // WL_DATA_DEVICE_MANAGER_DND_ACTION_* bitfield
+    uint32_t num_mimes; // followed by num_mimes null-terminated strings
+    uint32_t actions;   // WL_DATA_DEVICE_MANAGER_DND_ACTION_* bitfield
 };
 
 // SEL_REQ, SEL_FETCH, DND_DATA_REQ: which MIME type is wanted
@@ -273,18 +273,20 @@ static inline bool write_all(int fd, const void *buf, size_t len)
     const uint8_t *p = static_cast<const uint8_t *>(buf);
     while (len > 0) {
         ssize_t n = write(fd, p, len);
-        if (n < 0) { if (errno == EINTR) continue; return false; }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
         if (n == 0) return false;
-        p   += static_cast<size_t>(n);
+        p += static_cast<size_t>(n);
         len -= static_cast<size_t>(n);
     }
     return true;
 }
 
-static inline bool xwm_send(int fd, xwm_msg_type type,
-                             const void *payload, uint32_t len)
+static inline bool xwm_send(int fd, xwm_msg_type type, const void *payload, uint32_t len)
 {
-    xwm_msg_header hdr{ (uint32_t)type, len };
+    xwm_msg_header hdr{(uint32_t)type, len};
     if (!write_all(fd, &hdr, sizeof(hdr))) return false;
     if (len > 0 && !write_all(fd, payload, len)) return false;
     return true;

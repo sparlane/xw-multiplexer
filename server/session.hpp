@@ -12,8 +12,7 @@ struct xwm_surface_data;
 bool session_init(struct xwm_state *state, const char *name);
 
 // Called from compositor.cpp after every surface commit with a fresh snapshot.
-void session_broadcast_frame(struct xwm_state *state,
-                             struct xwm_surface_data *surf);
+void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *surf);
 
 // Called when a surface is destroyed.
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id);
@@ -25,23 +24,20 @@ void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, con
 void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, const char *app_id);
 
 // Send cursor image + hotspot to all viewers.
-void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
-                         int32_t hotspot_x, int32_t hotspot_y);
+void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf, int32_t hotspot_x,
+                         int32_t hotspot_y);
 
 // Notify the primary viewer that a surface requested an interactive move.
 void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id);
 
 // Notify the primary viewer that a surface requested an interactive resize.
-void session_surface_resize_requested(struct xwm_state *state,
-                                      uint32_t surface_id,
-                                      uint32_t edges);
+void session_surface_resize_requested(struct xwm_state *state, uint32_t surface_id, uint32_t edges);
 
 // Notify the primary viewer that a surface requested maximize.
 void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id);
 
 // Notify the primary viewer that a surface requested unmaximize.
-void session_surface_unmaximize_requested(struct xwm_state *state,
-                                           uint32_t surface_id);
+void session_surface_unmaximize_requested(struct xwm_state *state, uint32_t surface_id);
 
 // Returns the viewer socket path (for display to the user).
 const char *session_socket_path(struct xwm_state *state);
@@ -53,8 +49,7 @@ void session_destroy(struct xwm_state *state);
 
 // Broadcast app selection MIME-list payload to the primary viewer (XWM_MSG_SEL_OFFER).
 // payload is the raw xwm_sel_offer_hdr + null-terminated MIME strings block.
-void session_send_sel_offer(struct xwm_state *state,
-                             const uint8_t *payload, uint32_t len);
+void session_send_sel_offer(struct xwm_state *state, const uint8_t *payload, uint32_t len);
 
 // Broadcast selection-cleared notification to the primary viewer (XWM_MSG_SEL_CLEAR).
 void session_send_sel_clear(struct xwm_state *state);
@@ -66,8 +61,7 @@ uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime);
 // --- Drag-and-drop ---
 
 // Send DND_START to the primary viewer.  out is already a fully-formed xwm_dnd_start_hdr payload.
-void session_send_dnd_start(struct xwm_state *state,
-                             const std::vector<uint8_t> &payload);
+void session_send_dnd_start(struct xwm_state *state, const std::vector<uint8_t> &payload);
 
 // Notify the primary viewer that the drag was cancelled (XWM_MSG_DND_CANCEL).
 void session_send_dnd_cancel(struct xwm_state *state);

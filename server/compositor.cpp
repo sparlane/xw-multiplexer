@@ -15,10 +15,7 @@ struct xwm_region_data {
     // For now we don't actually use regions for clipping, just need valid objects
 };
 
-static void region_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void region_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 static void region_add(wl_client *, wl_resource *, int32_t, int32_t, int32_t, int32_t) {}
 static void region_subtract(wl_client *, wl_resource *, int32_t, int32_t, int32_t, int32_t) {}
 
@@ -32,23 +29,19 @@ static const struct wl_region_interface region_implementation = {
 // wl_surface
 // ---------------------------------------------------------------------------
 
-static void surface_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void surface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
-static void surface_attach(wl_client *, wl_resource *res,
-                            wl_resource *buffer, int32_t x, int32_t y)
+static void surface_attach(wl_client *, wl_resource *res, wl_resource *buffer, int32_t x, int32_t y)
 {
-    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    auto *d               = (xwm_surface_data *)wl_resource_get_user_data(res);
     d->pending.buffer     = buffer;
     d->pending.has_buffer = true;
     d->pending.attach_x   = x;
     d->pending.attach_y   = y;
 }
 
-static void surface_damage(wl_client *, wl_resource *res,
-                            int32_t x, int32_t y, int32_t w, int32_t h)
+static void surface_damage(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w,
+                           int32_t h)
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
     d->pending.damage.push_back({x, y, w, h});
@@ -58,9 +51,7 @@ static void surface_frame(wl_client *client, wl_resource *res, uint32_t callback
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
     // Destroy any previous pending frame callback before creating a new one
-    if (d->pending.frame_callback) {
-        wl_resource_destroy(d->pending.frame_callback);
-    }
+    if (d->pending.frame_callback) { wl_resource_destroy(d->pending.frame_callback); }
     auto *cb = wl_resource_create(client, &wl_callback_interface, 1, callback_id);
     wl_resource_set_implementation(cb, nullptr, nullptr, nullptr);
     d->pending.frame_callback = cb;
@@ -74,9 +65,7 @@ static void surface_commit(wl_client *, wl_resource *res)
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
 
     // Release previous current buffer before overwriting
-    if (d->current.buffer && d->pending.has_buffer) {
-        wl_buffer_send_release(d->current.buffer);
-    }
+    if (d->current.buffer && d->pending.has_buffer) { wl_buffer_send_release(d->current.buffer); }
 
     // Promote pending → current
     if (d->pending.has_buffer) {
@@ -90,23 +79,22 @@ static void surface_commit(wl_client *, wl_resource *res)
     d->current.damage = d->pending.damage;
     d->pending.damage.clear();
 
-    wl_resource *frame_cb = d->pending.frame_callback;
+    wl_resource *frame_cb     = d->pending.frame_callback;
     d->pending.frame_callback = nullptr;
 
     // Read pixel snapshot from the committed buffer
     if (d->current.buffer) {
         struct wl_shm_buffer *shm = wl_shm_buffer_get(d->current.buffer);
         if (shm) {
-            int32_t w = wl_shm_buffer_get_width(shm);
-            int32_t h = wl_shm_buffer_get_height(shm);
-            uint32_t fmt = wl_shm_buffer_get_format(shm);
-            int32_t stride = wl_shm_buffer_get_stride(shm);
-            size_t  nbytes = stride * h;
+            int32_t  w      = wl_shm_buffer_get_width(shm);
+            int32_t  h      = wl_shm_buffer_get_height(shm);
+            uint32_t fmt    = wl_shm_buffer_get_format(shm);
+            int32_t  stride = wl_shm_buffer_get_stride(shm);
+            size_t   nbytes = stride * h;
 
             wl_shm_buffer_begin_access(shm);
             const void *data = wl_shm_buffer_get_data(shm);
-            d->snapshot.assign((const uint8_t *)data,
-                               (const uint8_t *)data + nbytes);
+            d->snapshot.assign((const uint8_t *)data, (const uint8_t *)data + nbytes);
             wl_shm_buffer_end_access(shm);
 
             d->snapshot_width  = w;
@@ -125,7 +113,7 @@ static void surface_commit(wl_client *, wl_resource *res)
                         const uint8_t *src_row = d->snapshot.data() + (cy + row) * stride + cx * 4;
                         memcpy(cropped.data() + row * cw * 4, src_row, (size_t)cw * 4);
                     }
-                    d->snapshot = std::move(cropped);
+                    d->snapshot        = std::move(cropped);
                     d->snapshot_width  = cw;
                     d->snapshot_height = ch;
                 }
@@ -135,9 +123,8 @@ static void surface_commit(wl_client *, wl_resource *res)
             if (nbytes >= 4) {
                 uint32_t px;
                 memcpy(&px, d->snapshot.data(), 4);
-                std::cout << "surface_commit: " << w << "x" << h
-                          << " first_pixel=0x" << std::hex << px << std::dec
-                          << std::endl;
+                std::cout << "surface_commit: " << w << "x" << h << " first_pixel=0x" << std::hex
+                          << px << std::dec << std::endl;
             }
 
             // Release the buffer back to the client immediately
@@ -150,8 +137,7 @@ static void surface_commit(wl_client *, wl_resource *res)
     // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular frames.
     if (d->state && !d->snapshot.empty()) {
         if (d->state->cursor_surface == res)
-            session_send_cursor(d->state, d,
-                                d->state->cursor_hotspot_x,
+            session_send_cursor(d->state, d, d->state->cursor_hotspot_x,
                                 d->state->cursor_hotspot_y);
         else
             session_broadcast_frame(d->state, d);
@@ -164,8 +150,7 @@ static void surface_commit(wl_client *, wl_resource *res)
             // Keep in current: compositor_tick() will fire it.
             // Destroy any previous callback that wasn't fired yet (client committed
             // twice before the 60Hz tick).
-            if (d->current.frame_callback)
-                wl_resource_destroy(d->current.frame_callback);
+            if (d->current.frame_callback) wl_resource_destroy(d->current.frame_callback);
             d->current.frame_callback = frame_cb;
         } else {
             struct timespec ts;
@@ -179,8 +164,8 @@ static void surface_commit(wl_client *, wl_resource *res)
 
 static void surface_set_buffer_transform(wl_client *, wl_resource *, int32_t) {}
 static void surface_set_buffer_scale(wl_client *, wl_resource *, int32_t) {}
-static void surface_damage_buffer(wl_client *, wl_resource *res,
-                                   int32_t x, int32_t y, int32_t w, int32_t h)
+static void surface_damage_buffer(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w,
+                                  int32_t h)
 {
     // Same as surface_damage for our purposes
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
@@ -190,7 +175,7 @@ static void surface_damage_buffer(wl_client *, wl_resource *res,
 // wl_surface version 5: offset replaces the x,y args on attach
 static void surface_offset(wl_client *, wl_resource *res, int32_t x, int32_t y)
 {
-    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    auto *d             = (xwm_surface_data *)wl_resource_get_user_data(res);
     d->pending.attach_x = x;
     d->pending.attach_y = y;
 }
@@ -200,23 +185,18 @@ void surface_resource_destroy(wl_resource *res)
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
     if (!d) return;
 
-    std::cout << "compositor: surface_destroy role=" << d->role
-              << " id=" << d->id << std::endl;
+    std::cout << "compositor: surface_destroy role=" << d->role << " id=" << d->id << std::endl;
 
     if (d->state) {
         // Only send SURFACE_DEL if still announced — popup cleanup in
         // popup_resource_destroy already sends it and clears announced.
-        if (d->announced)
-            session_surface_removed(d->state, d->id);
+        if (d->announced) session_surface_removed(d->state, d->id);
         // Clear stale cursor reference so pointer_set_cursor doesn't touch freed memory
-        if (d->state->cursor_surface == res)
-            d->state->cursor_surface = nullptr;
+        if (d->state->cursor_surface == res) d->state->cursor_surface = nullptr;
         wl_list_remove(&d->link);
     }
-    if (d->pending.frame_callback)
-        wl_resource_destroy(d->pending.frame_callback);
-    if (d->current.frame_callback)
-        wl_resource_destroy(d->current.frame_callback);
+    if (d->pending.frame_callback) wl_resource_destroy(d->pending.frame_callback);
+    if (d->current.frame_callback) wl_resource_destroy(d->current.frame_callback);
 
     delete d;
 }
@@ -248,15 +228,15 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
 {
     xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
 
-    auto *d = new xwm_surface_data{};
+    auto *d  = new xwm_surface_data{};
     d->state = state;
-    d->id = state->next_surface_id++;
+    d->id    = state->next_surface_id++;
     wl_list_insert(&state->surfaces, &d->link);
 
-    uint32_t ver = std::min((uint32_t)wl_resource_get_version(res), 5U);
-    auto *surface_res = wl_resource_create(client, &wl_surface_interface, ver, id);
-    wl_resource_set_implementation(surface_res, &surface_implementation,
-                                   d, surface_resource_destroy);
+    uint32_t ver         = std::min((uint32_t)wl_resource_get_version(res), 5U);
+    auto    *surface_res = wl_resource_create(client, &wl_surface_interface, ver, id);
+    wl_resource_set_implementation(surface_res, &surface_implementation, d,
+                                   surface_resource_destroy);
     d->self = surface_res;
 
     std::cout << "compositor: create_surface" << std::endl;
@@ -267,7 +247,7 @@ static void compositor_create_region(wl_client *client, wl_resource *res, uint32
     auto *d = (xwm_region_data *)calloc(1, sizeof(xwm_region_data));
     auto *r = wl_resource_create(client, &wl_region_interface, 1, id);
     wl_resource_set_implementation(r, &region_implementation, d,
-        [](wl_resource *r2){ free(wl_resource_get_user_data(r2)); });
+                                   [](wl_resource *r2) { free(wl_resource_get_user_data(r2)); });
 }
 
 static const struct wl_compositor_interface compositor_implementation = {
@@ -283,17 +263,13 @@ struct xwm_subsurface_data {
     int32_t      y = 0;
 };
 
-static void subsurface_destroy(wl_client *, wl_resource *res)
-{
-    wl_resource_destroy(res);
-}
+static void subsurface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
-static void subsurface_set_position(wl_client *, wl_resource *res,
-                                   int32_t x, int32_t y)
+static void subsurface_set_position(wl_client *, wl_resource *res, int32_t x, int32_t y)
 {
     auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
-    d->x = x;
-    d->y = y;
+    d->x    = x;
+    d->y    = y;
     if (d->surface_res) {
         auto *surf_d = surface_data_from_resource(d->surface_res);
         if (surf_d) {
@@ -315,27 +291,23 @@ static void subsurface_resource_destroy(wl_resource *res)
 }
 
 static const struct wl_subsurface_interface subsurface_implementation = {
-    .destroy       = subsurface_destroy,
-    .set_position  = subsurface_set_position,
-    .place_above   = subsurface_place_above,
-    .place_below   = subsurface_place_below,
-    .set_sync      = subsurface_set_sync,
-    .set_desync    = subsurface_set_desync,
+    .destroy      = subsurface_destroy,
+    .set_position = subsurface_set_position,
+    .place_above  = subsurface_place_above,
+    .place_below  = subsurface_place_below,
+    .set_sync     = subsurface_set_sync,
+    .set_desync   = subsurface_set_desync,
 };
 
-static void subcompositor_get_subsurface(wl_client *client,
-                                         wl_resource *res,
-                                         uint32_t id,
-                                         wl_resource *surface,
-                                         wl_resource *parent)
+static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, uint32_t id,
+                                         wl_resource *surface, wl_resource *parent)
 {
     if (!surface || !parent) {
         wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
                                "surface and parent must be valid");
         return;
     }
-    if (wl_resource_get_client(surface) != client ||
-        wl_resource_get_client(parent) != client) {
+    if (wl_resource_get_client(surface) != client || wl_resource_get_client(parent) != client) {
         wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
                                "surface and parent must belong to the same client");
         return;
@@ -348,35 +320,30 @@ static void subcompositor_get_subsurface(wl_client *client,
         return;
     }
 
-    auto *sub = new xwm_subsurface_data{};
-    sub->surface_res = surface;
-    sub->parent_res  = parent;
-    sub->subsurface_res = wl_resource_create(client, &wl_subsurface_interface,
-                                             1, id);
-    wl_resource_set_implementation(sub->subsurface_res,
-                                   &subsurface_implementation,
-                                   sub, subsurface_resource_destroy);
+    auto *sub           = new xwm_subsurface_data{};
+    sub->surface_res    = surface;
+    sub->parent_res     = parent;
+    sub->subsurface_res = wl_resource_create(client, &wl_subsurface_interface, 1, id);
+    wl_resource_set_implementation(sub->subsurface_res, &subsurface_implementation, sub,
+                                   subsurface_resource_destroy);
 
-    surf_d->role = XWM_SURFACE_ROLE_POPUP;
-    auto *parent_d = surface_data_from_resource(parent);
+    surf_d->role         = XWM_SURFACE_ROLE_POPUP;
+    auto *parent_d       = surface_data_from_resource(parent);
     surf_d->popup_parent = parent_d ? parent_d->id : 0;
-    surf_d->popup_x = 0;
-    surf_d->popup_y = 0;
+    surf_d->popup_x      = 0;
+    surf_d->popup_y      = 0;
 }
 
 static const struct wl_subcompositor_interface subcompositor_implementation = {
-    .destroy = [](wl_client *client, wl_resource *resource) {
-        wl_resource_destroy(resource);
-    },
+    .destroy = [](wl_client *client, wl_resource *resource) { wl_resource_destroy(resource); },
     .get_subsurface = subcompositor_get_subsurface,
 };
 
-static void subcompositor_bind(wl_client *client, void *data,
-                               uint32_t version, uint32_t id)
+static void subcompositor_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     (void)data;
-    uint32_t v = std::min(version, 1u);
-    auto *res = wl_resource_create(client, &wl_subcompositor_interface, v, id);
+    uint32_t v   = std::min(version, 1u);
+    auto    *res = wl_resource_create(client, &wl_subcompositor_interface, v, id);
     wl_resource_set_implementation(res, &subcompositor_implementation, nullptr, nullptr);
 }
 
@@ -387,8 +354,7 @@ struct client_destroy_listener {
 
 static void on_client_destroy(struct wl_listener *listener, void * /*data*/)
 {
-    client_destroy_listener *cdl =
-        wl_container_of(listener, cdl, listener);
+    client_destroy_listener *cdl = wl_container_of(listener, cdl, listener);
     std::cout << "compositor: client disconnected\n";
     // Surfaces owned by this client are destroyed by libwayland automatically;
     // their surface_resource_destroy callbacks will fire and clean up.
@@ -399,13 +365,13 @@ static void compositor_bind(wl_client *client, void *data, uint32_t version, uin
 {
     // Pass state as user data so create_surface can access the surface list.
     // No per-bind allocation; destructor is null.
-    uint32_t v = std::min(version, 5U);
-    auto *res = wl_resource_create(client, &wl_compositor_interface, v, id);
+    uint32_t v   = std::min(version, 5U);
+    auto    *res = wl_resource_create(client, &wl_compositor_interface, v, id);
     wl_resource_set_implementation(res, &compositor_implementation, data, nullptr);
 
     // Register client death notification (once per client connection)
-    auto *cdl = new client_destroy_listener{};
-    cdl->state = (xwm_state *)data;
+    auto *cdl            = new client_destroy_listener{};
+    cdl->state           = (xwm_state *)data;
     cdl->listener.notify = on_client_destroy;
     wl_client_add_destroy_listener(client, &cdl->listener);
 
@@ -430,7 +396,8 @@ void compositor_tick(struct xwm_state *state)
     uint32_t ms = (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 
     xwm_surface_data *surf;
-    wl_list_for_each(surf, &state->surfaces, link) {
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
         wl_resource *cb = surf->current.frame_callback;
         if (!cb) continue;
         surf->current.frame_callback = nullptr;

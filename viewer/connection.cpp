@@ -14,9 +14,13 @@ ViewerConnection::~ViewerConnection()
 bool ViewerConnection::connect_unix(const char *path)
 {
     fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd_ < 0) { perror("socket"); return false; }
+    if (fd_ < 0) {
+        perror("socket");
+        return false;
+    }
 
-    struct sockaddr_un addr{};
+    struct sockaddr_un addr {
+    };
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 
@@ -29,10 +33,7 @@ bool ViewerConnection::connect_unix(const char *path)
     return true;
 }
 
-bool ViewerConnection::send_raw(const void *buf, size_t len)
-{
-    return write_all(fd_, buf, len);
-}
+bool ViewerConnection::send_raw(const void *buf, size_t len) { return write_all(fd_, buf, len); }
 
 bool ViewerConnection::read_available(size_t max_bytes)
 {
@@ -64,8 +65,7 @@ bool ViewerConnection::read_available(size_t max_bytes)
     return true;
 }
 
-int ViewerConnection::next_message(xwm_msg_header *hdr,
-                                   std::vector<uint8_t> *payload,
+int ViewerConnection::next_message(xwm_msg_header *hdr, std::vector<uint8_t> *payload,
                                    uint32_t max_payload)
 {
     size_t avail = inbuf_.size() - inoff_;

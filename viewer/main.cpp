@@ -12,13 +12,16 @@
 
 int main(int argc, char *argv[])
 {
-    bool        list_sessions = false;
-    const char *server_path  = nullptr;
-    const char *filter_pattern = nullptr;
+    bool                  list_sessions  = false;
+    const char           *server_path    = nullptr;
+    const char           *filter_pattern = nullptr;
     std::vector<uint32_t> filter_ids;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--list") == 0) { list_sessions = true; continue; }
+        if (strcmp(argv[i], "--list") == 0) {
+            list_sessions = true;
+            continue;
+        }
         if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server_path = argv[++i];
         } else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
@@ -34,10 +37,9 @@ int main(int argc, char *argv[])
         DIR *d = opendir(rt);
         if (d) {
             struct dirent *e;
-            bool found = false;
+            bool           found = false;
             while ((e = readdir(d))) {
-                if (strncmp(e->d_name, "xwm-", 4) == 0 &&
-                    strstr(e->d_name, ".viewer.sock")) {
+                if (strncmp(e->d_name, "xwm-", 4) == 0 && strstr(e->d_name, ".viewer.sock")) {
                     std::cout << rt << "/" << e->d_name << "\n";
                     found = true;
                 }
@@ -79,7 +81,7 @@ int main(int argc, char *argv[])
     }
 
     // Send ATTACH_ACK
-    xwm_msg_header ack{ XWM_MSG_ATTACH_ACK, 0 };
+    xwm_msg_header ack{XWM_MSG_ATTACH_ACK, 0};
     conn.send_raw(&ack, sizeof(ack));
 
     // Attach input capture (non-fatal if no seat available)

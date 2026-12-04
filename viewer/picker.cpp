@@ -16,9 +16,9 @@
 // Internal structs
 // ---------------------------------------------------------------------------
 struct RowData {
-    uint32_t  surface_id;
-    bool      is_pending;
-    Picker   *picker;
+    uint32_t surface_id;
+    bool     is_pending;
+    Picker  *picker;
 };
 
 struct Picker {
@@ -32,8 +32,7 @@ struct Picker {
 // ---------------------------------------------------------------------------
 // Switch toggle handler
 // ---------------------------------------------------------------------------
-static gboolean on_switch_state_set(GtkSwitch *sw, gboolean state,
-                                     gpointer user_data)
+static gboolean on_switch_state_set(GtkSwitch *sw, gboolean state, gpointer user_data)
 {
     (void)sw;
     auto *row = static_cast<RowData *>(user_data);
@@ -54,8 +53,10 @@ static gboolean on_switch_state_set(GtkSwitch *sw, gboolean state,
         auto it = impl->surfaces.find(row->surface_id);
         if (it != impl->surfaces.end()) {
             ViewerSurface *vs = it->second;
-            if (state && vs->hidden)        vs_show(impl, vs);
-            else if (!state && !vs->hidden) vs_hide(impl, vs);
+            if (state && vs->hidden)
+                vs_show(impl, vs);
+            else if (!state && !vs->hidden)
+                vs_hide(impl, vs);
         }
     }
 
@@ -77,19 +78,17 @@ void picker_refresh(Picker *p)
         gtk_list_box_remove(p->list, child);
 
     // Collect and sort active surfaces
-    std::vector<std::pair<uint32_t, ViewerSurface *>> surfs(
-        p->impl->surfaces.begin(), p->impl->surfaces.end());
+    std::vector<std::pair<uint32_t, ViewerSurface *>> surfs(p->impl->surfaces.begin(),
+                                                            p->impl->surfaces.end());
     std::sort(surfs.begin(), surfs.end());
 
     // Collect and sort pending surfaces
     std::vector<std::pair<uint32_t, const PendingSurface *>> pends;
-    for (auto &[id, ps] : p->impl->pending_surfaces)
-        pends.push_back({id, &ps});
+    for (auto &[id, ps] : p->impl->pending_surfaces) pends.push_back({id, &ps});
     std::sort(pends.begin(), pends.end());
 
     // Helper: build one row
-    auto make_row = [&](uint32_t id, const char *label,
-                        const char *dot_color, bool sw_active,
+    auto make_row = [&](uint32_t id, const char *label, const char *dot_color, bool sw_active,
                         bool is_pending) {
         auto *row_data = new RowData{id, is_pending, p};
 
@@ -101,9 +100,8 @@ void picker_refresh(Picker *p)
 
         // Colored dot
         GtkWidget *dot = gtk_label_new(nullptr);
-        char markup[80];
-        snprintf(markup, sizeof(markup),
-                 "<span foreground='%s'>\xe2\xac\xa4</span>", dot_color);
+        char       markup[80];
+        snprintf(markup, sizeof(markup), "<span foreground='%s'>\xe2\xac\xa4</span>", dot_color);
         gtk_label_set_markup(GTK_LABEL(dot), markup);
         gtk_box_append(GTK_BOX(hbox), dot);
 
@@ -117,22 +115,18 @@ void picker_refresh(Picker *p)
         // Toggle switch
         GtkWidget *sw = gtk_switch_new();
         gtk_switch_set_active(GTK_SWITCH(sw), sw_active);
-        g_signal_connect(sw, "state-set",
-                         G_CALLBACK(on_switch_state_set), row_data);
+        g_signal_connect(sw, "state-set", G_CALLBACK(on_switch_state_set), row_data);
         // Free RowData when the switch widget is destroyed
         g_object_set_data_full(G_OBJECT(sw), "row-data", row_data,
-                               [](gpointer ptr) {
-                                   delete static_cast<RowData *>(ptr);
-                               });
+                               [](gpointer ptr) { delete static_cast<RowData *>(ptr); });
         gtk_box_append(GTK_BOX(hbox), sw);
 
         gtk_list_box_append(p->list, hbox);
     };
 
     for (auto &[id, vs] : surfs) {
-        const char *label = vs->title.empty()
-            ? vs->app_id.c_str() : vs->title.c_str();
-        char fallback[32];
+        const char *label = vs->title.empty() ? vs->app_id.c_str() : vs->title.c_str();
+        char        fallback[32];
         if (!*label) {
             snprintf(fallback, sizeof(fallback), "surface %u", id);
             label = fallback;
@@ -142,9 +136,8 @@ void picker_refresh(Picker *p)
     }
 
     for (auto &[id, ps] : pends) {
-        const char *label = ps->title.empty()
-            ? ps->app_id.c_str() : ps->title.c_str();
-        char fallback[32];
+        const char *label = ps->title.empty() ? ps->app_id.c_str() : ps->title.c_str();
+        char        fallback[32];
         if (!*label) {
             snprintf(fallback, sizeof(fallback), "surface %u", id);
             label = fallback;
@@ -171,14 +164,13 @@ static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
 
     // Reject oversized payloads before buffering — prevents OOM from malformed messages
     static constexpr uint32_t MAX_PAYLOAD_SIZE = 64 * 1024 * 1024; // 64 MiB
-    xwm_msg_header hdr;
-    std::vector<uint8_t> payload;
-    int r;
+    xwm_msg_header            hdr;
+    std::vector<uint8_t>      payload;
+    int                       r;
     while ((r = impl->conn->next_message(&hdr, &payload, MAX_PAYLOAD_SIZE)) > 0)
         handle_xwm_message(impl, hdr, payload);
     if (r < 0) {
-        fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n",
-                hdr.payload_length);
+        fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n", hdr.payload_length);
         g_main_loop_quit(impl->main_loop);
         return G_SOURCE_REMOVE;
     }
@@ -212,28 +204,36 @@ static gboolean on_wl_fd(gint, GIOCondition, gpointer user_data)
 void picker_run(Picker *p, ViewerConnection *conn)
 {
     ViewerDisplayImpl *impl = p->impl;
-    impl->conn = conn;
+    impl->conn              = conn;
 
-    p->loop        = g_main_loop_new(nullptr, FALSE);
+    p->loop         = g_main_loop_new(nullptr, FALSE);
     impl->main_loop = p->loop;
 
     g_unix_fd_add(conn->fd(), G_IO_IN, on_server_fd, impl);
     g_unix_fd_add(wl_display_get_fd(impl->display), G_IO_IN, on_wl_fd, impl);
 
     // Clean shutdown on SIGTERM/SIGINT so destructors and LSan run at exit.
-    g_unix_signal_add(SIGTERM, [](gpointer data) -> gboolean {
-        g_main_loop_quit(static_cast<GMainLoop *>(data)); return G_SOURCE_REMOVE;
-    }, p->loop);
-    g_unix_signal_add(SIGINT, [](gpointer data) -> gboolean {
-        g_main_loop_quit(static_cast<GMainLoop *>(data)); return G_SOURCE_REMOVE;
-    }, p->loop);
+    g_unix_signal_add(
+        SIGTERM,
+        [](gpointer data) -> gboolean {
+            g_main_loop_quit(static_cast<GMainLoop *>(data));
+            return G_SOURCE_REMOVE;
+        },
+        p->loop);
+    g_unix_signal_add(
+        SIGINT,
+        [](gpointer data) -> gboolean {
+            g_main_loop_quit(static_cast<GMainLoop *>(data));
+            return G_SOURCE_REMOVE;
+        },
+        p->loop);
 
     wl_display_flush(impl->display);
 
     g_main_loop_run(p->loop);
 
     g_main_loop_unref(p->loop);
-    p->loop        = nullptr;
+    p->loop         = nullptr;
     impl->main_loop = nullptr;
 }
 
@@ -249,8 +249,8 @@ static gboolean on_picker_close_request(GtkWindow *, gpointer user_data)
 
 Picker *picker_create(ViewerDisplayImpl *impl)
 {
-    auto *p  = new Picker{};
-    p->impl  = impl;
+    auto *p = new Picker{};
+    p->impl = impl;
 
     gtk_init();
 
@@ -258,22 +258,20 @@ Picker *picker_create(ViewerDisplayImpl *impl)
     gtk_window_set_title(p->window, "xw-view \xe2\x80\x94 Windows");
     gtk_window_set_default_size(p->window, 320, 400);
 
-    g_signal_connect(p->window, "close-request",
-                     G_CALLBACK(on_picker_close_request), p);
+    g_signal_connect(p->window, "close-request", G_CALLBACK(on_picker_close_request), p);
     // Clear p->window when GTK destroys the object so picker_destroy won't double-free
-    g_signal_connect(p->window, "destroy",
-                     G_CALLBACK(+[](GtkWidget *, gpointer ud) {
+    g_signal_connect(p->window, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer ud) {
                          static_cast<Picker *>(ud)->window = nullptr;
-                     }), p);
+                     }),
+                     p);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled),
-                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
 
     p->list = GTK_LIST_BOX(gtk_list_box_new());
     gtk_list_box_set_selection_mode(p->list, GTK_SELECTION_NONE);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled),
-                                  GTK_WIDGET(p->list));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), GTK_WIDGET(p->list));
     gtk_window_set_child(p->window, scrolled);
 
     gtk_window_present(p->window);

@@ -35,23 +35,22 @@ static void wm_base_ping(void *, struct xdg_wm_base *base, uint32_t serial)
 {
     xdg_wm_base_pong(base, serial);
 }
-static const struct xdg_wm_base_listener wm_base_listener = { .ping = wm_base_ping };
+static const struct xdg_wm_base_listener wm_base_listener = {.ping = wm_base_ping};
 
 // ---------------------------------------------------------------------------
 // xdg_surface configure listener
 // ---------------------------------------------------------------------------
 static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t serial)
 {
-    auto *vs = (ViewerSurface *)data;
+    auto *vs       = (ViewerSurface *)data;
     vs->configured = true;
     if (vs->has_pending_config && vs->impl && vs->impl->conn && !vs->hidden) {
         xwm_surface_configure cfg{};
         cfg.surface_id = vs->id;
-        cfg.width = vs->pending_config_width;
-        cfg.height = vs->pending_config_height;
-        cfg.state = vs->pending_config_state;
-        xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE,
-                 &cfg, sizeof(cfg));
+        cfg.width      = vs->pending_config_width;
+        cfg.height     = vs->pending_config_height;
+        cfg.state      = vs->pending_config_state;
+        xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
         vs->has_pending_config = false;
     }
     xdg_surface_ack_configure(surf, serial);
@@ -60,8 +59,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
     if (vs->needs_reattach && vs->buffer && vs->shm_data) {
         vs->needs_reattach = false;
         wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
-        wl_surface_damage_buffer(vs->wl_surf, 0, 0,
-                                  (int32_t)vs->width, (int32_t)vs->height);
+        wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
         wl_surface_commit(vs->wl_surf);
     }
 }
@@ -72,13 +70,13 @@ static const struct xdg_surface_listener xdg_surf_listener = {
 // ---------------------------------------------------------------------------
 // xdg_toplevel listeners (minimal)
 // ---------------------------------------------------------------------------
-static void toplevel_configure(void *data, struct xdg_toplevel *,
-                                int32_t width, int32_t height, struct wl_array *states)
+static void toplevel_configure(void *data, struct xdg_toplevel *, int32_t width, int32_t height,
+                               struct wl_array *states)
 {
-    auto *vs = (ViewerSurface *)data;
-    vs->pending_config_width = width < 0 ? 0 : (uint32_t)width;
+    auto *vs                  = (ViewerSurface *)data;
+    vs->pending_config_width  = width < 0 ? 0 : (uint32_t)width;
     vs->pending_config_height = height < 0 ? 0 : (uint32_t)height;
-    vs->pending_config_state = 0;
+    vs->pending_config_state  = 0;
     if (states) {
         uint32_t *state = (uint32_t *)states->data;
         for (size_t i = 0; i + sizeof(uint32_t) <= states->size; i += sizeof(uint32_t)) {
@@ -96,10 +94,8 @@ static void toplevel_close(void *data, struct xdg_toplevel *)
     else
         vs->impl->running = false;
 }
-static void toplevel_configure_bounds(void *, struct xdg_toplevel *,
-                                       int32_t, int32_t) {}
-static void toplevel_wm_capabilities(void *, struct xdg_toplevel *,
-                                      struct wl_array *) {}
+static void toplevel_configure_bounds(void *, struct xdg_toplevel *, int32_t, int32_t) {}
+static void toplevel_wm_capabilities(void *, struct xdg_toplevel *, struct wl_array *) {}
 static const struct xdg_toplevel_listener toplevel_listener = {
     .configure        = toplevel_configure,
     .close            = toplevel_close,
@@ -110,23 +106,22 @@ static const struct xdg_toplevel_listener toplevel_listener = {
 // ---------------------------------------------------------------------------
 // Registry listener
 // ---------------------------------------------------------------------------
-static void registry_global(void *data, struct wl_registry *reg,
-                              uint32_t name, const char *iface, uint32_t version)
+static void registry_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface,
+                            uint32_t version)
 {
     auto *impl = (ViewerDisplayImpl *)data;
     if (strcmp(iface, wl_compositor_interface.name) == 0) {
-        impl->compositor = (wl_compositor *)wl_registry_bind(
-            reg, name, &wl_compositor_interface, version < 5 ? version : 5);
+        impl->compositor = (wl_compositor *)wl_registry_bind(reg, name, &wl_compositor_interface,
+                                                             version < 5 ? version : 5);
     } else if (strcmp(iface, wl_shm_interface.name) == 0) {
-        impl->shm = (wl_shm *)wl_registry_bind(
-            reg, name, &wl_shm_interface, 1);
+        impl->shm = (wl_shm *)wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(iface, xdg_wm_base_interface.name) == 0) {
-        impl->wm_base = (xdg_wm_base *)wl_registry_bind(
-            reg, name, &xdg_wm_base_interface, version < 6 ? version : 6);
+        impl->wm_base = (xdg_wm_base *)wl_registry_bind(reg, name, &xdg_wm_base_interface,
+                                                        version < 6 ? version : 6);
         xdg_wm_base_add_listener(impl->wm_base, &wm_base_listener, nullptr);
     } else if (strcmp(iface, wl_subcompositor_interface.name) == 0) {
-        impl->subcompositor = (wl_subcompositor *)wl_registry_bind(
-            reg, name, &wl_subcompositor_interface, 1);
+        impl->subcompositor =
+            (wl_subcompositor *)wl_registry_bind(reg, name, &wl_subcompositor_interface, 1);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         impl->data_device_manager = (wl_data_device_manager *)wl_registry_bind(
             reg, name, &wl_data_device_manager_interface, version < 3 ? version : 3);
@@ -141,8 +136,7 @@ static const struct wl_registry_listener registry_listener = {
 // ---------------------------------------------------------------------------
 // SHM buffer helpers
 // ---------------------------------------------------------------------------
-static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs,
-                          uint32_t w, uint32_t h)
+static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs, uint32_t w, uint32_t h)
 {
     if (vs->shm_pool) {
         wl_shm_pool_destroy(vs->shm_pool);
@@ -170,38 +164,56 @@ static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs,
     if (vs->shm_fd < 0) return false;
     if (ftruncate(vs->shm_fd, (off_t)vs->shm_size) < 0) return false;
 
-    vs->shm_data = mmap(nullptr, vs->shm_size, PROT_READ | PROT_WRITE,
-                        MAP_SHARED, vs->shm_fd, 0);
-    if (vs->shm_data == MAP_FAILED) { vs->shm_data = nullptr; return false; }
+    vs->shm_data = mmap(nullptr, vs->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, vs->shm_fd, 0);
+    if (vs->shm_data == MAP_FAILED) {
+        vs->shm_data = nullptr;
+        return false;
+    }
 
     vs->shm_pool = wl_shm_create_pool(impl->shm, vs->shm_fd, (int32_t)vs->shm_size);
     vs->buffer   = wl_shm_pool_create_buffer(vs->shm_pool, 0, (int32_t)w, (int32_t)h,
-                       (int32_t)(w * 4), WL_SHM_FORMAT_ARGB8888);
-    vs->width  = w;
-    vs->height = h;
+                                             (int32_t)(w * 4), WL_SHM_FORMAT_ARGB8888);
+    vs->width    = w;
+    vs->height   = h;
     return true;
 }
-
 
 // ---------------------------------------------------------------------------
 // Popup subsurface helpers
 // ---------------------------------------------------------------------------
 static void popup_free_shm(ViewerPopup &pop)
 {
-    if (pop.buffer)   { wl_buffer_destroy(pop.buffer);           pop.buffer   = nullptr; }
-    if (pop.shm_pool) { wl_shm_pool_destroy(pop.shm_pool);       pop.shm_pool = nullptr; }
-    if (pop.shm_data) { munmap(pop.shm_data, pop.shm_size);      pop.shm_data = nullptr; }
-    if (pop.shm_fd >= 0) { close(pop.shm_fd);                    pop.shm_fd   = -1; }
+    if (pop.buffer) {
+        wl_buffer_destroy(pop.buffer);
+        pop.buffer = nullptr;
+    }
+    if (pop.shm_pool) {
+        wl_shm_pool_destroy(pop.shm_pool);
+        pop.shm_pool = nullptr;
+    }
+    if (pop.shm_data) {
+        munmap(pop.shm_data, pop.shm_size);
+        pop.shm_data = nullptr;
+    }
+    if (pop.shm_fd >= 0) {
+        close(pop.shm_fd);
+        pop.shm_fd = -1;
+    }
     pop.shm_size = 0;
 }
 
 static void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop)
 {
-    if (pop.wl_surf)
-        impl->wl_to_xwm_id.erase(pop.wl_surf);
+    if (pop.wl_surf) impl->wl_to_xwm_id.erase(pop.wl_surf);
     popup_free_shm(pop);
-    if (pop.subsurface) { wl_subsurface_destroy(pop.subsurface); pop.subsurface = nullptr; }
-    if (pop.wl_surf)    { wl_surface_destroy(pop.wl_surf);       pop.wl_surf    = nullptr; }
+    if (pop.subsurface) {
+        wl_subsurface_destroy(pop.subsurface);
+        pop.subsurface = nullptr;
+    }
+    if (pop.wl_surf) {
+        wl_surface_destroy(pop.wl_surf);
+        pop.wl_surf = nullptr;
+    }
 }
 
 // Create the Wayland subsurface for a popup once the parent surface is known.
@@ -211,9 +223,9 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
     auto parent_it = impl->surfaces.find(pop.parent_id);
     if (parent_it == impl->surfaces.end()) return;
 
-    pop.wl_surf   = wl_compositor_create_surface(impl->compositor);
-    pop.subsurface = wl_subcompositor_get_subsurface(
-        impl->subcompositor, pop.wl_surf, parent_it->second->wl_surf);
+    pop.wl_surf    = wl_compositor_create_surface(impl->compositor);
+    pop.subsurface = wl_subcompositor_get_subsurface(impl->subcompositor, pop.wl_surf,
+                                                     parent_it->second->wl_surf);
     wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
     wl_subsurface_set_desync(pop.subsurface);
 
@@ -222,9 +234,8 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
 }
 
 // Upload new pixel data to the popup subsurface.
-static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop,
-                                uint32_t width, uint32_t height,
-                                const uint8_t *pixels)
+static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width,
+                               uint32_t height, const uint8_t *pixels)
 {
     if (!pop.wl_surf) popup_create_subsurface(impl, pop);
     if (!pop.wl_surf) return;
@@ -239,25 +250,36 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop,
         popup_free_shm(pop);
         pop.shm_size = new_size;
         pop.shm_fd   = memfd_create("xwm-popup-buf", MFD_CLOEXEC);
-        if (pop.shm_fd < 0) { pop.shm_size = 0; return; }
-        if (ftruncate(pop.shm_fd, (off_t)pop.shm_size) < 0) {
-            close(pop.shm_fd); pop.shm_fd = -1; pop.shm_size = 0; return;
+        if (pop.shm_fd < 0) {
+            pop.shm_size = 0;
+            return;
         }
-        pop.shm_data = mmap(nullptr, pop.shm_size, PROT_READ | PROT_WRITE,
-                             MAP_SHARED, pop.shm_fd, 0);
+        if (ftruncate(pop.shm_fd, (off_t)pop.shm_size) < 0) {
+            close(pop.shm_fd);
+            pop.shm_fd   = -1;
+            pop.shm_size = 0;
+            return;
+        }
+        pop.shm_data =
+            mmap(nullptr, pop.shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, pop.shm_fd, 0);
         if (pop.shm_data == MAP_FAILED) {
-            pop.shm_data = nullptr; close(pop.shm_fd); pop.shm_fd = -1; pop.shm_size = 0; return;
+            pop.shm_data = nullptr;
+            close(pop.shm_fd);
+            pop.shm_fd   = -1;
+            pop.shm_size = 0;
+            return;
         }
         pop.shm_pool = wl_shm_create_pool(impl->shm, pop.shm_fd, (int32_t)pop.shm_size);
-        pop.buffer   = wl_shm_pool_create_buffer(pop.shm_pool, 0,
-                           (int32_t)width, (int32_t)height,
-                           (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
+        pop.buffer   = wl_shm_pool_create_buffer(pop.shm_pool, 0, (int32_t)width, (int32_t)height,
+                                                 (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
     } else if (pop.width != width || pop.height != height) {
         // Same pool but different dimensions — recreate buffer only
-        if (pop.buffer) { wl_buffer_destroy(pop.buffer); pop.buffer = nullptr; }
-        pop.buffer = wl_shm_pool_create_buffer(pop.shm_pool, 0,
-                         (int32_t)width, (int32_t)height,
-                         (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
+        if (pop.buffer) {
+            wl_buffer_destroy(pop.buffer);
+            pop.buffer = nullptr;
+        }
+        pop.buffer = wl_shm_pool_create_buffer(pop.shm_pool, 0, (int32_t)width, (int32_t)height,
+                                               (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
     }
 
     pop.width  = width;
@@ -273,17 +295,14 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop,
     wl_display_flush(impl->display);
 }
 
-
 // ---------------------------------------------------------------------------
 // Window filtering helpers
 // ---------------------------------------------------------------------------
-static bool filter_pattern_matches(const std::string &pattern,
-                                    const std::string &title,
-                                    const std::string &app_id)
+static bool filter_pattern_matches(const std::string &pattern, const std::string &title,
+                                   const std::string &app_id)
 {
     auto ci_contains = [](const std::string &haystack, const std::string &needle) {
-        return std::search(haystack.begin(), haystack.end(),
-                           needle.begin(), needle.end(),
+        return std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
                            [](unsigned char a, unsigned char b) {
                                return std::tolower(a) == std::tolower(b);
                            }) != haystack.end();
@@ -293,8 +312,7 @@ static bool filter_pattern_matches(const std::string &pattern,
 
 // Returns true if, given the current filter config, this pending surface
 // should be promoted to a visible window.
-static bool pending_should_show(ViewerDisplayImpl *impl,
-                                 const PendingSurface &ps)
+static bool pending_should_show(ViewerDisplayImpl *impl, const PendingSurface &ps)
 {
     if (!impl->filter_pattern.empty())
         return filter_pattern_matches(impl->filter_pattern, ps.title, ps.app_id);
@@ -305,15 +323,14 @@ static bool pending_should_show(ViewerDisplayImpl *impl,
 // ---------------------------------------------------------------------------
 // Create a viewer window for a new surface
 // ---------------------------------------------------------------------------
-static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
-                                 const xwm_surface_new &sn)
+static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn)
 {
-    auto *vs    = new ViewerSurface{};
-    vs->id      = sn.surface_id;
-    vs->format  = sn.format;
-    vs->shm_fd  = -1;
-    vs->configured = false;
-    vs->impl    = impl;
+    auto *vs               = new ViewerSurface{};
+    vs->id                 = sn.surface_id;
+    vs->format             = sn.format;
+    vs->shm_fd             = -1;
+    vs->configured         = false;
+    vs->impl               = impl;
     vs->has_pending_config = false;
 
     vs->wl_surf  = wl_compositor_create_surface(impl->compositor);
@@ -339,13 +356,13 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl,
 
 static void vs_destroy(ViewerSurface *vs)
 {
-    if (vs->buffer)   wl_buffer_destroy(vs->buffer);
+    if (vs->buffer) wl_buffer_destroy(vs->buffer);
     if (vs->shm_pool) wl_shm_pool_destroy(vs->shm_pool);
     if (vs->shm_data) munmap(vs->shm_data, vs->shm_size);
     if (vs->shm_fd >= 0) close(vs->shm_fd);
     if (vs->toplevel) xdg_toplevel_destroy(vs->toplevel);
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
-    if (vs->wl_surf)  wl_surface_destroy(vs->wl_surf);
+    if (vs->wl_surf) wl_surface_destroy(vs->wl_surf);
     delete vs;
 }
 
@@ -356,28 +373,25 @@ static void vs_start_move(ViewerDisplayImpl *impl, uint32_t surface_id)
     if (it->second->hidden || !it->second->toplevel) return;
     if (!impl->seat || impl->last_button_serial == 0) return;
     std::cout << "xw-view: starting move for surface " << surface_id << std::endl;
-    xdg_toplevel_move(it->second->toplevel, impl->seat,
-                      impl->last_button_serial);
+    xdg_toplevel_move(it->second->toplevel, impl->seat, impl->last_button_serial);
 }
 
-static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id,
-                            uint32_t edges)
+static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id, uint32_t edges)
 {
     auto it = impl->surfaces.find(surface_id);
     if (it == impl->surfaces.end()) return;
     if (it->second->hidden || !it->second->toplevel) return;
     if (!impl->seat || impl->last_button_serial == 0) return;
-    std::cout << "xw-view: starting resize for surface " << surface_id
-              << " edges=" << edges << std::endl;
-    xdg_toplevel_resize(it->second->toplevel, impl->seat,
-                        impl->last_button_serial, edges);
+    std::cout << "xw-view: starting resize for surface " << surface_id << " edges=" << edges
+              << std::endl;
+    xdg_toplevel_resize(it->second->toplevel, impl->seat, impl->last_button_serial, edges);
 }
 
 // ---------------------------------------------------------------------------
 // Render a received frame into the viewer window
 // ---------------------------------------------------------------------------
-static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs,
-                             const xwm_frame &fr, const uint8_t *pixels)
+static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_frame &fr,
+                            const uint8_t *pixels)
 {
     if (fr.width > MAX_SURFACE_DIMENSION || fr.height > MAX_SURFACE_DIMENSION) {
         fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit\n", fr.width, fr.height);
@@ -411,18 +425,15 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
 {
     auto *vs = vs_create(impl, ps.info);
     if (!vs) return;
-    vs->title  = ps.title;
-    vs->app_id = ps.app_id;
+    vs->title                          = ps.title;
+    vs->app_id                         = ps.app_id;
     impl->surfaces[ps.info.surface_id] = vs;
 
-    if (!ps.title.empty())
-        xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
-    if (!ps.app_id.empty())
-        xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
+    if (!ps.title.empty()) xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
+    if (!ps.app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
 
-    if (!ps.last_frame_payload.empty() &&
-        ps.last_frame_payload.size() >= sizeof(xwm_frame)) {
-        auto *fr     = (const xwm_frame *)ps.last_frame_payload.data();
+    if (!ps.last_frame_payload.empty() && ps.last_frame_payload.size() >= sizeof(xwm_frame)) {
+        auto          *fr     = (const xwm_frame *)ps.last_frame_payload.data();
         const uint8_t *pixels = ps.last_frame_payload.data() + sizeof(xwm_frame);
         vs_render_frame(impl, vs, *fr, pixels);
     }
@@ -438,8 +449,14 @@ void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (vs->hidden) return;
     vs->hidden = true;
     impl->wl_to_xwm_id.erase(vs->wl_surf);
-    if (vs->toplevel) { xdg_toplevel_destroy(vs->toplevel); vs->toplevel = nullptr; }
-    if (vs->xdg_surf) { xdg_surface_destroy(vs->xdg_surf); vs->xdg_surf = nullptr; }
+    if (vs->toplevel) {
+        xdg_toplevel_destroy(vs->toplevel);
+        vs->toplevel = nullptr;
+    }
+    if (vs->xdg_surf) {
+        xdg_surface_destroy(vs->xdg_surf);
+        vs->xdg_surf = nullptr;
+    }
     // Unmap the wl_surface by committing without a role
     if (vs->wl_surf) {
         wl_surface_attach(vs->wl_surf, nullptr, 0, 0);
@@ -456,8 +473,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     // Ensure SHM buffer matches the latest known dimensions
     if (vs->width > 0 && vs->height > 0) {
         size_t needed = (size_t)vs->width * vs->height * 4;
-        if (needed != vs->shm_size || !vs->shm_data)
-            vs_alloc_shm(impl, vs, vs->width, vs->height);
+        if (needed != vs->shm_size || !vs->shm_data) vs_alloc_shm(impl, vs, vs->width, vs->height);
     }
     // Restore the last rendered pixels into the SHM buffer
     if (!vs->last_pixels.empty() && vs->shm_data) {
@@ -470,7 +486,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
     vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
     xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
-    if (!vs->title.empty())  xdg_toplevel_set_title(vs->toplevel, vs->title.c_str());
+    if (!vs->title.empty()) xdg_toplevel_set_title(vs->toplevel, vs->title.c_str());
     if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
 
     vs->configured     = false;
@@ -483,8 +499,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
 // ---------------------------------------------------------------------------
 // Cursor management
 // ---------------------------------------------------------------------------
-static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
-                              const uint8_t *pixels)
+static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr, const uint8_t *pixels)
 {
     if (!impl->pointer) return;
 
@@ -493,35 +508,36 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
         return;
     }
 
-    if (!impl->cursor_surf)
-        impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
+    if (!impl->cursor_surf) impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
 
     if (hdr.width > MAX_SURFACE_DIMENSION || hdr.height > MAX_SURFACE_DIMENSION) {
-        fprintf(stderr, "xw-view: cursor %ux%u exceeds dimension limit\n",
-                hdr.width, hdr.height);
+        fprintf(stderr, "xw-view: cursor %ux%u exceeds dimension limit\n", hdr.width, hdr.height);
         return;
     }
-    size_t size = (size_t)hdr.width * hdr.height * 4;
-    bool dims_changed = (hdr.width != impl->cursor_width || hdr.height != impl->cursor_height);
+    size_t size         = (size_t)hdr.width * hdr.height * 4;
+    bool   dims_changed = (hdr.width != impl->cursor_width || hdr.height != impl->cursor_height);
     if (size > impl->cursor_size || dims_changed) {
-        if (impl->cursor_buf)  wl_buffer_destroy(impl->cursor_buf);
+        if (impl->cursor_buf) wl_buffer_destroy(impl->cursor_buf);
         if (size > impl->cursor_size) {
-            if (impl->cursor_shm)  munmap(impl->cursor_shm, impl->cursor_size);
+            if (impl->cursor_shm) munmap(impl->cursor_shm, impl->cursor_size);
             if (impl->cursor_fd >= 0) close(impl->cursor_fd);
 
             impl->cursor_fd = memfd_create("xwm-cursor", MFD_CLOEXEC);
-            if (impl->cursor_fd < 0 ||
-                ftruncate(impl->cursor_fd, (off_t)size) < 0) {
+            if (impl->cursor_fd < 0 || ftruncate(impl->cursor_fd, (off_t)size) < 0) {
                 fprintf(stderr, "xw-view: cursor shm alloc failed\n");
-                if (impl->cursor_fd >= 0) { close(impl->cursor_fd); impl->cursor_fd = -1; }
+                if (impl->cursor_fd >= 0) {
+                    close(impl->cursor_fd);
+                    impl->cursor_fd = -1;
+                }
                 impl->cursor_size = 0;
                 return;
             }
-            impl->cursor_shm = mmap(nullptr, size, PROT_READ | PROT_WRITE,
-                                     MAP_SHARED, impl->cursor_fd, 0);
+            impl->cursor_shm =
+                mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, impl->cursor_fd, 0);
             if (impl->cursor_shm == MAP_FAILED) {
                 fprintf(stderr, "xw-view: cursor mmap failed\n");
-                close(impl->cursor_fd); impl->cursor_fd = -1;
+                close(impl->cursor_fd);
+                impl->cursor_fd   = -1;
                 impl->cursor_shm  = nullptr;
                 impl->cursor_size = 0;
                 return;
@@ -533,8 +549,9 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
         impl->cursor_height = hdr.height;
 
         struct wl_shm_pool *pool = wl_shm_create_pool(impl->shm, impl->cursor_fd, (int32_t)size);
-        impl->cursor_buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)hdr.width, (int32_t)hdr.height,
-                                                      (int32_t)hdr.width * 4, WL_SHM_FORMAT_ARGB8888);
+        impl->cursor_buf =
+            wl_shm_pool_create_buffer(pool, 0, (int32_t)hdr.width, (int32_t)hdr.height,
+                                      (int32_t)hdr.width * 4, WL_SHM_FORMAT_ARGB8888);
         wl_shm_pool_destroy(pool);
     }
 
@@ -543,8 +560,8 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr,
     wl_surface_damage_buffer(impl->cursor_surf, 0, 0, (int32_t)hdr.width, (int32_t)hdr.height);
     wl_surface_commit(impl->cursor_surf);
 
-    wl_pointer_set_cursor(impl->pointer, impl->pointer_serial,
-                           impl->cursor_surf, hdr.hotspot_x, hdr.hotspot_y);
+    wl_pointer_set_cursor(impl->pointer, impl->pointer_serial, impl->cursor_surf, hdr.hotspot_x,
+                          hdr.hotspot_y);
 }
 
 // ---------------------------------------------------------------------------
@@ -559,30 +576,28 @@ ViewerDisplay::~ViewerDisplay()
     picker_destroy(impl_->picker);
     impl_->picker = nullptr;
 
-    for (auto &[id, vs] : impl_->surfaces)
-        vs_destroy(vs);
+    for (auto &[id, vs] : impl_->surfaces) vs_destroy(vs);
 
-    if (impl_->cursor_buf)  wl_buffer_destroy(impl_->cursor_buf);
-    if (impl_->cursor_shm)  munmap(impl_->cursor_shm, impl_->cursor_size);
+    if (impl_->cursor_buf) wl_buffer_destroy(impl_->cursor_buf);
+    if (impl_->cursor_shm) munmap(impl_->cursor_shm, impl_->cursor_size);
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
     // Clipboard cleanup
-    for (auto &[mime, fd] : impl_->sel_pending_sends)  close(fd);
-    for (auto &[mime, fd] : impl_->dnd_pending_sends)  close(fd);
-    if (impl_->sel_source)  wl_data_source_destroy(impl_->sel_source);
-    if (impl_->dnd_source)  wl_data_source_destroy(impl_->dnd_source);
+    for (auto &[mime, fd] : impl_->sel_pending_sends) close(fd);
+    for (auto &[mime, fd] : impl_->dnd_pending_sends) close(fd);
+    if (impl_->sel_source) wl_data_source_destroy(impl_->sel_source);
+    if (impl_->dnd_source) wl_data_source_destroy(impl_->dnd_source);
     if (impl_->incoming_offer) wl_data_offer_destroy(impl_->incoming_offer);
     if (impl_->data_device) wl_data_device_release(impl_->data_device);
-    if (impl_->data_device_manager)
-        wl_data_device_manager_destroy(impl_->data_device_manager);
+    if (impl_->data_device_manager) wl_data_device_manager_destroy(impl_->data_device_manager);
 
-    if (impl_->wm_base)       xdg_wm_base_destroy(impl_->wm_base);
-    if (impl_->shm)           wl_shm_destroy(impl_->shm);
+    if (impl_->wm_base) xdg_wm_base_destroy(impl_->wm_base);
+    if (impl_->shm) wl_shm_destroy(impl_->shm);
     if (impl_->subcompositor) wl_subcompositor_destroy(impl_->subcompositor);
-    if (impl_->compositor)    wl_compositor_destroy(impl_->compositor);
-    if (impl_->registry)   wl_registry_destroy(impl_->registry);
-    if (impl_->display)    wl_display_disconnect(impl_->display);
+    if (impl_->compositor) wl_compositor_destroy(impl_->compositor);
+    if (impl_->registry) wl_registry_destroy(impl_->registry);
+    if (impl_->display) wl_display_disconnect(impl_->display);
     delete impl_;
 }
 
@@ -616,14 +631,14 @@ bool ViewerDisplay::init()
 static std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len)
 {
     if (len < sizeof(xwm_sel_offer_hdr)) return {};
-    auto *hdr = (const xwm_sel_offer_hdr *)payload;
-    const char *p   = (const char *)(payload + sizeof(xwm_sel_offer_hdr));
-    size_t      rem = len - sizeof(xwm_sel_offer_hdr);
+    auto                    *hdr = (const xwm_sel_offer_hdr *)payload;
+    const char              *p   = (const char *)(payload + sizeof(xwm_sel_offer_hdr));
+    size_t                   rem = len - sizeof(xwm_sel_offer_hdr);
     std::vector<std::string> mimes;
     for (uint32_t i = 0; i < hdr->num_mimes && rem > 0; ++i) {
         size_t l = strnlen(p, rem);
         mimes.emplace_back(p, l);
-        p   += l + 1;
+        p += l + 1;
         rem -= std::min(rem, l + 1);
     }
     return mimes;
@@ -633,12 +648,13 @@ static std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len)
 static void write_and_close(int fd, const uint8_t *buf, uint32_t len)
 {
     if (len > 0) {
-        const uint8_t *p = buf;
-        uint32_t left = len;
+        const uint8_t *p    = buf;
+        uint32_t       left = len;
         while (left > 0) {
             ssize_t n = write(fd, p, left);
             if (n <= 0) break;
-            p += n; left -= (uint32_t)n;
+            p += n;
+            left -= (uint32_t)n;
         }
     }
     close(fd);
@@ -678,8 +694,8 @@ static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_da
         memcpy(payload.data(), &hdr, sizeof(hdr));
         if (!pf->data.empty())
             memcpy(payload.data() + sizeof(hdr), pf->data.data(), pf->data.size());
-        xwm_send(pf->impl->conn->fd(), XWM_MSG_SEL_FETCHED,
-                 payload.data(), (uint32_t)payload.size());
+        xwm_send(pf->impl->conn->fd(), XWM_MSG_SEL_FETCHED, payload.data(),
+                 (uint32_t)payload.size());
     }
 
     delete pf;
@@ -687,8 +703,7 @@ static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_da
 }
 
 // Create our data source on the real compositor and set_selection.
-static void vs_set_selection(ViewerDisplayImpl *impl,
-                              const std::vector<std::string> &mimes)
+static void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes)
 {
     if (!impl->data_device_manager || !impl->data_device) return;
 
@@ -704,37 +719,37 @@ static void vs_set_selection(ViewerDisplayImpl *impl,
         return;
     }
 
-    impl->sel_source = wl_data_device_manager_create_data_source(
-                           impl->data_device_manager);
+    impl->sel_source = wl_data_device_manager_create_data_source(impl->data_device_manager);
     if (!impl->sel_source) return;
 
     // Add MIME types and a source listener (to handle send events from compositor)
-    for (auto &m : mimes)
-        wl_data_source_offer(impl->sel_source, m.c_str());
+    for (auto &m : mimes) wl_data_source_offer(impl->sel_source, m.c_str());
 
     static const struct wl_data_source_listener sel_source_listener = {
         .target = [](void *, struct wl_data_source *, const char *) {},
-        .send   = [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
-            auto *impl = (ViewerDisplayImpl *)data;
-            // Real compositor wants data in this MIME type.
-            // Store the fd and send SEL_REQ to server; when SEL_DATA arrives we write it.
-            impl->sel_pending_sends.push_back({ std::string(mime), fd });
-            if (impl->conn) {
-                xwm_sel_req req{};
-                strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                xwm_send(impl->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
-            }
-        },
-        .cancelled = [](void *data, struct wl_data_source *src) {
-            auto *impl = (ViewerDisplayImpl *)data;
-            if (impl->sel_source == src) {
-                wl_data_source_destroy(src);
-                impl->sel_source = nullptr;
-                // Close any pending send fds
-                for (auto &[m, f] : impl->sel_pending_sends) close(f);
-                impl->sel_pending_sends.clear();
-            }
-        },
+        .send =
+            [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
+                auto *impl = (ViewerDisplayImpl *)data;
+                // Real compositor wants data in this MIME type.
+                // Store the fd and send SEL_REQ to server; when SEL_DATA arrives we write it.
+                impl->sel_pending_sends.push_back({std::string(mime), fd});
+                if (impl->conn) {
+                    xwm_sel_req req{};
+                    strncpy(req.mime, mime, sizeof(req.mime) - 1);
+                    xwm_send(impl->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
+                }
+            },
+        .cancelled =
+            [](void *data, struct wl_data_source *src) {
+                auto *impl = (ViewerDisplayImpl *)data;
+                if (impl->sel_source == src) {
+                    wl_data_source_destroy(src);
+                    impl->sel_source = nullptr;
+                    // Close any pending send fds
+                    for (auto &[m, f] : impl->sel_pending_sends) close(f);
+                    impl->sel_pending_sends.clear();
+                }
+            },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},
         .dnd_finished       = [](void *, struct wl_data_source *) {},
         .action             = [](void *, struct wl_data_source *, uint32_t) {},
@@ -747,9 +762,8 @@ static void vs_set_selection(ViewerDisplayImpl *impl,
 }
 
 // Initiate DnD on the real compositor using our saved button serial.
-static void vs_start_dnd(ViewerDisplayImpl *impl,
-                          const std::vector<std::string> &mimes,
-                          uint32_t actions)
+static void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes,
+                         uint32_t actions)
 {
     if (!impl->data_device_manager || !impl->data_device) return;
     if (impl->last_button_serial == 0) return;
@@ -762,38 +776,37 @@ static void vs_start_dnd(ViewerDisplayImpl *impl,
         impl->dnd_pending_sends.clear();
     }
 
-    impl->dnd_source = wl_data_device_manager_create_data_source(
-                           impl->data_device_manager);
+    impl->dnd_source = wl_data_device_manager_create_data_source(impl->data_device_manager);
     if (!impl->dnd_source) return;
 
-    for (auto &m : mimes)
-        wl_data_source_offer(impl->dnd_source, m.c_str());
+    for (auto &m : mimes) wl_data_source_offer(impl->dnd_source, m.c_str());
     if (wl_data_source_get_version(impl->dnd_source) >= 3)
         wl_data_source_set_actions(impl->dnd_source, actions);
 
     static const struct wl_data_source_listener dnd_source_listener = {
         .target = [](void *, struct wl_data_source *, const char *) {},
-        .send   = [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
-            auto *impl = (ViewerDisplayImpl *)data;
-            impl->dnd_pending_sends.push_back({ std::string(mime), fd });
-            if (impl->conn) {
-                xwm_sel_req req{};
-                strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                xwm_send(impl->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
-            }
-        },
-        .cancelled = [](void *data, struct wl_data_source *src) {
-            auto *impl = (ViewerDisplayImpl *)data;
-            if (impl->dnd_source == src) {
-                wl_data_source_destroy(src);
-                impl->dnd_source = nullptr;
-                for (auto &[m, f] : impl->dnd_pending_sends) close(f);
-                impl->dnd_pending_sends.clear();
-                // Notify server
-                if (impl->conn)
-                    xwm_send(impl->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
-            }
-        },
+        .send =
+            [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
+                auto *impl = (ViewerDisplayImpl *)data;
+                impl->dnd_pending_sends.push_back({std::string(mime), fd});
+                if (impl->conn) {
+                    xwm_sel_req req{};
+                    strncpy(req.mime, mime, sizeof(req.mime) - 1);
+                    xwm_send(impl->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
+                }
+            },
+        .cancelled =
+            [](void *data, struct wl_data_source *src) {
+                auto *impl = (ViewerDisplayImpl *)data;
+                if (impl->dnd_source == src) {
+                    wl_data_source_destroy(src);
+                    impl->dnd_source = nullptr;
+                    for (auto &[m, f] : impl->dnd_pending_sends) close(f);
+                    impl->dnd_pending_sends.clear();
+                    // Notify server
+                    if (impl->conn) xwm_send(impl->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
+                }
+            },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},
         .dnd_finished       = [](void *, struct wl_data_source *) {},
         .action             = [](void *, struct wl_data_source *, uint32_t) {},
@@ -803,30 +816,29 @@ static void vs_start_dnd(ViewerDisplayImpl *impl,
     // Start the drag. Use no icon surface (nullptr) for simplicity.
     // We need a valid origin surface — use the focused surface if available.
     struct wl_surface *origin = nullptr;
-    if (!impl->surfaces.empty())
-        origin = impl->surfaces.begin()->second->wl_surf;
+    if (!impl->surfaces.empty()) origin = impl->surfaces.begin()->second->wl_surf;
 
-    wl_data_device_start_drag(impl->data_device, impl->dnd_source,
-                               origin, nullptr, impl->last_button_serial);
+    wl_data_device_start_drag(impl->data_device, impl->dnd_source, origin, nullptr,
+                              impl->last_button_serial);
     wl_display_flush(impl->display);
 }
 
 // ---------------------------------------------------------------------------
 // XWM message dispatcher — called from picker.cpp's GLib fd source
 // ---------------------------------------------------------------------------
-void handle_xwm_message(ViewerDisplayImpl *impl,
-                         const xwm_msg_header &hdr,
-                         std::vector<uint8_t> &payload)
+void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
+                        std::vector<uint8_t> &payload)
 {
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_HELLO: {
         if (payload.size() < sizeof(xwm_hello)) break;
         auto *h = (const xwm_hello *)payload.data();
         if (h->version != 1) {
-            fprintf(stderr, "xw-view: unsupported protocol version %u (expected 1)\n",
-                    h->version);
-            if (impl->main_loop) g_main_loop_quit(impl->main_loop);
-            else impl->running = false;
+            fprintf(stderr, "xw-view: unsupported protocol version %u (expected 1)\n", h->version);
+            if (impl->main_loop)
+                g_main_loop_quit(impl->main_loop);
+            else
+                impl->running = false;
             break;
         }
         std::cout << "xw-view: connected to session '" << h->session_name << "'\n";
@@ -837,22 +849,24 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         auto *sn = (const xwm_surface_new *)payload.data();
         if (sn->role == XWM_SURFACE_ROLE_POPUP) {
             ViewerPopup pop{};
-            pop.id        = sn->surface_id;
-            pop.parent_id = sn->parent_id;
-            pop.x         = sn->popup_x;
-            pop.y         = sn->popup_y;
-            pop.width     = sn->width;
-            pop.height    = sn->height;
+            pop.id                       = sn->surface_id;
+            pop.parent_id                = sn->parent_id;
+            pop.x                        = sn->popup_x;
+            pop.y                        = sn->popup_y;
+            pop.width                    = sn->width;
+            pop.height                   = sn->height;
             impl->popups[sn->surface_id] = std::move(pop);
-            std::cout << "xw-view: new popup id=" << sn->surface_id
-                      << " parent=" << sn->parent_id
+            std::cout << "xw-view: new popup id=" << sn->surface_id << " parent=" << sn->parent_id
                       << " at " << sn->popup_x << "," << sn->popup_y << "\n";
         } else if (!impl->filter_ids.empty()) {
             if (impl->filter_ids.count(sn->surface_id)) {
-                std::cout << "xw-view: new surface id=" << sn->surface_id
-                          << " " << sn->width << "x" << sn->height << "\n";
+                std::cout << "xw-view: new surface id=" << sn->surface_id << " " << sn->width << "x"
+                          << sn->height << "\n";
                 auto *vs = vs_create(impl, *sn);
-                if (vs) { impl->surfaces[sn->surface_id] = vs; picker_refresh(impl->picker); }
+                if (vs) {
+                    impl->surfaces[sn->surface_id] = vs;
+                    picker_refresh(impl->picker);
+                }
             } else {
                 std::cout << "xw-view: ignoring surface id=" << sn->surface_id
                           << " (not in --surface filter)\n";
@@ -861,12 +875,12 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
             std::cout << "xw-view: pending surface id=" << sn->surface_id
                       << " (waiting for title match)\n";
             PendingSurface ps{};
-            ps.info = *sn;
+            ps.info                                = *sn;
             impl->pending_surfaces[sn->surface_id] = std::move(ps);
             picker_refresh(impl->picker);
         } else {
-            std::cout << "xw-view: new surface id=" << sn->surface_id
-                     << " " << sn->width << "x" << sn->height << "\n";
+            std::cout << "xw-view: new surface id=" << sn->surface_id << " " << sn->width << "x"
+                      << sn->height << "\n";
             auto *vs = vs_create(impl, *sn);
             if (vs) {
                 impl->surfaces[sn->surface_id] = vs;
@@ -876,8 +890,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         break;
     }
     case XWM_MSG_SURFACE_DEL: {
-        auto *sd = (const xwm_surface_del *)payload.data();
-        auto pop_it = impl->popups.find(sd->surface_id);
+        auto *sd     = (const xwm_surface_del *)payload.data();
+        auto  pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
             popup_destroy_wayland(impl, pop_it->second);
             impl->popups.erase(pop_it);
@@ -914,7 +928,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     case XWM_MSG_SURFACE_MAXIMIZE: {
         if (payload.size() < sizeof(xwm_surface_maximize)) break;
         auto *sm = (const xwm_surface_maximize *)payload.data();
-        auto it = impl->surfaces.find(sm->surface_id);
+        auto  it = impl->surfaces.find(sm->surface_id);
         if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel)
             xdg_toplevel_set_maximized(it->second->toplevel);
         break;
@@ -922,7 +936,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     case XWM_MSG_SURFACE_UNMAXIMIZE: {
         if (payload.size() < sizeof(xwm_surface_unmaximize)) break;
         auto *su = (const xwm_surface_unmaximize *)payload.data();
-        auto it = impl->surfaces.find(su->surface_id);
+        auto  it = impl->surfaces.find(su->surface_id);
         if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel)
             xdg_toplevel_unset_maximized(it->second->toplevel);
         break;
@@ -931,8 +945,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         if (payload.size() < sizeof(xwm_frame)) break;
         auto *fr = (const xwm_frame *)payload.data();
         if (fr->width > MAX_SURFACE_DIMENSION || fr->height > MAX_SURFACE_DIMENSION) {
-            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n",
-                    fr->width, fr->height);
+            fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n", fr->width,
+                    fr->height);
             break;
         }
         if (payload.size() < sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes) {
@@ -940,16 +954,15 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
                     payload.size(), sizeof(xwm_frame) + (size_t)fr->pixel_data_bytes);
             break;
         }
-        const uint8_t *pixels = payload.data() + sizeof(xwm_frame);
+        const uint8_t       *pixels = payload.data() + sizeof(xwm_frame);
         std::vector<uint8_t> decompressed;
 
         if (fr->encoding == XWM_ENC_ZLIB) {
             uLongf expected = (uLongf)fr->width * fr->height * 4;
             decompressed.resize(expected);
-            uLongf got = expected;
-            uLong compressed_len = (uLong)(payload.size() - sizeof(xwm_frame));
-            if (uncompress(decompressed.data(), &got, pixels,
-                           compressed_len) != Z_OK) {
+            uLongf got            = expected;
+            uLong  compressed_len = (uLong)(payload.size() - sizeof(xwm_frame));
+            if (uncompress(decompressed.data(), &got, pixels, compressed_len) != Z_OK) {
                 std::cerr << "xw-view: zlib decompress failed\n";
                 break;
             }
@@ -958,8 +971,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
 
         auto pop_it = impl->popups.find(fr->surface_id);
         if (pop_it != impl->popups.end()) {
-            popup_render_frame(impl, pop_it->second,
-                               fr->width, fr->height, pixels);
+            popup_render_frame(impl, pop_it->second, fr->width, fr->height, pixels);
             break;
         }
 
@@ -970,13 +982,13 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
             // present (fr->pixel_data_bytes was validated, but may be < pixel_bytes
             // on a malformed frame).  For ZLIB, pixels is decompressed[] which is
             // exactly pixel_bytes.
-            size_t copy_bytes = (fr->encoding == XWM_ENC_ZLIB)
-                ? pixel_bytes
-                : std::min(pixel_bytes, payload.size() - sizeof(xwm_frame));
-            xwm_frame stored = *fr;
+            size_t    copy_bytes    = (fr->encoding == XWM_ENC_ZLIB)
+                                          ? pixel_bytes
+                                          : std::min(pixel_bytes, payload.size() - sizeof(xwm_frame));
+            xwm_frame stored        = *fr;
             stored.encoding         = XWM_ENC_RAW;
             stored.pixel_data_bytes = (uint32_t)copy_bytes;
-            auto &buf = pend_it->second.last_frame_payload;
+            auto &buf               = pend_it->second.last_frame_payload;
             buf.resize(sizeof(xwm_frame) + copy_bytes);
             memcpy(buf.data(), &stored, sizeof(xwm_frame));
             memcpy(buf.data() + sizeof(xwm_frame), pixels, copy_bytes);
@@ -985,8 +997,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
 
         auto it = impl->surfaces.find(fr->surface_id);
         if (it == impl->surfaces.end()) {
-            xwm_surface_new sn{ fr->surface_id, fr->width, fr->height, fr->format };
-            auto *vs = vs_create(impl, sn);
+            xwm_surface_new sn{fr->surface_id, fr->width, fr->height, fr->format};
+            auto           *vs = vs_create(impl, sn);
             if (vs) {
                 impl->surfaces[fr->surface_id] = vs;
                 vs_render_frame(impl, vs, *fr, pixels);
@@ -998,14 +1010,14 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     }
     case XWM_MSG_SURFACE_TITLE: {
         if (payload.size() < sizeof(xwm_surface_title)) break;
-        auto *st = (const xwm_surface_title *)payload.data();
-        auto pend_it = impl->pending_surfaces.find(st->surface_id);
+        auto *st      = (const xwm_surface_title *)payload.data();
+        auto  pend_it = impl->pending_surfaces.find(st->surface_id);
         if (pend_it != impl->pending_surfaces.end()) {
             pend_it->second.title = st->title;
             picker_refresh(impl->picker);
             if (pending_should_show(impl, pend_it->second)) {
-                std::cout << "xw-view: promoting surface id=" << st->surface_id
-                          << " title='" << st->title << "'\n";
+                std::cout << "xw-view: promoting surface id=" << st->surface_id << " title='"
+                          << st->title << "'\n";
                 vs_promote_pending(impl, pend_it->second);
                 impl->pending_surfaces.erase(pend_it);
                 picker_refresh(impl->picker);
@@ -1024,14 +1036,14 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     }
     case XWM_MSG_SURFACE_APP_ID: {
         if (payload.size() < sizeof(xwm_surface_app_id)) break;
-        auto *sa = (const xwm_surface_app_id *)payload.data();
-        auto pend_it = impl->pending_surfaces.find(sa->surface_id);
+        auto *sa      = (const xwm_surface_app_id *)payload.data();
+        auto  pend_it = impl->pending_surfaces.find(sa->surface_id);
         if (pend_it != impl->pending_surfaces.end()) {
             pend_it->second.app_id = sa->app_id;
             picker_refresh(impl->picker);
             if (pending_should_show(impl, pend_it->second)) {
-                std::cout << "xw-view: promoting surface id=" << sa->surface_id
-                          << " app-id='" << sa->app_id << "'\n";
+                std::cout << "xw-view: promoting surface id=" << sa->surface_id << " app-id='"
+                          << sa->app_id << "'\n";
                 vs_promote_pending(impl, pend_it->second);
                 impl->pending_surfaces.erase(pend_it);
                 picker_refresh(impl->picker);
@@ -1078,8 +1090,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
             for (auto &[m, f] : impl->sel_pending_sends) close(f);
             impl->sel_pending_sends.clear();
         }
-        if (impl->data_device)
-            wl_data_device_set_selection(impl->data_device, nullptr, 0);
+        if (impl->data_device) wl_data_device_set_selection(impl->data_device, nullptr, 0);
         wl_display_flush(impl->display);
         break;
     }
@@ -1087,12 +1098,11 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         // Server delivered clipboard data — write to the pending pipe the real
         // compositor gave us via wl_data_source.send.
         if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
-        auto *dhdr = (const xwm_sel_data_hdr *)payload.data();
+        auto          *dhdr     = (const xwm_sel_data_hdr *)payload.data();
         const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
-        uint32_t nbytes = std::min(dhdr->nbytes,
-                                    (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
-        for (auto it = impl->sel_pending_sends.begin();
-             it != impl->sel_pending_sends.end(); ++it) {
+        uint32_t       nbytes =
+            std::min(dhdr->nbytes, (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
+        for (auto it = impl->sel_pending_sends.begin(); it != impl->sel_pending_sends.end(); ++it) {
             if (it->first == dhdr->mime) {
                 write_and_close(it->second, data_ptr, nbytes);
                 impl->sel_pending_sends.erase(it);
@@ -1112,7 +1122,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
             xwm_sel_data_hdr dhdr{};
             memcpy(dhdr.mime, req->mime, sizeof(dhdr.mime));
             dhdr.mime[sizeof(dhdr.mime) - 1] = '\0';
-            dhdr.nbytes = 0;
+            dhdr.nbytes                      = 0;
             xwm_send(impl->conn->fd(), XWM_MSG_SEL_FETCHED, &dhdr, sizeof(dhdr));
             break;
         }
@@ -1125,7 +1135,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         close(pipefd[1]);
         wl_display_flush(impl->display);
 
-        auto *pf = new PendingFetch{};
+        auto *pf    = new PendingFetch{};
         pf->impl    = impl;
         pf->mime    = req->mime;
         pf->read_fd = pipefd[0];
@@ -1139,13 +1149,13 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
         if (payload.size() < sizeof(xwm_dnd_start_hdr)) break;
         auto *dhdr = (const xwm_dnd_start_hdr *)payload.data();
         // Parse MIME list after the header
-        const uint8_t *p   = payload.data() + sizeof(xwm_dnd_start_hdr);
-        size_t          rem = payload.size() - sizeof(xwm_dnd_start_hdr);
+        const uint8_t           *p   = payload.data() + sizeof(xwm_dnd_start_hdr);
+        size_t                   rem = payload.size() - sizeof(xwm_dnd_start_hdr);
         std::vector<std::string> mimes;
         for (uint32_t i = 0; i < dhdr->num_mimes && rem > 0; ++i) {
             size_t l = strnlen((const char *)p, rem);
             mimes.emplace_back((const char *)p, l);
-            p   += l + 1;
+            p += l + 1;
             rem -= std::min(rem, l + 1);
         }
         std::cout << "xw-view: DnD start (" << mimes.size() << " MIME types)\n";
@@ -1164,12 +1174,11 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     case XWM_MSG_DND_DATA: {
         // Server delivered DnD data — write to the pending pipe.
         if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
-        auto *dhdr = (const xwm_sel_data_hdr *)payload.data();
+        auto          *dhdr     = (const xwm_sel_data_hdr *)payload.data();
         const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
-        uint32_t nbytes = std::min(dhdr->nbytes,
-                                    (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
-        for (auto it = impl->dnd_pending_sends.begin();
-             it != impl->dnd_pending_sends.end(); ++it) {
+        uint32_t       nbytes =
+            std::min(dhdr->nbytes, (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
+        for (auto it = impl->dnd_pending_sends.begin(); it != impl->dnd_pending_sends.end(); ++it) {
             if (it->first == dhdr->mime) {
                 write_and_close(it->second, data_ptr, nbytes);
                 impl->dnd_pending_sends.erase(it);
@@ -1184,7 +1193,4 @@ void handle_xwm_message(ViewerDisplayImpl *impl,
     }
 }
 
-void ViewerDisplay::run(ViewerConnection &conn)
-{
-    picker_run(impl_->picker, &conn);
-}
+void ViewerDisplay::run(ViewerConnection &conn) { picker_run(impl_->picker, &conn); }

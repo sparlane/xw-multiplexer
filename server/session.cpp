@@ -60,35 +60,35 @@ static constexpr size_t DEFAULT_OUTBOUND_LIMIT = 128u * 1024 * 1024; // 128 MiB
 struct xwm_session;
 
 struct out_msg {
-    std::shared_ptr<const std::vector<uint8_t>> buf; // header + payload
-    size_t   off;          // bytes already written
-    uint64_t coalesce_key; // 0 = never coalesce
+    std::shared_ptr<const std::vector<uint8_t>> buf;          // header + payload
+    size_t                                      off;          // bytes already written
+    uint64_t                                    coalesce_key; // 0 = never coalesce
 };
 
 struct viewer_conn {
-    xwm_session              *sess       = nullptr;
-    uint64_t                  id         = 0;   // stable id (fds get reused)
-    int                       fd         = -1;
-    bool                      dead       = false;
-    bool                      is_primary = false; // owns input
-    bool                      want_write = false; // WL_EVENT_WRITABLE armed
-    struct wl_event_source   *source     = nullptr;
+    xwm_session            *sess       = nullptr;
+    uint64_t                id         = 0; // stable id (fds get reused)
+    int                     fd         = -1;
+    bool                    dead       = false;
+    bool                    is_primary = false; // owns input
+    bool                    want_write = false; // WL_EVENT_WRITABLE armed
+    struct wl_event_source *source     = nullptr;
 
-    std::vector<uint8_t>      inbuf;            // partial inbound data
-    std::deque<out_msg>       outq;
-    size_t                    out_bytes  = 0;   // unsent bytes in outq
+    std::vector<uint8_t> inbuf; // partial inbound data
+    std::deque<out_msg>  outq;
+    size_t               out_bytes = 0; // unsent bytes in outq
 };
 
 // ---------------------------------------------------------------------------
 // Async pipe read — used for sel/DnD data from app's wl_data_source.send event
 // ---------------------------------------------------------------------------
 struct pending_read {
-    xwm_session          *sess;
-    int                   read_fd;
-    uint64_t              viewer_id;   // viewer to respond to (0 = none)
-    bool                  is_dnd;      // XWM_MSG_DND_DATA vs XWM_MSG_SEL_DATA
-    char                  mime[128];
-    std::vector<uint8_t>  data;
+    xwm_session            *sess;
+    int                     read_fd;
+    uint64_t                viewer_id; // viewer to respond to (0 = none)
+    bool                    is_dnd;    // XWM_MSG_DND_DATA vs XWM_MSG_SEL_DATA
+    char                    mime[128];
+    std::vector<uint8_t>    data;
     struct wl_event_source *source;
 };
 
@@ -98,17 +98,17 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data);
 // Session state (embedded into xwm_state via xwm_session pointer)
 // ---------------------------------------------------------------------------
 struct xwm_session {
-    int                       listen_fd;     // Unix domain socket
-    char                      sock_path[108];
-    struct wl_event_source   *accept_source;
-    struct wl_event_source   *ping_timer;
-    std::vector<viewer_conn *> viewers;      // heap-allocated: stable pointers
-    uint64_t                  next_viewer_id = 1;
-    size_t                    outbound_limit = DEFAULT_OUTBOUND_LIMIT;
-    std::string               name;
-    xwm_state                *state;
-    uint32_t                  ping_serial;
-    bool                      ping_pending;
+    int                         listen_fd; // Unix domain socket
+    char                        sock_path[108];
+    struct wl_event_source     *accept_source;
+    struct wl_event_source     *ping_timer;
+    std::vector<viewer_conn *>  viewers; // heap-allocated: stable pointers
+    uint64_t                    next_viewer_id = 1;
+    size_t                      outbound_limit = DEFAULT_OUTBOUND_LIMIT;
+    std::string                 name;
+    xwm_state                  *state;
+    uint32_t                    ping_serial;
+    bool                        ping_pending;
     std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
 };
 
@@ -142,8 +142,8 @@ static viewer_conn *viewer_by_id(xwm_session *sess, uint64_t id)
 static void viewer_disconnect(viewer_conn *v)
 {
     if (v->dead) return;
-    xwm_session *sess = v->sess;
-    bool was_primary = v->is_primary;
+    xwm_session *sess        = v->sess;
+    bool         was_primary = v->is_primary;
     std::cout << "session: viewer disconnected fd=" << v->fd
               << (was_primary ? " (was primary)" : "") << std::endl;
     if (v->source) {
@@ -151,8 +151,8 @@ static void viewer_disconnect(viewer_conn *v)
         v->source = nullptr;
     }
     close(v->fd);
-    v->fd = -1;
-    v->dead = true;
+    v->fd         = -1;
+    v->dead       = true;
     v->is_primary = false;
     v->outq.clear();
     v->out_bytes = 0;
@@ -192,42 +192,39 @@ static void viewer_set_want_write(viewer_conn *v, bool want)
 {
     if (v->want_write == want || !v->source) return;
     v->want_write = want;
-    wl_event_source_fd_update(v->source,
-        WL_EVENT_READABLE | (want ? WL_EVENT_WRITABLE : 0));
+    wl_event_source_fd_update(v->source, WL_EVENT_READABLE | (want ? WL_EVENT_WRITABLE : 0));
 }
 
 // Write as much of the queue as the socket accepts without blocking.
 static void viewer_flush(viewer_conn *v)
 {
     while (!v->dead && !v->outq.empty()) {
-        out_msg &m = v->outq.front();
-        const uint8_t *p = m.buf->data() + m.off;
-        size_t left = m.buf->size() - m.off;
-        ssize_t n = send(v->fd, p, left, MSG_NOSIGNAL | MSG_DONTWAIT);
+        out_msg       &m    = v->outq.front();
+        const uint8_t *p    = m.buf->data() + m.off;
+        size_t         left = m.buf->size() - m.off;
+        ssize_t        n    = send(v->fd, p, left, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 viewer_set_want_write(v, true);
                 return;
             }
-            fprintf(stderr, "session: write to viewer fd=%d failed: %s\n",
-                    v->fd, strerror(errno));
+            fprintf(stderr, "session: write to viewer fd=%d failed: %s\n", v->fd, strerror(errno));
             viewer_disconnect(v);
             return;
         }
-        m.off       += (size_t)n;
+        m.off += (size_t)n;
         v->out_bytes -= (size_t)n;
-        if (m.off == m.buf->size())
-            v->outq.pop_front();
+        if (m.off == m.buf->size()) v->outq.pop_front();
     }
     if (!v->dead) viewer_set_want_write(v, false);
 }
 
-static std::shared_ptr<const std::vector<uint8_t>>
-build_msg(xwm_msg_type type, const void *payload, uint32_t len)
+static std::shared_ptr<const std::vector<uint8_t>> build_msg(xwm_msg_type type, const void *payload,
+                                                             uint32_t len)
 {
-    auto buf = std::make_shared<std::vector<uint8_t>>(sizeof(xwm_msg_header) + len);
-    xwm_msg_header hdr{ (uint32_t)type, len };
+    auto           buf = std::make_shared<std::vector<uint8_t>>(sizeof(xwm_msg_header) + len);
+    xwm_msg_header hdr{(uint32_t)type, len};
     memcpy(buf->data(), &hdr, sizeof(hdr));
     if (len > 0) memcpy(buf->data() + sizeof(hdr), payload, len);
     return buf;
@@ -236,17 +233,16 @@ build_msg(xwm_msg_type type, const void *payload, uint32_t len)
 // Build a message whose payload is `head` followed by `tail` without an
 // intermediate copy.
 static std::shared_ptr<const std::vector<uint8_t>>
-build_msg2(xwm_msg_type type, const void *head, size_t head_len,
-           const void *tail, size_t tail_len)
+build_msg2(xwm_msg_type type, const void *head, size_t head_len, const void *tail, size_t tail_len)
 {
     if (head_len > UINT32_MAX || tail_len > UINT32_MAX - head_len) {
         fprintf(stderr, "session: outbound message of %zu bytes exceeds wire limit, dropped\n",
                 head_len + tail_len);
         return nullptr;
     }
-    uint32_t len = (uint32_t)(head_len + tail_len);
-    auto buf = std::make_shared<std::vector<uint8_t>>(sizeof(xwm_msg_header) + len);
-    xwm_msg_header hdr{ (uint32_t)type, len };
+    uint32_t       len = (uint32_t)(head_len + tail_len);
+    auto           buf = std::make_shared<std::vector<uint8_t>>(sizeof(xwm_msg_header) + len);
+    xwm_msg_header hdr{(uint32_t)type, len};
     memcpy(buf->data(), &hdr, sizeof(hdr));
     if (head_len) memcpy(buf->data() + sizeof(hdr), head, head_len);
     if (tail_len) memcpy(buf->data() + sizeof(hdr) + head_len, tail, tail_len);
@@ -260,8 +256,7 @@ static uint64_t frame_key(uint32_t surface_id)
 static constexpr uint64_t CURSOR_KEY = (uint64_t)XWM_MSG_CURSOR << 32;
 
 // Queue a pre-built message for a viewer and try to send it right away.
-static void viewer_enqueue(viewer_conn *v,
-                           std::shared_ptr<const std::vector<uint8_t>> buf,
+static void viewer_enqueue(viewer_conn *v, std::shared_ptr<const std::vector<uint8_t>> buf,
                            uint64_t coalesce_key = 0)
 {
     if (v->dead || !buf) return;
@@ -279,14 +274,16 @@ static void viewer_enqueue(viewer_conn *v,
     }
 
     v->out_bytes += buf->size();
-    v->outq.push_back({ std::move(buf), 0, coalesce_key });
+    v->outq.push_back({std::move(buf), 0, coalesce_key});
 
     // A single message is always allowed, even one larger than the limit
     // (e.g. a full frame of a very large surface); the limit bounds backlog.
     // Coalescing keeps that to one pending frame per surface.
     if (v->out_bytes > v->sess->outbound_limit && v->outq.size() > 1) {
-        fprintf(stderr, "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
-                "disconnecting\n", v->fd, v->out_bytes, v->sess->outbound_limit);
+        fprintf(stderr,
+                "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
+                "disconnecting\n",
+                v->fd, v->out_bytes, v->sess->outbound_limit);
         viewer_disconnect(v);
         return;
     }
@@ -295,21 +292,18 @@ static void viewer_enqueue(viewer_conn *v,
     if (!v->want_write) viewer_flush(v);
 }
 
-static void viewer_send(viewer_conn *v, xwm_msg_type type,
-                        const void *payload, uint32_t len)
+static void viewer_send(viewer_conn *v, xwm_msg_type type, const void *payload, uint32_t len)
 {
     viewer_enqueue(v, build_msg(type, payload, len));
 }
 
-static void broadcast(xwm_session *sess,
-                      const std::shared_ptr<const std::vector<uint8_t>> &buf,
+static void broadcast(xwm_session *sess, const std::shared_ptr<const std::vector<uint8_t>> &buf,
                       uint64_t coalesce_key = 0)
 {
     if (!buf) return;
     // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
     for (size_t i = 0; i < sess->viewers.size(); ++i)
-        if (!sess->viewers[i]->dead)
-            viewer_enqueue(sess->viewers[i], buf, coalesce_key);
+        if (!sess->viewers[i]->dead) viewer_enqueue(sess->viewers[i], buf, coalesce_key);
 }
 
 // ---------------------------------------------------------------------------
@@ -324,13 +318,15 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
         ssize_t n;
         for (;;) {
             n = read(pr->read_fd, buf, sizeof(buf));
-            if (n > 0) { pr->data.insert(pr->data.end(), buf, buf + (size_t)n); continue; }
+            if (n > 0) {
+                pr->data.insert(pr->data.end(), buf, buf + (size_t)n);
+                continue;
+            }
             if (n < 0 && errno == EINTR) continue;
             break;
         }
         // Not at EOF yet (EAGAIN): keep waiting for more data or the hangup.
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-            return 0;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     }
 
     // Pipe closed by app (or error) — send whatever we read to the viewer
@@ -343,11 +339,11 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
         xwm_sel_data_hdr hdr{};
         memcpy(hdr.mime, pr->mime, sizeof(hdr.mime));
         hdr.mime[sizeof(hdr.mime) - 1] = '\0';
-        hdr.nbytes = (uint32_t)pr->data.size();
+        hdr.nbytes                     = (uint32_t)pr->data.size();
 
         auto msg_type = pr->is_dnd ? XWM_MSG_DND_DATA : XWM_MSG_SEL_DATA;
-        viewer_enqueue(v, build_msg2(msg_type, &hdr, sizeof(hdr),
-                                     pr->data.data(), pr->data.size()));
+        viewer_enqueue(v,
+                       build_msg2(msg_type, &hdr, sizeof(hdr), pr->data.data(), pr->data.size()));
     }
 
     // Remove from session's list
@@ -361,8 +357,8 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
 // Start an async pipe read: send wl_data_source.send to the app and register
 // the read end with the event loop.
 // ---------------------------------------------------------------------------
-static void begin_source_read(xwm_session *sess, struct wl_resource *source_res,
-                               const char *mime, uint64_t viewer_id, bool is_dnd)
+static void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
+                              uint64_t viewer_id, bool is_dnd)
 {
     int pipefd[2];
     if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) return;
@@ -373,16 +369,14 @@ static void begin_source_read(xwm_session *sess, struct wl_resource *source_res,
     wl_data_source_send_send(source_res, mime, pipefd[1]);
     close(pipefd[1]);
 
-    auto *pr = new pending_read{};
+    auto *pr      = new pending_read{};
     pr->sess      = sess;
     pr->read_fd   = pipefd[0];
     pr->viewer_id = viewer_id;
     pr->is_dnd    = is_dnd;
     strncpy(pr->mime, mime, sizeof(pr->mime) - 1);
-    pr->source = wl_event_loop_add_fd(
-        wl_display_get_event_loop(sess->state->display),
-        pipefd[0], WL_EVENT_READABLE | WL_EVENT_HANGUP,
-        on_pipe_readable, pr);
+    pr->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), pipefd[0],
+                                      WL_EVENT_READABLE | WL_EVENT_HANGUP, on_pipe_readable, pr);
     sess->pending_reads.push_back(pr);
 }
 
@@ -403,11 +397,9 @@ static void send_hello(viewer_conn *v, const char *session_name)
 }
 
 // Window-management requests go to the primary viewer only.
-static void send_to_primary(xwm_session *sess, xwm_msg_type type,
-                            const void *payload, uint32_t len)
+static void send_to_primary(xwm_session *sess, xwm_msg_type type, const void *payload, uint32_t len)
 {
-    if (viewer_conn *v = primary_viewer(sess))
-        viewer_send(v, type, payload, len);
+    if (viewer_conn *v = primary_viewer(sess)) viewer_send(v, type, payload, len);
 }
 
 static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
@@ -421,8 +413,9 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         hdr.hotspot_y = surf->state->cursor_hotspot_y;
         hdr.width     = (uint32_t)surf->snapshot_width;
         hdr.height    = (uint32_t)surf->snapshot_height;
-        viewer_enqueue(v, build_msg2(XWM_MSG_CURSOR, &hdr, sizeof(hdr),
-                                     surf->snapshot.data(), surf->snapshot.size()),
+        viewer_enqueue(v,
+                       build_msg2(XWM_MSG_CURSOR, &hdr, sizeof(hdr), surf->snapshot.data(),
+                                  surf->snapshot.size()),
                        CURSOR_KEY);
         return;
     }
@@ -433,7 +426,7 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     sn.width      = (uint32_t)surf->snapshot_width;
     sn.height     = (uint32_t)surf->snapshot_height;
     sn.format     = surf->snapshot_format;
-    sn.role         = surf->role;
+    sn.role       = surf->role;
     sn.parent_id  = surf->popup_parent;
     sn.popup_x    = surf->popup_x;
     sn.popup_y    = surf->popup_y;
@@ -464,9 +457,9 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     fr.encoding         = XWM_ENC_RAW;
     fr.num_rects        = 0;
     fr.pixel_data_bytes = (uint32_t)surf->snapshot.size();
-    viewer_enqueue(v, build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr),
-                                 surf->snapshot.data(), surf->snapshot.size()),
-                   frame_key(fr.surface_id));
+    viewer_enqueue(
+        v, build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr), surf->snapshot.data(), surf->snapshot.size()),
+        frame_key(fr.surface_id));
 }
 
 // ---------------------------------------------------------------------------
@@ -480,9 +473,7 @@ static int on_ping_timer(void *data)
     // (In practice there's typically one client; iterate surfaces to find it)
     if (!sess->viewers.empty()) {
         // If a previous ping is still outstanding, just log a warning
-        if (sess->ping_pending) {
-            std::cout << "session: ping timeout warning (client slow)\n";
-        }
+        if (sess->ping_pending) { std::cout << "session: ping timeout warning (client slow)\n"; }
         // We don't have direct access to wm_base resources here;
         // ping is implemented in xdg_shell.cpp via the keepalive mechanism.
         // This timer serves as a hook for future enhancement.
@@ -508,14 +499,13 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         return;
     }
 
-    auto *v = new viewer_conn{};
+    auto *v       = new viewer_conn{};
     v->sess       = sess;
     v->id         = sess->next_viewer_id++;
     v->fd         = client_fd;
     v->is_primary = (primary_viewer(sess) == nullptr);
-    v->source = wl_event_loop_add_fd(
-        wl_display_get_event_loop(sess->state->display),
-        client_fd, WL_EVENT_READABLE, on_viewer_event, v);
+    v->source     = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), client_fd,
+                                         WL_EVENT_READABLE, on_viewer_event, v);
     if (!v->source) {
         fprintf(stderr, "session: failed to watch viewer fd=%d\n", client_fd);
         close(client_fd);
@@ -528,9 +518,9 @@ static void accept_viewer(xwm_session *sess, int client_fd)
 
     // Send current state of all surfaces (only windows)
     xwm_surface_data *surf;
-    wl_list_for_each(surf, &sess->state->surfaces, link) {
-        if (!surf->snapshot.empty())
-            send_surface_snapshot(v, surf);
+    wl_list_for_each(surf, &sess->state->surfaces, link)
+    {
+        if (!surf->snapshot.empty()) send_surface_snapshot(v, surf);
     }
 }
 
@@ -539,8 +529,7 @@ static int on_viewer_accept(int /*fd*/, uint32_t /*mask*/, void *data)
     xwm_session *sess = (xwm_session *)data;
 
     for (;;) {
-        int client_fd = accept4(sess->listen_fd, nullptr, nullptr,
-                                SOCK_CLOEXEC | SOCK_NONBLOCK);
+        int client_fd = accept4(sess->listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (client_fd < 0) {
             if (errno == EINTR) continue;
             break; // EAGAIN: backlog drained
@@ -550,23 +539,21 @@ static int on_viewer_accept(int /*fd*/, uint32_t /*mask*/, void *data)
     return 0;
 }
 
-
 // ---------------------------------------------------------------------------
 // Inbound message dispatch (one complete message from a viewer)
 // ---------------------------------------------------------------------------
-static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
-                                  const uint8_t *data, size_t size)
+static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, const uint8_t *data,
+                                  size_t size)
 {
     xwm_session *sess = v->sess;
-    const int fd = v->fd;
+    const int    fd   = v->fd;
 
     // Whichever viewer sends input becomes the primary (last-active-wins).
     // This lets any attached viewer interact; only one viewer is primary at a time.
     auto claim_primary = [&]() {
         if (v->is_primary) return;
         std::cout << "session: fd=" << fd << " claimed primary\n";
-        for (auto *other : sess->viewers)
-            other->is_primary = false;
+        for (auto *other : sess->viewers) other->is_primary = false;
         v->is_primary = true;
     };
 
@@ -590,9 +577,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         xwm_input_key k;
         memcpy(&k, data, sizeof(k));
         seat_send_key(sess->state, k.time_ms, k.key, k.state);
-        seat_send_modifiers(sess->state,
-                            k.mods_depressed, k.mods_latched,
-                            k.mods_locked, k.group);
+        seat_send_modifiers(sess->state, k.mods_depressed, k.mods_latched, k.mods_locked, k.group);
         break;
     }
 
@@ -605,8 +590,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         // Other event types do not claim primary: a stale PTR_LEAVE from the
         // viewer the pointer just left must not un-enter the surface by
         // reclaiming primary and forwarding a spurious leave to the app.
-        if ((xwm_ptr_event)p.event_type == XWM_PTR_ENTER)
-            claim_primary();
+        if ((xwm_ptr_event)p.event_type == XWM_PTR_ENTER) claim_primary();
 
         // Only forward events from the current primary viewer.
         if (!v->is_primary) break;
@@ -618,7 +602,8 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         wl_fixed_t geom_ox = 0, geom_oy = 0;
         {
             xwm_surface_data *s;
-            wl_list_for_each(s, &sess->state->surfaces, link) {
+            wl_list_for_each(s, &sess->state->surfaces, link)
+            {
                 if (s->id == p.surface_id && s->wgeom_w > 0) {
                     geom_ox = wl_fixed_from_int(s->wgeom_x);
                     geom_oy = wl_fixed_from_int(s->wgeom_y);
@@ -629,16 +614,14 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
 
         switch ((xwm_ptr_event)p.event_type) {
         case XWM_PTR_ENTER:
-            seat_send_pointer_enter(sess->state, p.surface_id,
-                                    (wl_fixed_t)p.x + geom_ox,
+            seat_send_pointer_enter(sess->state, p.surface_id, (wl_fixed_t)p.x + geom_ox,
                                     (wl_fixed_t)p.y + geom_oy);
             break;
         case XWM_PTR_LEAVE:
             seat_send_pointer_leave(sess->state, p.surface_id);
             break;
         case XWM_PTR_MOTION:
-            seat_send_pointer_motion(sess->state, p.time_ms,
-                                     (wl_fixed_t)p.x + geom_ox,
+            seat_send_pointer_motion(sess->state, p.time_ms, (wl_fixed_t)p.x + geom_ox,
                                      (wl_fixed_t)p.y + geom_oy);
             break;
         case XWM_PTR_BUTTON:
@@ -646,12 +629,10 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
                       << " state=" << p.button_state << std::endl;
             if (p.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
                 xdg_shell_dismiss_popups(sess->state, p.surface_id);
-            seat_send_pointer_button(sess->state, p.time_ms,
-                                     p.button, p.button_state);
+            seat_send_pointer_button(sess->state, p.time_ms, p.button, p.button_state);
             break;
         case XWM_PTR_AXIS:
-            seat_send_pointer_axis(sess->state, p.time_ms,
-                                   p.button, (wl_fixed_t)p.x);
+            seat_send_pointer_axis(sess->state, p.time_ms, p.button, (wl_fixed_t)p.x);
             break;
         default:
             break;
@@ -669,8 +650,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         memcpy(&req, data, sizeof(req));
         req.mime[sizeof(req.mime) - 1] = '\0';
         if (!sess->state->sel_source) break;
-        begin_source_read(sess, sess->state->sel_source,
-                          req.mime, v->id, /*is_dnd=*/false);
+        begin_source_read(sess, sess->state->sel_source, req.mime, v->id, /*is_dnd=*/false);
         break;
     }
 
@@ -681,22 +661,23 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         xwm_sel_offer_hdr oh;
         memcpy(&oh, data, sizeof(oh));
         if (oh.num_mimes > MAX_SEL_MIMES) {
-            fprintf(stderr, "session: SEL_INCOMING with %u MIME types rejected\n",
-                    oh.num_mimes);
+            fprintf(stderr, "session: SEL_INCOMING with %u MIME types rejected\n", oh.num_mimes);
             break;
         }
         std::vector<std::string> mimes;
-        const char *p = (const char *)(data + sizeof(xwm_sel_offer_hdr));
-        size_t      rem = size - sizeof(xwm_sel_offer_hdr);
-        bool        ok  = true;
+        const char              *p   = (const char *)(data + sizeof(xwm_sel_offer_hdr));
+        size_t                   rem = size - sizeof(xwm_sel_offer_hdr);
+        bool                     ok  = true;
         for (uint32_t i = 0; i < oh.num_mimes; ++i) {
             size_t len = strnlen(p, rem);
             // Each entry must be NUL-terminated within the payload.
-            if (len == rem) { ok = false; break; }
+            if (len == rem) {
+                ok = false;
+                break;
+            }
             // Skip entries that can't round-trip through xwm_sel_req.mime.
-            if (len > 0 && len < sizeof(xwm_sel_req::mime))
-                mimes.emplace_back(p, len);
-            p   += len + 1;
+            if (len > 0 && len < sizeof(xwm_sel_req::mime)) mimes.emplace_back(p, len);
+            p += len + 1;
             rem -= len + 1;
         }
         if (!ok) {
@@ -714,9 +695,9 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         xwm_sel_data_hdr dh;
         memcpy(&dh, data, sizeof(dh));
         dh.mime[sizeof(dh.mime) - 1] = '\0';
-        const uint8_t *data_ptr = data + sizeof(xwm_sel_data_hdr);
-        size_t avail = size - sizeof(xwm_sel_data_hdr);
-        uint32_t nbytes = (uint32_t)std::min((size_t)dh.nbytes, avail);
+        const uint8_t *data_ptr      = data + sizeof(xwm_sel_data_hdr);
+        size_t         avail         = size - sizeof(xwm_sel_data_hdr);
+        uint32_t       nbytes        = (uint32_t)std::min((size_t)dh.nbytes, avail);
         data_device_deliver_incoming_fetch(sess->state, v->id, dh.mime, data_ptr, nbytes);
         break;
     }
@@ -729,8 +710,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr,
         memcpy(&req, data, sizeof(req));
         req.mime[sizeof(req.mime) - 1] = '\0';
         if (!sess->state->dnd_source) break;
-        begin_source_read(sess, sess->state->dnd_source,
-                          req.mime, v->id, /*is_dnd=*/true);
+        begin_source_read(sess, sess->state->dnd_source, req.mime, v->id, /*is_dnd=*/true);
         break;
     }
 
@@ -757,11 +737,13 @@ static bool viewer_read(viewer_conn *v)
             break;
         }
         v->inbuf.resize(old + (size_t)n);
-        if (n == 0) { eof = true; break; }
+        if (n == 0) {
+            eof = true;
+            break;
+        }
 
         // Don't buffer unboundedly ahead of parsing: one max message plus header.
-        if (v->inbuf.size() > MAX_INBOUND_PAYLOAD + 2 * sizeof(xwm_msg_header))
-            break;
+        if (v->inbuf.size() > MAX_INBOUND_PAYLOAD + 2 * sizeof(xwm_msg_header)) break;
     }
 
     // Parse complete messages.
@@ -779,13 +761,11 @@ static bool viewer_read(viewer_conn *v)
         }
         size_t total = sizeof(hdr) + hdr.payload_length;
         if (v->inbuf.size() - off < total) break; // wait for the rest
-        handle_viewer_message(v, hdr, v->inbuf.data() + off + sizeof(hdr),
-                              hdr.payload_length);
+        handle_viewer_message(v, hdr, v->inbuf.data() + off + sizeof(hdr), hdr.payload_length);
         off += total;
     }
     if (v->dead) return false;
-    if (off > 0)
-        v->inbuf.erase(v->inbuf.begin(), v->inbuf.begin() + (ptrdiff_t)off);
+    if (off > 0) v->inbuf.erase(v->inbuf.begin(), v->inbuf.begin() + (ptrdiff_t)off);
     // Release memory held after a large message has been consumed.
     if (v->inbuf.capacity() > 1024 * 1024 && v->inbuf.size() < 65536)
         std::vector<uint8_t>(v->inbuf).swap(v->inbuf);
@@ -801,8 +781,10 @@ static bool viewer_read(viewer_conn *v)
         for (auto *o : v->sess->viewers)
             if (!o->dead) total += o->inbuf.size();
         if (total > MAX_INBOUND_TOTAL) {
-            fprintf(stderr, "session: pending viewer input %zu bytes exceeds limit, "
-                    "disconnecting fd=%d\n", total, v->fd);
+            fprintf(stderr,
+                    "session: pending viewer input %zu bytes exceeds limit, "
+                    "disconnecting fd=%d\n",
+                    total, v->fd);
             viewer_disconnect(v);
             return false;
         }
@@ -818,8 +800,7 @@ static int on_viewer_event(int /*fd*/, uint32_t mask, void *data)
     auto *v = (viewer_conn *)data;
     if (v->dead) return 0;
 
-    if (mask & WL_EVENT_WRITABLE)
-        viewer_flush(v);
+    if (mask & WL_EVENT_WRITABLE) viewer_flush(v);
     if (v->dead) return 0;
 
     // Drain readable data even on HANGUP so a final message isn't lost.
@@ -827,8 +808,7 @@ static int on_viewer_event(int /*fd*/, uint32_t mask, void *data)
         if (!viewer_read(v)) return 0;
     }
 
-    if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
-        viewer_disconnect(v);
+    if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) viewer_disconnect(v);
     return 0;
 }
 
@@ -843,9 +823,7 @@ void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id
     send_to_primary(state->session, XWM_MSG_SURFACE_MOVE, &msg, sizeof(msg));
 }
 
-void session_surface_resize_requested(struct xwm_state *state,
-                                      uint32_t surface_id,
-                                      uint32_t edges)
+void session_surface_resize_requested(struct xwm_state *state, uint32_t surface_id, uint32_t edges)
 {
     if (!state || !state->session) return;
     xwm_surface_resize msg{};
@@ -862,8 +840,7 @@ void session_surface_maximize_requested(struct xwm_state *state, uint32_t surfac
     send_to_primary(state->session, XWM_MSG_SURFACE_MAXIMIZE, &msg, sizeof(msg));
 }
 
-void session_surface_unmaximize_requested(struct xwm_state *state,
-                                           uint32_t surface_id)
+void session_surface_unmaximize_requested(struct xwm_state *state, uint32_t surface_id)
 {
     if (!state || !state->session) return;
     xwm_surface_unmaximize msg{};
@@ -873,18 +850,18 @@ void session_surface_unmaximize_requested(struct xwm_state *state,
 
 bool session_init(struct xwm_state *state, const char *name)
 {
-    auto *sess = new xwm_session{};
-    sess->state  = state;
-    sess->name   = name;
+    auto *sess     = new xwm_session{};
+    sess->state    = state;
+    sess->name     = name;
     state->session = sess;
 
     if (const char *lim = getenv("XWM_VIEWER_QUEUE_LIMIT")) {
-        char *end = nullptr;
-        errno = 0;
+        char *end            = nullptr;
+        errno                = 0;
         unsigned long long v = strtoull(lim, &end, 10);
         // strtoull accepts a leading '-' (wrapping the value); require digits only.
-        if (lim[0] >= '0' && lim[0] <= '9' && end != lim && *end == '\0' &&
-            errno == 0 && v > 0 && v <= SIZE_MAX)
+        if (lim[0] >= '0' && lim[0] <= '9' && end != lim && *end == '\0' && errno == 0 && v > 0 &&
+            v <= SIZE_MAX)
             sess->outbound_limit = (size_t)v;
         else
             fprintf(stderr, "session: ignoring invalid XWM_VIEWER_QUEUE_LIMIT=%s\n", lim);
@@ -892,8 +869,7 @@ bool session_init(struct xwm_state *state, const char *name)
 
     const char *runtime = getenv("XDG_RUNTIME_DIR");
     if (!runtime || !*runtime) runtime = "/tmp";
-    snprintf(sess->sock_path, sizeof(sess->sock_path),
-             "%s/xwm-%s.viewer.sock", runtime, name);
+    snprintf(sess->sock_path, sizeof(sess->sock_path), "%s/xwm-%s.viewer.sock", runtime, name);
 
     // Remove stale socket
     unlink(sess->sock_path);
@@ -904,7 +880,8 @@ bool session_init(struct xwm_state *state, const char *name)
         return false;
     }
 
-    struct sockaddr_un addr{};
+    struct sockaddr_un addr {
+    };
     addr.sun_family = AF_UNIX;
     // sock_path is at most 107 chars (XDG_RUNTIME_DIR is typically short)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sess->sock_path);
@@ -915,23 +892,20 @@ bool session_init(struct xwm_state *state, const char *name)
         return false;
     }
     // Restrict socket to owner only — prevents other local users from attaching
-    if (chmod(sess->sock_path, 0700) < 0)
-        perror("session: chmod viewer socket");
+    if (chmod(sess->sock_path, 0700) < 0) perror("session: chmod viewer socket");
     if (listen(sess->listen_fd, 8) < 0) {
         perror("session: listen");
         close(sess->listen_fd);
         return false;
     }
 
-    sess->accept_source = wl_event_loop_add_fd(
-        wl_display_get_event_loop(state->display),
-        sess->listen_fd, WL_EVENT_READABLE,
-        on_viewer_accept, sess);
+    sess->accept_source =
+        wl_event_loop_add_fd(wl_display_get_event_loop(state->display), sess->listen_fd,
+                             WL_EVENT_READABLE, on_viewer_accept, sess);
 
     // Keepalive timer (5s)
-    sess->ping_timer = wl_event_loop_add_timer(
-        wl_display_get_event_loop(state->display),
-        on_ping_timer, sess);
+    sess->ping_timer =
+        wl_event_loop_add_timer(wl_display_get_event_loop(state->display), on_ping_timer, sess);
     wl_event_source_timer_update(sess->ping_timer, 5000);
 
     std::cout << "session: viewer socket " << sess->sock_path << std::endl;
@@ -944,12 +918,17 @@ void session_destroy(struct xwm_state *state)
     if (!sess) return;
 
     // Close viewer connections (removes their event sources first)
-    for (auto *v : sess->viewers)
-        viewer_disconnect(v);
+    for (auto *v : sess->viewers) viewer_disconnect(v);
     reap_dead_viewers(sess);
 
-    if (sess->accept_source) { wl_event_source_remove(sess->accept_source); sess->accept_source = nullptr; }
-    if (sess->ping_timer)    { wl_event_source_remove(sess->ping_timer);    sess->ping_timer    = nullptr; }
+    if (sess->accept_source) {
+        wl_event_source_remove(sess->accept_source);
+        sess->accept_source = nullptr;
+    }
+    if (sess->ping_timer) {
+        wl_event_source_remove(sess->ping_timer);
+        sess->ping_timer = nullptr;
+    }
 
     // Cancel any outstanding pipe reads
     for (auto *pr : sess->pending_reads) {
@@ -957,13 +936,19 @@ void session_destroy(struct xwm_state *state)
             wl_event_source_remove(pr->source);
             pr->source = nullptr;
         }
-        if (pr->read_fd >= 0) { close(pr->read_fd); pr->read_fd = -1; }
+        if (pr->read_fd >= 0) {
+            close(pr->read_fd);
+            pr->read_fd = -1;
+        }
         delete pr;
     }
     sess->pending_reads.clear();
 
     // Close listening socket and remove the Unix socket file
-    if (sess->listen_fd >= 0) { close(sess->listen_fd); sess->listen_fd = -1; }
+    if (sess->listen_fd >= 0) {
+        close(sess->listen_fd);
+        sess->listen_fd = -1;
+    }
     unlink(sess->sock_path);
 
     delete sess;
@@ -1015,10 +1000,10 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
 
     // One buffer shared by every viewer's queue.  A viewer that still has an
     // unsent frame for this surface has it replaced by this newer one.
-    broadcast(sess,
-              build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr),
-                         surf->snapshot.data(), surf->snapshot.size()),
-              frame_key(fr.surface_id));
+    broadcast(
+        sess,
+        build_msg2(XWM_MSG_FRAME, &fr, sizeof(fr), surf->snapshot.data(), surf->snapshot.size()),
+        frame_key(fr.surface_id));
 }
 
 void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
@@ -1026,7 +1011,7 @@ void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
     auto *sess = state->session;
     if (!sess) return;
 
-    xwm_surface_del sd{ surface_id };
+    xwm_surface_del sd{surface_id};
     broadcast(sess, build_msg(XWM_MSG_SURFACE_DEL, &sd, sizeof(sd)));
 }
 
@@ -1035,7 +1020,7 @@ void session_surface_set_title(struct xwm_state *state, uint32_t surface_id, con
     auto *sess = state->session;
     if (!sess) return;
 
-    xwm_surface_title st{ surface_id };
+    xwm_surface_title st{surface_id};
     strncpy(st.title, title, sizeof(st.title) - 1);
     broadcast(sess, build_msg(XWM_MSG_SURFACE_TITLE, &st, sizeof(st)));
 }
@@ -1045,7 +1030,7 @@ void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, co
     auto *sess = state->session;
     if (!sess) return;
 
-    xwm_surface_app_id sa{ surface_id };
+    xwm_surface_app_id sa{surface_id};
     strncpy(sa.app_id, app_id, sizeof(sa.app_id) - 1);
     broadcast(sess, build_msg(XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)));
 }
@@ -1060,8 +1045,7 @@ const char *session_socket_path(struct xwm_state *state)
 // Clipboard / DnD senders
 // ---------------------------------------------------------------------------
 
-void session_send_sel_offer(struct xwm_state *state,
-                             const uint8_t *payload, uint32_t len)
+void session_send_sel_offer(struct xwm_state *state, const uint8_t *payload, uint32_t len)
 {
     auto *sess = state->session;
     if (!sess) return;
@@ -1088,13 +1072,11 @@ uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime)
     return v->dead ? 0 : v->id;
 }
 
-void session_send_dnd_start(struct xwm_state *state,
-                             const std::vector<uint8_t> &payload)
+void session_send_dnd_start(struct xwm_state *state, const std::vector<uint8_t> &payload)
 {
     auto *sess = state->session;
     if (!sess) return;
-    send_to_primary(sess, XWM_MSG_DND_START,
-                    payload.data(), (uint32_t)payload.size());
+    send_to_primary(sess, XWM_MSG_DND_START, payload.data(), (uint32_t)payload.size());
 }
 
 void session_send_dnd_cancel(struct xwm_state *state)
@@ -1104,8 +1086,8 @@ void session_send_dnd_cancel(struct xwm_state *state)
     send_to_primary(sess, XWM_MSG_DND_CANCEL, nullptr, 0);
 }
 
-void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
-                         int32_t hotspot_x, int32_t hotspot_y)
+void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf, int32_t hotspot_x,
+                         int32_t hotspot_y)
 {
     auto *sess = state->session;
     if (!sess) return;

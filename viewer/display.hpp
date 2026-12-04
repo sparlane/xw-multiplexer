@@ -2,10 +2,11 @@
 
 class ViewerConnection;
 
-struct ViewerDisplayImpl;  // defined in display.cpp
+struct ViewerDisplayImpl; // defined in display.cpp
 
-class ViewerDisplay {
-public:
+class ViewerDisplay
+{
+  public:
     ViewerDisplay();
     ~ViewerDisplay();
 

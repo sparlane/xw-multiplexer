@@ -16,7 +16,10 @@
 // so that destructors and LSan leak-checking run at process exit.
 // ---------------------------------------------------------------------------
 static struct wl_display *g_display_sig = nullptr;
-static void on_terminate(int) { if (g_display_sig) wl_display_terminate(g_display_sig); }
+static void               on_terminate(int)
+{
+    if (g_display_sig) wl_display_terminate(g_display_sig);
+}
 
 // ---------------------------------------------------------------------------
 // main
@@ -24,10 +27,9 @@ static void on_terminate(int) { if (g_display_sig) wl_display_terminate(g_displa
 
 int main(int argc, char *argv[])
 {
-    const char *socket_name  = nullptr;
+    const char *socket_name = nullptr;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
-            socket_name = argv[++i];
+        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) socket_name = argv[++i];
     }
 
     auto *display = wl_display_create();
@@ -36,12 +38,12 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    auto *state = new xwm_state{};
+    auto *state    = new xwm_state{};
     state->display = display;
 
-    const char *socket = socket_name
-        ? (wl_display_add_socket(display, socket_name) == 0 ? socket_name : nullptr)
-        : wl_display_add_socket_auto(display);
+    const char *socket =
+        socket_name ? (wl_display_add_socket(display, socket_name) == 0 ? socket_name : nullptr)
+                    : wl_display_add_socket_auto(display);
     if (!socket) {
         std::cerr << "Failed to create Wayland socket\n";
         wl_display_destroy(display);
@@ -81,7 +83,8 @@ int main(int argc, char *argv[])
             compositor_tick(s);
             wl_event_source_timer_update(s->frame_timer, 16);
             return 0;
-        }, state);
+        },
+        state);
     wl_event_source_timer_update(state->frame_timer, 16);
 
     // Ignore SIGPIPE so write() to a closed viewer fd returns EPIPE instead of
@@ -93,7 +96,7 @@ int main(int argc, char *argv[])
     // and LSan can check for leaks at exit.
     g_display_sig = display;
     signal(SIGTERM, on_terminate);
-    signal(SIGINT,  on_terminate);
+    signal(SIGINT, on_terminate);
 
     std::cout << "xw-server running, waiting for clients...\n";
     wl_display_run(display);

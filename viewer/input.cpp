@@ -18,13 +18,13 @@
 struct PointerState; // forward declaration — defined below
 
 struct InputState {
-    ViewerDisplayImpl *impl;
-    ViewerConnection  *conn;
-    struct wl_seat    *seat      = nullptr;
-    struct wl_keyboard *keyboard = nullptr;
-    struct wl_pointer  *pointer  = nullptr;
-    uint32_t focused_surface_id  = 0;
-    PointerState *ps             = nullptr; // owned; freed by input_cleanup()
+    ViewerDisplayImpl  *impl;
+    ViewerConnection   *conn;
+    struct wl_seat     *seat               = nullptr;
+    struct wl_keyboard *keyboard           = nullptr;
+    struct wl_pointer  *pointer            = nullptr;
+    uint32_t            focused_surface_id = 0;
+    PointerState       *ps                 = nullptr; // owned; freed by input_cleanup()
 };
 
 // ---------------------------------------------------------------------------
@@ -33,40 +33,37 @@ struct InputState {
 
 // Tracks per-offer MIME types while we accumulate them
 struct OfferCtx {
-    ViewerDisplayImpl      *impl;
-    struct wl_data_offer   *offer;
+    ViewerDisplayImpl       *impl;
+    struct wl_data_offer    *offer;
     std::vector<std::string> mimes;
 };
 
-static void dd_data_offer(void *data, struct wl_data_device *,
-                           struct wl_data_offer *offer)
+static void dd_data_offer(void *data, struct wl_data_device *, struct wl_data_offer *offer)
 {
     auto *impl = (ViewerDisplayImpl *)data;
 
     // Allocate context for this offer; will be attached as user data once we get
     // the MIME types via the offer_offer events (fired right after this callback).
-    auto *ctx = new OfferCtx{ impl, offer, {} };
+    auto *ctx = new OfferCtx{impl, offer, {}};
 
     static const struct wl_data_offer_listener offer_listener = {
-        .offer = [](void *ud, struct wl_data_offer *, const char *mime) {
-            ((OfferCtx *)ud)->mimes.emplace_back(mime);
-        },
+        .offer          = [](void       *ud, struct wl_data_offer *,
+                    const char *mime) { ((OfferCtx *)ud)->mimes.emplace_back(mime); },
         .source_actions = [](void *, struct wl_data_offer *, uint32_t) {},
         .action         = [](void *, struct wl_data_offer *, uint32_t) {},
     };
     wl_data_offer_add_listener(offer, &offer_listener, ctx);
 }
 
-static void dd_enter(void *, struct wl_data_device *, uint32_t,
-                      struct wl_surface *, wl_fixed_t, wl_fixed_t,
-                      struct wl_data_offer *) {}
+static void dd_enter(void *, struct wl_data_device *, uint32_t, struct wl_surface *, wl_fixed_t,
+                     wl_fixed_t, struct wl_data_offer *)
+{
+}
 static void dd_leave(void *, struct wl_data_device *) {}
-static void dd_motion(void *, struct wl_data_device *, uint32_t,
-                       wl_fixed_t, wl_fixed_t) {}
+static void dd_motion(void *, struct wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {}
 static void dd_drop(void *, struct wl_data_device *) {}
 
-static void dd_selection(void *data, struct wl_data_device *,
-                          struct wl_data_offer *offer)
+static void dd_selection(void *data, struct wl_data_device *, struct wl_data_offer *offer)
 {
     auto *impl = (ViewerDisplayImpl *)data;
 
@@ -85,7 +82,7 @@ static void dd_selection(void *data, struct wl_data_device *,
         // Selection cleared
         impl->incoming_offer_mimes.clear();
         if (impl->conn) {
-            xwm_sel_offer_hdr hdr{ 0 };
+            xwm_sel_offer_hdr hdr{0};
             xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING, &hdr, sizeof(hdr));
         }
         return;
@@ -100,7 +97,7 @@ static void dd_selection(void *data, struct wl_data_device *,
 
     // Forward the MIME list to the server
     if (impl->conn) {
-        uint32_t count = (uint32_t)ctx->mimes.size();
+        uint32_t             count = (uint32_t)ctx->mimes.size();
         std::vector<uint8_t> payload(sizeof(xwm_sel_offer_hdr));
         memcpy(payload.data(), &count, sizeof(count));
         for (auto &m : ctx->mimes) {
@@ -108,8 +105,7 @@ static void dd_selection(void *data, struct wl_data_device *,
                            (const uint8_t *)m.data() + m.size());
             payload.push_back(0);
         }
-        xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING,
-                 payload.data(), (uint32_t)payload.size());
+        xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING, payload.data(), (uint32_t)payload.size());
     }
 
     // Keep ctx alive (we'll free it when the offer is replaced/destroyed)
@@ -124,25 +120,25 @@ static void kbd_keymap(void *, struct wl_keyboard *, uint32_t, int32_t fd, uint3
     close(fd); // we don't use the real keymap — the server has its own
 }
 
-static void kbd_enter(void *data, struct wl_keyboard *, uint32_t,
-                       struct wl_surface *surf, struct wl_array *)
+static void kbd_enter(void *data, struct wl_keyboard *, uint32_t, struct wl_surface *surf,
+                      struct wl_array *)
 {
-    auto *in = (InputState *)data;
-    auto &map = in->impl->wl_to_xwm_id;
-    auto it = map.find(surf);
+    auto *in               = (InputState *)data;
+    auto &map              = in->impl->wl_to_xwm_id;
+    auto  it               = map.find(surf);
     in->focused_surface_id = (it != map.end()) ? it->second : 0;
 }
 
 static void kbd_leave(void *data, struct wl_keyboard *, uint32_t, struct wl_surface *)
 {
-    auto *in = (InputState *)data;
+    auto *in               = (InputState *)data;
     in->focused_surface_id = 0;
 }
 
-static void kbd_key(void *data, struct wl_keyboard *, uint32_t,
-                     uint32_t time, uint32_t key, uint32_t state)
+static void kbd_key(void *data, struct wl_keyboard *, uint32_t, uint32_t time, uint32_t key,
+                    uint32_t state)
 {
-    auto *in = (InputState *)data;
+    auto         *in = (InputState *)data;
     xwm_input_key msg{};
     msg.surface_id = in->focused_surface_id;
     msg.time_ms    = time;
@@ -151,20 +147,19 @@ static void kbd_key(void *data, struct wl_keyboard *, uint32_t,
     xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
 }
 
-static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t,
-                           uint32_t depressed, uint32_t latched,
-                           uint32_t locked, uint32_t group)
+static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t depressed,
+                          uint32_t latched, uint32_t locked, uint32_t group)
 {
     auto *in = (InputState *)data;
     // Piggyback modifier state by sending a key event with key=0
     // A real implementation would batch this; for now it works
     xwm_input_key msg{};
-    msg.surface_id    = in->focused_surface_id;
-    msg.key           = UINT32_MAX; // sentinel: modifiers-only update
+    msg.surface_id     = in->focused_surface_id;
+    msg.key            = UINT32_MAX; // sentinel: modifiers-only update
     msg.mods_depressed = depressed;
-    msg.mods_latched  = latched;
-    msg.mods_locked   = locked;
-    msg.group         = group;
+    msg.mods_latched   = latched;
+    msg.mods_locked    = locked;
+    msg.group          = group;
     xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
 }
 
@@ -184,30 +179,31 @@ static const struct wl_keyboard_listener kbd_listener = {
 // ---------------------------------------------------------------------------
 struct PointerState {
     InputState *in;
-    uint32_t   focused_surface_id = 0;
+    uint32_t    focused_surface_id = 0;
 };
 
-static void ptr_enter(void *data, struct wl_pointer *, uint32_t serial,
-                       struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y)
+static void ptr_enter(void *data, struct wl_pointer *, uint32_t serial, struct wl_surface *surf,
+                      wl_fixed_t x, wl_fixed_t y)
 {
-    auto *ps = (PointerState *)data;
+    auto *ps                     = (PointerState *)data;
     ps->in->impl->pointer_serial = serial;
 
     auto &map = ps->in->impl->wl_to_xwm_id;
-    auto it = map.find(surf);
+    auto  it  = map.find(surf);
     if (it == map.end()) return;
     ps->focused_surface_id = it->second;
 
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_ENTER;
-    msg.x = x; msg.y = y;
+    msg.x          = x;
+    msg.y          = y;
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
 static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surface *)
 {
-    auto *ps = (PointerState *)data;
+    auto         *ps = (PointerState *)data;
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_LEAVE;
@@ -215,42 +211,42 @@ static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surfa
     ps->focused_surface_id = 0;
 }
 
-static void ptr_motion(void *data, struct wl_pointer *, uint32_t time,
-                        wl_fixed_t x, wl_fixed_t y)
+static void ptr_motion(void *data, struct wl_pointer *, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
-    auto *ps = (PointerState *)data;
+    auto         *ps = (PointerState *)data;
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_MOTION;
-    msg.time_ms = time; msg.x = x; msg.y = y;
+    msg.time_ms    = time;
+    msg.x          = x;
+    msg.y          = y;
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_button(void *data, struct wl_pointer *, uint32_t serial,
-                        uint32_t time, uint32_t button, uint32_t state)
+static void ptr_button(void *data, struct wl_pointer *, uint32_t serial, uint32_t time,
+                       uint32_t button, uint32_t state)
 {
     auto *ps = (PointerState *)data;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
-        ps->in->impl->last_button_serial = serial;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) ps->in->impl->last_button_serial = serial;
     xwm_input_ptr msg{};
-    msg.surface_id  = ps->focused_surface_id;
-    msg.event_type  = XWM_PTR_BUTTON;
-    msg.time_ms     = time;
-    msg.button      = button;
+    msg.surface_id   = ps->focused_surface_id;
+    msg.event_type   = XWM_PTR_BUTTON;
+    msg.time_ms      = time;
+    msg.button       = button;
     msg.button_state = state;
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_axis(void *data, struct wl_pointer *, uint32_t time,
-                      uint32_t axis, wl_fixed_t value)
+static void ptr_axis(void *data, struct wl_pointer *, uint32_t time, uint32_t axis,
+                     wl_fixed_t value)
 {
-    auto *ps = (PointerState *)data;
+    auto         *ps = (PointerState *)data;
     xwm_input_ptr msg{};
-    msg.surface_id  = ps->focused_surface_id;
-    msg.event_type  = XWM_PTR_AXIS;
-    msg.time_ms     = time;
-    msg.button      = axis;   // repurpose: 0=vertical, 1=horizontal
-    msg.x           = value;  // wl_fixed_t scroll amount
+    msg.surface_id = ps->focused_surface_id;
+    msg.event_type = XWM_PTR_AXIS;
+    msg.time_ms    = time;
+    msg.button     = axis;  // repurpose: 0=vertical, 1=horizontal
+    msg.x          = value; // wl_fixed_t scroll amount
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
@@ -262,16 +258,16 @@ static void ptr_axis_value120(void *, struct wl_pointer *, uint32_t, int32_t) {}
 static void ptr_axis_relative_direction(void *, struct wl_pointer *, uint32_t, uint32_t) {}
 
 static const struct wl_pointer_listener ptr_listener = {
-    .enter                  = ptr_enter,
-    .leave                  = ptr_leave,
-    .motion                 = ptr_motion,
-    .button                 = ptr_button,
-    .axis                   = ptr_axis,
-    .frame                  = ptr_frame,
-    .axis_source            = ptr_axis_source,
-    .axis_stop              = ptr_axis_stop,
-    .axis_discrete          = ptr_axis_discrete,
-    .axis_value120          = ptr_axis_value120,
+    .enter                   = ptr_enter,
+    .leave                   = ptr_leave,
+    .motion                  = ptr_motion,
+    .button                  = ptr_button,
+    .axis                    = ptr_axis,
+    .frame                   = ptr_frame,
+    .axis_source             = ptr_axis_source,
+    .axis_stop               = ptr_axis_stop,
+    .axis_discrete           = ptr_axis_discrete,
+    .axis_value120           = ptr_axis_value120,
     .axis_relative_direction = ptr_axis_relative_direction,
 };
 
@@ -287,11 +283,11 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
     }
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !in->pointer) {
         // Use a separate PointerState so the pointer listener has its own focus
-        auto *ps = new PointerState{ in, 0 };
-        in->ps      = ps;
-        in->pointer = wl_seat_get_pointer(seat);
+        auto *ps          = new PointerState{in, 0};
+        in->ps            = ps;
+        in->pointer       = wl_seat_get_pointer(seat);
         in->impl->pointer = in->pointer;
-        in->impl->seat = seat;
+        in->impl->seat    = seat;
         wl_pointer_add_listener(in->pointer, &ptr_listener, ps);
     }
 }
@@ -318,20 +314,24 @@ bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
     // We need a wl_seat — bind it via a fresh registry listener
     struct wl_registry *reg = wl_display_get_registry(impl->display);
 
-    struct Ctx { InputState *in; struct wl_seat *seat; };
-    auto *ctx = new Ctx{ in, nullptr };
+    struct Ctx {
+        InputState     *in;
+        struct wl_seat *seat;
+    };
+    auto *ctx = new Ctx{in, nullptr};
 
     static const struct wl_registry_listener input_registry_listener = {
-        .global = [](void *data, struct wl_registry *r,
-                      uint32_t name, const char *iface, uint32_t version) {
-            auto *c = (Ctx *)data;
-            if (strcmp(iface, wl_seat_interface.name) == 0) {
-                c->seat = (wl_seat *)wl_registry_bind(
-                    r, name, &wl_seat_interface, version < 9 ? version : 9);
-                c->in->seat = c->seat;
-                wl_seat_add_listener(c->seat, &seat_listener, c->in);
-            }
-        },
+        .global =
+            [](void *data, struct wl_registry *r, uint32_t name, const char *iface,
+               uint32_t version) {
+                auto *c = (Ctx *)data;
+                if (strcmp(iface, wl_seat_interface.name) == 0) {
+                    c->seat     = (wl_seat *)wl_registry_bind(r, name, &wl_seat_interface,
+                                                          version < 9 ? version : 9);
+                    c->in->seat = c->seat;
+                    wl_seat_add_listener(c->seat, &seat_listener, c->in);
+                }
+            },
         .global_remove = [](void *, struct wl_registry *, uint32_t) {},
     };
 
@@ -352,8 +352,8 @@ bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
 
     // Set up data device for clipboard monitoring if the manager is available.
     if (impl->data_device_manager && in->seat && !impl->data_device) {
-        impl->data_device = wl_data_device_manager_get_data_device(
-            impl->data_device_manager, in->seat);
+        impl->data_device =
+            wl_data_device_manager_get_data_device(impl->data_device_manager, in->seat);
         if (impl->data_device) {
             static const struct wl_data_device_listener dd_listener = {
                 .data_offer = dd_data_offer,
@@ -376,9 +376,18 @@ void input_cleanup(ViewerDisplayImpl *impl)
     auto *in = impl->input_state;
     if (!in) return;
 
-    if (in->keyboard) { wl_keyboard_destroy(in->keyboard); in->keyboard = nullptr; }
-    if (in->pointer)  { wl_pointer_destroy(in->pointer);   in->pointer  = nullptr; }
-    if (in->seat)     { wl_seat_destroy(in->seat);         in->seat     = nullptr; }
+    if (in->keyboard) {
+        wl_keyboard_destroy(in->keyboard);
+        in->keyboard = nullptr;
+    }
+    if (in->pointer) {
+        wl_pointer_destroy(in->pointer);
+        in->pointer = nullptr;
+    }
+    if (in->seat) {
+        wl_seat_destroy(in->seat);
+        in->seat = nullptr;
+    }
     delete in->ps;
     delete in;
     impl->input_state = nullptr;
