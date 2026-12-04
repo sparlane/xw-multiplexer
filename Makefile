@@ -130,10 +130,14 @@ tests/test_slow_viewer: tests/test_slow_viewer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 tests/test_clipboard_large: tests/test_clipboard_large.c
 	$(CC) -O0 -g -Wall $(CFLAGS_CLIENT) $< -o $@ $(LIBS_CLIENT)
 
+tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
+	$(CXX) -O0 -g -Wall -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+
 TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_titled_client tests/test_viewer_lifecycle \
              tests/test_viewer_multi tests/test_input tests/test_pointer \
-             tests/test_slow_viewer tests/test_clipboard_large
+             tests/test_slow_viewer tests/test_clipboard_large \
+             tests/test_viewer_conn
 
 # Viewer socket lives in $XDG_RUNTIME_DIR (the server falls back to /tmp)
 RUNTIME_DIR = $${XDG_RUNTIME_DIR:-/tmp}
@@ -147,6 +151,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:-/tmp}
 #  test6: pointer button input forwarded from viewer to Wayland client
 #  test7: a viewer that never reads does not stall the app or other viewers
 #  test8: a large clipboard payload split across many writes is reassembled
+#  test9: viewer-side reader reassembles messages split across reads (no server)
 check: xw-server $(TEST_BINS)
 	@SOCK=xwm-test-$$$$; \
 	VSOCK=$(RUNTIME_DIR)/xwm-$$SOCK.viewer.sock; \
@@ -174,10 +179,12 @@ check: xw-server $(TEST_BINS)
 	RESULT7=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
 	RESULT8=$$?; \
+	./tests/test_viewer_conn; \
+	RESULT9=$$?; \
 	kill $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
 	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
-	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] || exit 1
+	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] && [ $$RESULT9 -eq 0 ] || exit 1
 
 # Leak-check: rebuild server+viewer with LSan, run full test sequence, kill
 # cleanly, verify exit code 0 (LSan exits 23 if any heap leak is detected).
@@ -211,6 +218,8 @@ leak-check: xw-server-lsan xw-view-lsan $(TEST_BINS)
 	RESULT7=$$?; \
 	WAYLAND_DISPLAY=$$SOCK ./tests/test_clipboard_large $$VSOCK; \
 	RESULT8=$$?; \
+	./tests/test_viewer_conn; \
+	RESULT9=$$?; \
 	VIEWLEAK=0; \
 	if [ -n "$$WAYLAND_DISPLAY" ]; then \
 	  LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
@@ -232,9 +241,9 @@ leak-check: xw-server-lsan xw-view-lsan $(TEST_BINS)
 	kill -TERM $$SPID 2>/dev/null; wait $$SPID 2>/dev/null; SLEAK=$$?; \
 	[ $$RESULT1 -eq 0 ] && [ $$RESULT2 -eq 0 ] && [ $$RESULT3 -eq 0 ] \
 	  && [ $$RESULT4 -eq 0 ] && [ $$RESULT5 -eq 0 ] && [ $$RESULT6 -eq 0 ] \
-	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] \
+	  && [ $$RESULT7 -eq 0 ] && [ $$RESULT8 -eq 0 ] && [ $$RESULT9 -eq 0 ] \
 	  && [ $$SLEAK -eq 0 ] && [ $$VIEWLEAK -eq 0 ] \
-	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6/$$RESULT7/$$RESULT8 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
+	  || { echo "leak-check: FAIL (test=$$RESULT1/$$RESULT2/$$RESULT3/$$RESULT4/$$RESULT5/$$RESULT6/$$RESULT7/$$RESULT8/$$RESULT9 server-lsan=$$SLEAK viewer-lsan=$$VIEWLEAK)"; exit 1; }; \
 	echo "leak-check: PASS"
 
 clean:
@@ -250,6 +259,7 @@ clean:
 	      tests/test_pointer \
 	      tests/test_slow_viewer \
 	      tests/test_clipboard_large \
+	      tests/test_viewer_conn \
 	      $(GEN_C) $(GEN_H)
 
 .PHONY: all check leak-check clean

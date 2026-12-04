@@ -43,19 +43,22 @@ server/
   main.cpp            — wl_display setup, global registration, event loop, --socket flag
   compositor.cpp/.hpp — wl_compositor + wl_surface: double-buffering, shm pixel snapshot, wl_callback
   xdg_shell.cpp/.hpp  — xdg_wm_base + xdg_surface + xdg_toplevel: configure handshake
-  session.cpp/.hpp    — viewer Unix socket, frame broadcast, input dispatch, primary-viewer tracking
+  session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, frame broadcast, input dispatch, primary-viewer tracking
   seat.cpp/.hpp       — wl_seat + wl_keyboard + wl_pointer: xkbcommon keymap, input forwarding
   output.cpp/.hpp     — wl_output: geometry + mode advertisement
   data_device.cpp/.hpp— wl_data_device_manager stub (required for GTK apps to start)
 viewer/
   main.cpp            — arg parsing, connect to xw-server viewer socket, run event loops
-  connection.cpp/.hpp — XWM socket reader: parses frames, surfaces, posts to display
+  connection.cpp/.hpp — XWM socket: non-blocking buffered reader (read_available/next_message), blocking writes
   display.cpp/.hpp    — wayland-client window: SHM buffer rendering, xdg_toplevel presentation
   display_impl.hpp    — internal display state shared between display.cpp modules
   input.cpp/.hpp      — captures keyboard/pointer from real compositor, sends XWM input events
 tests/
   test_client.c       — Wayland client: creates surface, completes configure handshake, commits buffer
   test_viewer_connect.c — connects to viewer socket, sends ATTACH_ACK, waits for XWM_MSG_FRAME
+  test_slow_viewer.c  — a viewer that never reads must not stall frame callbacks or other viewers
+  test_clipboard_large.c — 1 MiB SEL_FETCHED dribbled in small writes reaches the app intact
+  test_viewer_conn.cpp — unit test for the viewer's buffered reader (no server needed)
 ```
 
 Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-file prototype — no longer built by the Makefile.
@@ -65,21 +68,29 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 - **Server globals**: each Wayland global has a `_bind` callback that allocates per-client state and calls `wl_resource_set_implementation`. Destructors (`*_destroy`) free heap allocations.
 - **Frame pacing**: a 60Hz `wl_event_loop_add_timer` fires `session_tick`, which snapshots committed surfaces and broadcasts `XWM_MSG_FRAME` to all attached viewers.
 - **XWM protocol** (`common/wire.hpp`): 8-byte header (`msg_type` + `payload_length`) followed by a typed payload. Messages: `HELLO`, `SURFACE_NEW/DEL`, `FRAME`, `INPUT_KEY/PTR`, `ATTACH_ACK`. Frames carry raw or zlib-compressed pixels.
+- **Viewer I/O**: viewer sockets are non-blocking on the server. Every outbound message goes through `viewer_enqueue()` into a per-viewer queue drained on `WL_EVENT_WRITABLE`; never write to a viewer fd directly. FRAME (per surface) and CURSOR messages coalesce (a queued, unstarted older one is dropped). A viewer whose backlog exceeds `XWM_VIEWER_QUEUE_LIMIT` bytes (default 128 MiB) is disconnected. Inbound data is buffered per viewer and only complete messages are dispatched. Viewers are referenced by a stable `id`, not by fd.
 - **Primary viewer**: the first viewer to send `ATTACH_ACK` becomes primary and receives forwarded input events from the server's `wl_seat`.
 
 ## Tests
 
-`make check` runs two smoke tests sequentially against a live `xw-server`:
+`make check` runs nine tests sequentially against one live `xw-server` (viewer socket at `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`, falling back to `/tmp`):
 
-1. **Pixel commit** — `tests/test_client` connects as a Wayland client, commits a 64×64 solid-blue buffer, and verifies the frame callback fires within 2 s. Exits 0 on success.
-2. **Viewer frame receipt** — `tests/test_viewer_connect` connects to the viewer socket and verifies it receives an `XWM_MSG_FRAME` (or `XWM_MSG_SURFACE_NEW`) within 2 s. Exits 0 on success.
+1. **Pixel commit** (`test_client`) — commits a 64×64 buffer, frame callback fires within 2 s.
+2. **Viewer frame receipt** (`test_viewer_connect`) — viewer receives `XWM_MSG_FRAME`/`SURFACE_NEW`.
+3. **Surface lifecycle** (`test_viewer_lifecycle` + `test_titled_client`) — HELLO, SURFACE_NEW, TITLE, APP_ID, FRAME, DEL.
+4. **Multi-viewer** (`test_viewer_multi`) — two viewers both receive frames.
+5. **Keyboard input** (`test_input`) and 6. **pointer input** (`test_pointer`) forwarded viewer → app.
+7. **Slow viewer** (`test_slow_viewer`) — a viewer that never reads doesn't stall frame callbacks or another viewer.
+8. **Large clipboard** (`test_clipboard_large`) — 1 MiB SEL_FETCHED split across many writes reaches the app intact.
+9. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
 
-Both tests are plain C, compiled without UBSan. The check target manages server lifetime (background process, killed after tests).
+Tests are compiled without UBSan. `make leak-check` runs the same sequence against an LSan build; its xw-view check needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
 
 ## Known gaps
 
 - `xdg_popup` geometry computed as 0,0,1,1 placeholder
 - `wl_region` input regions tracked but not used in pointer hit-testing
+- Clipboard data delivered to an app (`data_device_deliver_incoming_fetch`) is written to the app's pipe with blocking writes; an app that doesn't read its pipe can still stall the server
 - `XWM_ENC_DIRTY` encoding not implemented — server sends only raw (`XWM_ENC_RAW`) or zlib full-frame (`XWM_ENC_ZLIB`)
 - Session snapshots are in-memory only; no persistence across server restart
 - No EGL/GPU surface support — only software `wl_shm`

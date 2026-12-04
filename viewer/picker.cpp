@@ -164,30 +164,30 @@ static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
 {
     auto *impl = static_cast<ViewerDisplayImpl *>(user_data);
 
-    xwm_msg_header hdr;
-    if (!impl->conn->recv_exact(&hdr, sizeof(hdr))) {
-        fprintf(stderr, "xw-view: server disconnected\n");
-        g_main_loop_quit(impl->main_loop);
-        return G_SOURCE_REMOVE;
-    }
+    // Read what is available without blocking (bounded per wakeup so a large
+    // frame arriving slowly doesn't freeze the UI), then dispatch every
+    // complete message.  Partial messages stay buffered for the next wakeup.
+    bool alive = impl->conn->read_available(8 * 1024 * 1024);
 
-    // Reject oversized payloads before allocating — prevents OOM from malformed messages
+    // Reject oversized payloads before buffering — prevents OOM from malformed messages
     static constexpr uint32_t MAX_PAYLOAD_SIZE = 64 * 1024 * 1024; // 64 MiB
-    if (hdr.payload_length > MAX_PAYLOAD_SIZE) {
+    xwm_msg_header hdr;
+    std::vector<uint8_t> payload;
+    int r;
+    while ((r = impl->conn->next_message(&hdr, &payload, MAX_PAYLOAD_SIZE)) > 0)
+        handle_xwm_message(impl, hdr, payload);
+    if (r < 0) {
         fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n",
                 hdr.payload_length);
         g_main_loop_quit(impl->main_loop);
         return G_SOURCE_REMOVE;
     }
 
-    std::vector<uint8_t> payload(hdr.payload_length);
-    if (hdr.payload_length > 0 &&
-        !impl->conn->recv_exact(payload.data(), hdr.payload_length)) {
+    if (!alive) {
+        fprintf(stderr, "xw-view: server disconnected\n");
         g_main_loop_quit(impl->main_loop);
         return G_SOURCE_REMOVE;
     }
-
-    handle_xwm_message(impl, hdr, payload);
     return G_SOURCE_CONTINUE;
 }
 
