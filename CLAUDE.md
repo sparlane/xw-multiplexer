@@ -36,7 +36,7 @@ Required system packages: `wayland` (libwayland-server + libwayland-client), `wa
 
 ```sh
 ./xw-server --socket xwm-test        # listen on $XDG_RUNTIME_DIR/xwm-test
-./xw-view /run/user/1000/xwm-xwm-test.viewer.sock   # attach viewer
+./xw-view --server /run/user/1000/xwm-xwm-test.viewer.sock   # attach viewer
 ```
 
 ## Architecture
