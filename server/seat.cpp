@@ -6,6 +6,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
 #include <string.h>
 #include <algorithm>
 #include <iostream>
@@ -74,12 +75,17 @@ static void send_keymap(struct xwm_state *state, wl_resource *kbd)
 }
 
 // wl_keyboard.enter for the focused surface, then the current modifiers (the
-// protocol requires a modifiers event after enter).  No keys are reported as
-// held: the viewer only forwards key events, not its pressed-key set.
+// protocol requires a modifiers event after enter).
 static void send_keyboard_enter(struct xwm_state *state, wl_resource *kbd)
 {
+    // Keys already held are reported, so the app knows about them before
+    // their release arrives.
     struct wl_array keys;
     wl_array_init(&keys);
+    for (uint32_t k : state->keys_down) {
+        auto *slot = (uint32_t *)wl_array_add(&keys, sizeof(uint32_t));
+        if (slot) *slot = k;
+    }
     wl_keyboard_send_enter(kbd, xwm_next_serial(state), state->keyboard_focus, &keys);
     wl_array_release(&keys);
     wl_keyboard_send_modifiers(kbd, xwm_next_serial(state), state->mods_depressed,
@@ -167,6 +173,14 @@ static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t 
     }
     wl_resource_set_implementation(res, &pointer_implementation, state, pointer_resource_destroy);
     wl_list_insert(&state->pointer_resources, wl_resource_get_link(res));
+
+    // A client that already has pointer focus gets enter on its new pointer too.
+    if (state->pointer_focus && wl_resource_get_client(state->pointer_focus) == client) {
+        wl_pointer_send_enter(res, xwm_next_serial(state), state->pointer_focus, state->pointer_x,
+                              state->pointer_y);
+        if (wl_resource_get_version(res) >= WL_POINTER_FRAME_SINCE_VERSION)
+            wl_pointer_send_frame(res);
+    }
 }
 
 static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t id)
@@ -292,26 +306,60 @@ void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surfac
                          [&](wl_resource *k) { send_keyboard_enter(state, k); });
 }
 
+// Resolve the surface an input event names.  0 means "the current focus";
+// a nonzero id that no longer exists makes the event stale (returns false).
+static bool resolve_target(struct xwm_state *state, uint32_t surface_id, wl_resource **out)
+{
+    *out = nullptr;
+    if (!surface_id) return true;
+    *out = find_surface_by_id(state, surface_id);
+    return *out != nullptr;
+}
+
+static uint32_t now_ms()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+
 void seat_send_key(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms, uint32_t key,
                    uint32_t key_state)
 {
-    // The viewer says which surface the key is for: focus follows it.
-    if (surface_id) {
-        if (wl_resource *target = find_surface_by_id(state, surface_id))
-            seat_set_keyboard_focus(state, target);
+    // The viewer says which surface the key is for: focus follows it.  A key
+    // for a surface that's gone is dropped rather than sent to whoever has
+    // focus now.
+    wl_resource *target;
+    if (!resolve_target(state, surface_id, &target)) return;
+    if (target) seat_set_keyboard_focus(state, target);
+
+    auto &down = state->keys_down;
+    auto  it   = std::find(down.begin(), down.end(), key);
+    if (key_state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        if (it == down.end()) down.push_back(key);
+    } else {
+        if (it != down.end()) down.erase(it);
     }
     for_client_resources(&state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
         wl_keyboard_send_key(k, xwm_next_serial(state), time_ms, key, key_state);
     });
 }
 
-void seat_send_modifiers(struct xwm_state *state, uint32_t depressed, uint32_t latched,
-                         uint32_t locked, uint32_t group)
+void seat_send_modifiers(struct xwm_state *state, uint32_t surface_id, uint32_t depressed,
+                         uint32_t latched, uint32_t locked, uint32_t group)
 {
+    // The modifier state is always recorded (it's sent with the next enter);
+    // like a key, an update for a surface moves focus there first.
     state->mods_depressed = depressed;
     state->mods_latched   = latched;
     state->mods_locked    = locked;
     state->mods_group     = group;
+    wl_resource *target;
+    if (!resolve_target(state, surface_id, &target)) return;
+    if (target && target != state->keyboard_focus) {
+        seat_set_keyboard_focus(state, target); // enter already carries the new modifiers
+        return;
+    }
     for_client_resources(&state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
         wl_keyboard_send_modifiers(k, xwm_next_serial(state), depressed, latched, locked, group);
     });
@@ -323,6 +371,9 @@ static void on_pointer_focus_destroy(struct wl_listener *listener, void *)
 {
     struct xwm_state *state = wl_container_of(listener, state, pointer_focus_listener);
     state->pointer_focus    = nullptr;
+    // A grab ends with its surface: its client can't receive the release.
+    state->buttons_down.clear();
+    state->grab_pending_surface = 0;
     wl_list_remove(&state->pointer_focus_listener.link);
     wl_list_init(&state->pointer_focus_listener.link);
 }
@@ -339,54 +390,146 @@ static void pointer_leave_focus(struct xwm_state *state)
     state->pointer_focus = nullptr;
 }
 
-void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id, wl_fixed_t sx,
-                             wl_fixed_t sy)
+// Move pointer focus to `surface` at (sx, sy): leave to the old client, enter
+// to the new one.  Re-entering the focused surface is just a motion.
+static void pointer_focus_to(struct xwm_state *state, wl_resource *surface, wl_fixed_t sx,
+                             wl_fixed_t sy, uint32_t time_ms)
 {
-    struct wl_resource *surface = find_surface_by_id(state, surface_id);
-    if (!surface) return;
-    if (surface != state->pointer_focus) {
-        pointer_leave_focus(state);
-        state->pointer_focus                 = surface;
-        state->pointer_focus_listener.notify = on_pointer_focus_destroy;
-        wl_resource_add_destroy_listener(surface, &state->pointer_focus_listener);
+    state->pointer_x = sx;
+    state->pointer_y = sy;
+    if (surface == state->pointer_focus) {
+        for_client_resources(&state->pointer_resources, surface, [&](wl_resource *p) {
+            wl_pointer_send_motion(p, time_ms, sx, sy);
+            pointer_frame(p);
+        });
+        return;
     }
+    pointer_leave_focus(state);
+    state->pointer_focus                 = surface;
+    state->pointer_focus_listener.notify = on_pointer_focus_destroy;
+    wl_resource_add_destroy_listener(surface, &state->pointer_focus_listener);
     for_client_resources(&state->pointer_resources, surface, [&](wl_resource *p) {
         wl_pointer_send_enter(p, xwm_next_serial(state), surface, sx, sy);
         pointer_frame(p);
     });
 }
 
+// Pointer events name the surface they're for.  While buttons are held the
+// pointer is grabbed by the focused surface: everything goes there (a release
+// must reach the client that got the press) and focus changes wait.
+// Otherwise an event for another surface moves focus there first, so pointer
+// focus follows whichever viewer is sending.  Returns false if there's
+// nowhere to deliver the event.
+static bool pointer_target(struct xwm_state *state, uint32_t surface_id, bool have_pos,
+                           wl_fixed_t sx, wl_fixed_t sy, uint32_t time_ms)
+{
+    wl_resource *target;
+    if (!resolve_target(state, surface_id, &target)) return false;
+    if (!state->buttons_down.empty()) {
+        if (target && target != state->pointer_focus) {
+            state->grab_pending_surface = surface_id;
+            state->grab_pending_x       = sx;
+            state->grab_pending_y       = sy;
+            return false; // coordinates are for another surface: don't forward
+        }
+        state->grab_pending_surface = 0;
+        return state->pointer_focus != nullptr;
+    }
+    if (target && target != state->pointer_focus)
+        pointer_focus_to(state, target, have_pos ? sx : state->pointer_x,
+                         have_pos ? sy : state->pointer_y, time_ms);
+    return state->pointer_focus != nullptr;
+}
+
+void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id, wl_fixed_t sx,
+                             wl_fixed_t sy)
+{
+    struct wl_resource *surface = find_surface_by_id(state, surface_id);
+    if (!surface) return;
+    if (!state->buttons_down.empty() && surface != state->pointer_focus) {
+        // Grabbed: enter the new surface once the buttons are released.
+        state->grab_pending_surface = surface_id;
+        state->grab_pending_x       = sx;
+        state->grab_pending_y       = sy;
+        return;
+    }
+    pointer_focus_to(state, surface, sx, sy, now_ms());
+}
+
 void seat_send_pointer_leave(struct xwm_state *state, uint32_t surface_id)
 {
     struct wl_resource *surface = find_surface_by_id(state, surface_id);
-    if (surface && surface == state->pointer_focus) pointer_leave_focus(state);
+    if (!surface || surface != state->pointer_focus) return;
+    if (!state->buttons_down.empty()) return; // grabbed: stays focused until release
+    pointer_leave_focus(state);
 }
 
-void seat_send_pointer_axis(struct xwm_state *state, uint32_t time_ms, uint32_t axis,
-                            wl_fixed_t value)
+void seat_send_pointer_axis(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                            uint32_t axis, wl_fixed_t value)
 {
+    if (!pointer_target(state, surface_id, false, 0, 0, time_ms)) return;
     for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
         wl_pointer_send_axis(p, time_ms, axis, value);
         pointer_frame(p);
     });
 }
 
-void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms, wl_fixed_t sx,
-                              wl_fixed_t sy)
+void seat_send_pointer_motion(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              wl_fixed_t sx, wl_fixed_t sy)
 {
+    wl_resource *before = state->pointer_focus;
+    if (!pointer_target(state, surface_id, true, sx, sy, time_ms)) return;
+    if (state->pointer_focus != before) return; // the enter carried this position
+    state->pointer_x = sx;
+    state->pointer_y = sy;
     for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
         wl_pointer_send_motion(p, time_ms, sx, sy);
         pointer_frame(p);
     });
 }
 
-void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms, uint32_t button,
-                              uint32_t button_state)
+void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              uint32_t button, uint32_t button_state)
 {
+    auto &down    = state->buttons_down;
+    auto  it      = std::find(down.begin(), down.end(), button);
+    bool  pressed = button_state == WL_POINTER_BUTTON_STATE_PRESSED;
+    // A release is for the client holding the grab whatever surface it names.
+    if (pressed || it == down.end()) {
+        if (!pointer_target(state, surface_id, false, 0, 0, time_ms)) return;
+    }
+    if (!state->pointer_focus) return;
+    if (pressed && it == down.end()) down.push_back(button);
+    if (!pressed && it != down.end()) down.erase(it);
     for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
         wl_pointer_send_button(p, xwm_next_serial(state), time_ms, button, button_state);
         pointer_frame(p);
     });
+    // Grab over: an enter that arrived during it applies now.
+    if (down.empty() && state->grab_pending_surface) {
+        uint32_t id                 = state->grab_pending_surface;
+        state->grab_pending_surface = 0;
+        if (wl_resource *s = find_surface_by_id(state, id))
+            pointer_focus_to(state, s, state->grab_pending_x, state->grab_pending_y, time_ms);
+    }
+}
+
+void seat_release_all(struct xwm_state *state)
+{
+    const uint32_t t = now_ms();
+    // Keys and buttons held via the old primary viewer won't see a release.
+    std::vector<uint32_t> keys = state->keys_down;
+    for (uint32_t k : keys) seat_send_key(state, 0, t, k, WL_KEYBOARD_KEY_STATE_RELEASED);
+    state->keys_down.clear();
+    std::vector<uint32_t> buttons = state->buttons_down;
+    for (uint32_t b : buttons)
+        seat_send_pointer_button(state, 0, t, b, WL_POINTER_BUTTON_STATE_RELEASED);
+    state->buttons_down.clear();
+    state->grab_pending_surface = 0;
+    if (state->mods_depressed || state->mods_latched)
+        seat_send_modifiers(state, 0, 0, 0, state->mods_locked, state->mods_group);
+    // The new primary's pointer is somewhere else: its next event re-enters.
+    pointer_leave_focus(state);
 }
 
 std::string seat_normalize_keymap(const char *text)

@@ -12,17 +12,24 @@ void seat_global_create(struct xwm_state *state);
 // keyboard focus there first; pointer enter moves pointer focus.
 void seat_send_key(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms, uint32_t key,
                    uint32_t key_state);
-void seat_send_modifiers(struct xwm_state *state, uint32_t depressed, uint32_t latched,
-                         uint32_t locked, uint32_t group);
+void seat_send_modifiers(struct xwm_state *state, uint32_t surface_id, uint32_t depressed,
+                         uint32_t latched, uint32_t locked, uint32_t group);
 void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id, wl_fixed_t sx,
                              wl_fixed_t sy);
 void seat_send_pointer_leave(struct xwm_state *state, uint32_t surface_id);
-void seat_send_pointer_axis(struct xwm_state *state, uint32_t time_ms, uint32_t axis,
-                            wl_fixed_t value);
-void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms, wl_fixed_t sx,
-                              wl_fixed_t sy);
-void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms, uint32_t button,
-                              uint32_t button_state);
+// Motion/button/axis name their surface; one other than the pointer focus
+// moves focus there first, unless buttons are held (implicit grab: events and
+// the release stay with the surface that got the press).
+void seat_send_pointer_axis(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                            uint32_t axis, wl_fixed_t value);
+void seat_send_pointer_motion(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              wl_fixed_t sx, wl_fixed_t sy);
+void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              uint32_t button, uint32_t button_state);
+
+// The primary viewer changed: release keys and buttons held through the old
+// one and drop pointer focus.
+void seat_release_all(struct xwm_state *state);
 // Move keyboard focus (nullptr = none): leave to the old client's keyboards,
 // enter + current modifiers to the new one's.
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface);

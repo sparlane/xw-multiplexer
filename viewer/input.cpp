@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <vector>
+#include <algorithm>
 #include <string>
 
 // ---------------------------------------------------------------------------
@@ -19,16 +20,17 @@
 struct PointerState; // forward declaration — defined below
 
 struct InputState {
-    ViewerDisplayImpl  *impl               = nullptr;
-    ViewerConnection   *conn               = nullptr;
-    struct wl_seat     *seat               = nullptr;
-    struct wl_keyboard *keyboard           = nullptr;
-    struct wl_pointer  *pointer            = nullptr;
-    uint32_t            focused_surface_id = 0;
-    PointerState       *ps                 = nullptr; // owned; freed by input_cleanup()
-    std::string         keymap;                       // real keyboard's XKB_V1 keymap
-    int32_t             repeat_rate  = 25;
-    int32_t             repeat_delay = 600;
+    ViewerDisplayImpl    *impl               = nullptr;
+    ViewerConnection     *conn               = nullptr;
+    struct wl_seat       *seat               = nullptr;
+    struct wl_keyboard   *keyboard           = nullptr;
+    struct wl_pointer    *pointer            = nullptr;
+    uint32_t              focused_surface_id = 0;
+    PointerState         *ps                 = nullptr; // owned; freed by input_cleanup()
+    std::string           keymap;                       // real keyboard's XKB_V1 keymap
+    std::vector<uint32_t> keys_down;                    // keys pressed in our windows
+    int32_t               repeat_rate  = 25;
+    int32_t               repeat_delay = 600;
 };
 
 // ---------------------------------------------------------------------------
@@ -173,14 +175,36 @@ static void kbd_enter(void *data, struct wl_keyboard *, uint32_t, struct wl_surf
 
 static void kbd_leave(void *data, struct wl_keyboard *, uint32_t, struct wl_surface *)
 {
-    auto *in               = (InputState *)data;
+    auto *in = (InputState *)data;
+    // After leave the real compositor treats every key as released, and we'll
+    // never see their releases: forward them (and lifted modifiers) so the
+    // app doesn't keep a key held, or auto-repeat it.
+    if (in->conn) {
+        for (uint32_t key : in->keys_down) {
+            xwm_input_key msg{};
+            msg.surface_id = in->focused_surface_id;
+            msg.key        = key;
+            msg.state      = WL_KEYBOARD_KEY_STATE_RELEASED;
+            xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
+        }
+        xwm_input_key mods{};
+        mods.surface_id = in->focused_surface_id;
+        mods.key        = XWM_KEY_MODIFIERS_ONLY;
+        xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &mods, sizeof(mods));
+    }
+    in->keys_down.clear();
     in->focused_surface_id = 0;
 }
 
 static void kbd_key(void *data, struct wl_keyboard *, uint32_t, uint32_t time, uint32_t key,
                     uint32_t state)
 {
-    auto         *in = (InputState *)data;
+    auto *in = (InputState *)data;
+    auto  it = std::find(in->keys_down.begin(), in->keys_down.end(), key);
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && it == in->keys_down.end())
+        in->keys_down.push_back(key);
+    else if (state == WL_KEYBOARD_KEY_STATE_RELEASED && it != in->keys_down.end())
+        in->keys_down.erase(it);
     xwm_input_key msg{};
     msg.surface_id = in->focused_surface_id;
     msg.time_ms    = time;

@@ -13,8 +13,18 @@
  *  5. Pointer: enter/motion/button on B reach only B's pointer; entering A's
  *     surface sends B leave and A enter; motion then reaches only A.
  *  6. A keyboard A binds while focused gets keymap and enter.
- *  7. A destroys its focused surface: focus is dropped (no crash, no events
- *     for the dead surface); a key for B then focuses B.
+ *  8. enter reports keys already held (pressed on B, focus then moves to A).
+ *  9. A key for a surface id that no longer exists is dropped.
+ * 10. A modifiers-only update naming a surface moves keyboard focus there.
+ * 11. Implicit grab: with a button held on B, entering A is deferred and
+ *     motion over A is dropped; the release goes to B, then A gets enter.
+ * 12. Motion naming a surface without focus retargets pointer focus to it.
+ * 13. Re-entering the focused surface is a motion, not a second enter.
+ * 14. A pointer bound by the pointer-focused client gets enter.
+ * 15. A second viewer taking over (primary) releases keys held through the
+ *     first viewer before its own key arrives.
+ *  7. (last) A destroys its focused surface: focus is dropped (no crash, no
+ *     events for the dead surface); a key for B then focuses B.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_seat_clients <viewer-socket-path>
  */
@@ -56,8 +66,10 @@ static long now_ms()
 
 // One event as seen by an app's keyboard or pointer.
 struct Ev {
-    std::string what;  // "enter", "leave", "key", "mods", "keymap", "motion", "button"
-    uint32_t    a = 0; // key / button / depressed mods
+    std::string           what;  // "enter", "leave", "key", "mods", "keymap", "motion", "button"
+    uint32_t              a = 0; // key / button / depressed mods
+    uint32_t              b = 0; // key / button state
+    std::vector<uint32_t> keys;  // enter: keys reported as held
 };
 
 struct Kbd {
@@ -106,17 +118,21 @@ static void kb_keymap(void *d, wl_keyboard *, uint32_t, int32_t fd, uint32_t)
     close(fd);
     ((Kbd *)d)->evs.push_back({"keymap"});
 }
-static void kb_enter(void *d, wl_keyboard *, uint32_t, wl_surface *, wl_array *)
+static void kb_enter(void *d, wl_keyboard *, uint32_t, wl_surface *, wl_array *held)
 {
-    ((Kbd *)d)->evs.push_back({"enter"});
+    Ev e{"enter"};
+    for (uint32_t *k = (uint32_t *)held->data;
+         (const char *)k < (const char *)held->data + held->size; ++k)
+        e.keys.push_back(*k);
+    ((Kbd *)d)->evs.push_back(e);
 }
 static void kb_leave(void *d, wl_keyboard *, uint32_t, wl_surface *)
 {
     ((Kbd *)d)->evs.push_back({"leave"});
 }
-static void kb_key(void *d, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t)
+static void kb_key(void *d, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t st)
 {
-    ((Kbd *)d)->evs.push_back({"key", key});
+    ((Kbd *)d)->evs.push_back({"key", key, st});
 }
 static void kb_mods(void *d, wl_keyboard *, uint32_t, uint32_t dep, uint32_t, uint32_t, uint32_t)
 {
@@ -138,9 +154,9 @@ static void p_motion(void *d, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t)
 {
     ((App *)d)->ptr_evs.push_back({"motion"});
 }
-static void p_button(void *d, wl_pointer *, uint32_t, uint32_t, uint32_t b, uint32_t)
+static void p_button(void *d, wl_pointer *, uint32_t, uint32_t, uint32_t b, uint32_t st)
 {
-    ((App *)d)->ptr_evs.push_back({"button", b});
+    ((App *)d)->ptr_evs.push_back({"button", b, st});
 }
 static void                      p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
 static void                      p_frame(void *, wl_pointer *) {}
@@ -283,22 +299,24 @@ static void viewer_pump()
     vin.erase(vin.begin(), vin.begin() + (ptrdiff_t)off);
 }
 
-static void key(uint32_t surface_id, uint32_t code, uint32_t state)
+static void key(uint32_t surface_id, uint32_t code, uint32_t state, int fd = -1)
 {
     xwm_input_key k{};
     k.surface_id = surface_id;
     k.key        = code;
     k.state      = state;
-    xwm_send(vfd, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+    xwm_send(fd >= 0 ? fd : vfd, XWM_MSG_INPUT_KEY, &k, sizeof(k));
 }
-static void mods(uint32_t depressed)
+static void mods(uint32_t depressed, uint32_t surface_id = 0)
 {
     xwm_input_key k{};
+    k.surface_id     = surface_id;
     k.key            = XWM_KEY_MODIFIERS_ONLY;
     k.mods_depressed = depressed;
     xwm_send(vfd, XWM_MSG_INPUT_KEY, &k, sizeof(k));
 }
-static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0)
+static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0,
+                uint32_t button_state = WL_POINTER_BUTTON_STATE_PRESSED)
 {
     xwm_input_ptr p{};
     p.surface_id   = surface_id;
@@ -306,7 +324,7 @@ static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0)
     p.x            = wl_fixed_from_int(5);
     p.y            = wl_fixed_from_int(5);
     p.button       = button;
-    p.button_state = WL_POINTER_BUTTON_STATE_PRESSED;
+    p.button_state = button_state;
     xwm_send(vfd, XWM_MSG_INPUT_PTR, &p, sizeof(p));
 }
 
@@ -395,6 +413,9 @@ int main(int argc, char **argv)
               "step 3: A's events not enter, mods(Shift), key");
     }
 
+    key(0, KEY_A, 0); // release, so later steps start with no keys held
+    settle(100);
+
     // ---- 4. surface_id 0: current focus
     a.clear(), b.clear();
     key(0, KEY_C, 1);
@@ -402,12 +423,16 @@ int main(int argc, char **argv)
     settle(100);
     CHECK(total(b, "key") == 0, "step 4: B got the key");
 
+    key(0, KEY_C, 0); // release, so later steps start with no keys held
+    settle(100);
+
     // ---- 5. pointer goes to the entered client only
     a.clear(), b.clear();
     ptr(b.surface_id, XWM_PTR_ENTER);
     ptr(b.surface_id, XWM_PTR_MOTION);
     ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT);
-    CHECK(wait_for([&] { return b.ptr_count("button") == 1; }), "step 5: B's pointer not driven");
+    ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    CHECK(wait_for([&] { return b.ptr_count("button") == 2; }), "step 5: B's pointer not driven");
     settle(100);
     CHECK(b.ptr_count("enter") == 1 && b.ptr_count("motion") == 1, "step 5: B enter/motion %d/%d",
           b.ptr_count("enter"), b.ptr_count("motion"));
@@ -428,7 +453,118 @@ int main(int argc, char **argv)
           "step 6: late keyboard got keymap %d enter %d", late->count("keymap"),
           late->count("enter"));
 
-    // ---- 7. focused surface destroyed
+    // ---- 8. enter reports held keys
+    key(b.surface_id, KEY_X, 1); // held, focus on B
+    settle(100);                 // let A's leave arrive before clearing
+    a.clear(), b.clear();
+    key(a.surface_id, KEY_Y, 1); // focus moves to A while X is held
+    CHECK(wait_for([&] { return a.kbds[0]->count("key") == 1; }), "step 8: A did not get its key");
+    {
+        auto &e = a.kbds[0]->evs;
+        CHECK(!e.empty() && e[0].what == "enter" && e[0].keys == std::vector<uint32_t>{KEY_X},
+              "step 8: A's enter did not report KEY_X as held (%zu keys)",
+              e.empty() ? (size_t)0 : e[0].keys.size());
+    }
+    key(a.surface_id, KEY_X, 0);
+    key(a.surface_id, KEY_Y, 0);
+    settle(100);
+
+    // ---- 9. key for a surface that doesn't exist
+    a.clear(), b.clear();
+    key(999999, KEY_Z, 1);
+    settle(150);
+    CHECK(total(a, "key") == 0 && total(b, "key") == 0, "step 9: stale-surface key delivered");
+
+    // ---- 10. modifiers-only update naming a surface moves focus
+    a.clear(), b.clear();
+    mods(1, b.surface_id);
+    CHECK(wait_for([&] { return b.kbds[0]->count("enter") == 1; }),
+          "step 10: modifiers for B did not focus B");
+    settle(100);
+    // A has two keyboards by now (step 6): one leave each
+    CHECK(total(a, "leave") == (int)a.kbds.size(), "step 10: A got %d leave", total(a, "leave"));
+    {
+        auto &e = b.kbds[0]->evs;
+        CHECK(e.size() >= 2 && e[1].what == "mods" && e[1].a == 1,
+              "step 10: B's enter not followed by mods(Shift)");
+    }
+    mods(0, b.surface_id);
+    settle(100);
+
+    // ---- 11. implicit grab: drag from B over A
+    ptr(b.surface_id, XWM_PTR_ENTER);
+    settle(100);
+    a.clear(), b.clear();
+    ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT);
+    ptr(a.surface_id, XWM_PTR_ENTER);  // deferred
+    ptr(a.surface_id, XWM_PTR_MOTION); // coordinates for A: dropped
+    CHECK(wait_for([&] { return b.ptr_count("button") == 1; }), "step 11: press not on B");
+    settle(100);
+    CHECK(a.ptr_evs.empty() && b.ptr_count("leave") == 0,
+          "step 11: focus moved during the grab (A %zu events, B leave %d)", a.ptr_evs.size(),
+          b.ptr_count("leave"));
+    ptr(a.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    CHECK(wait_for([&] { return b.ptr_count("button") == 2 && a.ptr_count("enter") == 1; }),
+          "step 11: release B %d, deferred enter on A %d", b.ptr_count("button"),
+          a.ptr_count("enter"));
+    CHECK(b.ptr_evs.size() >= 2 && b.ptr_evs[1].what == "button" &&
+              b.ptr_evs[1].b == WL_POINTER_BUTTON_STATE_RELEASED && b.ptr_count("leave") == 1,
+          "step 11: B did not get the release before leave");
+    CHECK(a.ptr_count("motion") == 0 && a.ptr_count("button") == 0,
+          "step 11: A got grabbed events");
+
+    // ---- 12. motion naming another surface retargets focus
+    a.clear(), b.clear();
+    ptr(b.surface_id, XWM_PTR_MOTION);
+    CHECK(wait_for([&] { return b.ptr_count("enter") == 1; }), "step 12: motion did not retarget");
+    settle(100);
+    CHECK(a.ptr_count("leave") == 1 && b.ptr_count("motion") == 0,
+          "step 12: A leave %d, B motion %d (enter carries the position)", a.ptr_count("leave"),
+          b.ptr_count("motion"));
+
+    // ---- 13. re-entering the focused surface
+    b.clear();
+    ptr(b.surface_id, XWM_PTR_ENTER);
+    CHECK(wait_for([&] { return b.ptr_count("motion") == 1; }), "step 13: no motion");
+    settle(100);
+    CHECK(b.ptr_count("enter") == 0, "step 13: second enter without a leave");
+
+    // ---- 14. pointer bound by the pointer-focused client
+    b.clear();
+    wl_pointer *late_ptr = wl_seat_get_pointer(b.seat);
+    wl_pointer_add_listener(late_ptr, &p_listener, &b);
+    CHECK(wait_for([&] { return b.ptr_count("enter") == 1; }),
+          "step 14: late pointer got no enter");
+
+    // ---- 15. a new primary viewer: keys held through the old one are released
+    int v2 = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (v2 < 0 || connect(v2, (sockaddr *)&addr, sizeof(addr)) < 0) return 1;
+    write_all(v2, &ack, sizeof(ack));
+    key(b.surface_id, KEY_Q, 1); // held via viewer 1
+    settle(100);
+    a.clear(), b.clear();
+    key(b.surface_id, KEY_W, 1, v2); // viewer 2 claims primary
+    CHECK(wait_for([&] { return total(b, "key") >= 2 * 2; }), "step 15: B got %d key events",
+          total(b, "key"));
+    {
+        auto &e         = b.kbds[0]->evs;
+        int   q_release = -1, w_press = -1;
+        for (int i = 0; i < (int)e.size(); ++i) {
+            if (e[i].what == "key" && e[i].a == KEY_Q && e[i].b == 0) q_release = i;
+            if (e[i].what == "key" && e[i].a == KEY_W && e[i].b == 1) w_press = i;
+        }
+        CHECK(q_release >= 0 && w_press > q_release,
+              "step 15: held KEY_Q not released before the new primary's key");
+    }
+    key(b.surface_id, KEY_W, 0, v2);
+    settle(100);
+    close(v2);
+    settle(100);
+
+    // ---- 7. focused surface destroyed (focus A first)
+    key(a.surface_id, KEY_F, 1);
+    key(a.surface_id, KEY_F, 0);
+    CHECK(wait_for([&] { return a.kbds[0]->count("enter") >= 1; }), "step 7: A not focused");
     xdg_toplevel_destroy(a.tl);
     xdg_surface_destroy(a.xs);
     wl_surface_destroy(a.surf);
@@ -451,6 +587,7 @@ int main(int argc, char **argv)
             delete k;
         }
         wl_pointer_release(app->ptr);
+        if (app == &b) wl_pointer_release(late_ptr);
         wl_display_roundtrip(app->dpy);
         wl_display_disconnect(app->dpy);
     }
