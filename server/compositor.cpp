@@ -151,15 +151,28 @@ bool surface_viewer_input_region(const xwm_surface_data *surf, std::vector<xwm_r
     out->clear();
     if (surf->current.input_infinite) return false;
     const int32_t scale = std::max(surf->snapshot_scale, 1);
+    // The scale the viewer shows the image at: like the viewer, 1 if the
+    // image isn't a whole number of logical units (its buffer pixels are then
+    // its units, and the region is scaled up to match).
+    const bool    whole = surf->snapshot_width % scale == 0 && surf->snapshot_height % scale == 0;
+    const int32_t shown = whole ? scale : 1;
+    const int32_t mul   = scale / shown; // surface units → image units
     // Surface → image coordinates: the image starts at the crop, which is in
     // buffer pixels.
-    const int32_t     ox = surf->snapshot_crop_x / scale, oy = surf->snapshot_crop_y / scale;
+    const int32_t ox = surf->snapshot_crop_x / shown, oy = surf->snapshot_crop_y / shown;
+    std::vector<pixman_box32_t> boxes = surf->current.input_boxes;
+    for (auto &b : boxes) { // coordinates are within +-2^30: clamp the product
+        auto m = [&](int32_t v) {
+            return (int32_t)std::clamp<int64_t>((int64_t)v * mul, -REGION_COORD_LIMIT,
+                                                REGION_COORD_LIMIT);
+        };
+        b = {m(b.x1), m(b.y1), m(b.x2), m(b.y2)};
+    }
     pixman_region32_t r, clip;
-    pixman_region32_init_rects(&r, surf->current.input_boxes.data(),
-                               (int)surf->current.input_boxes.size());
+    pixman_region32_init_rects(&r, boxes.data(), (int)boxes.size());
     pixman_region32_translate(&r, -ox, -oy);
-    pixman_region32_init_rect(&clip, 0, 0, (unsigned)(surf->snapshot_width / scale),
-                              (unsigned)(surf->snapshot_height / scale));
+    pixman_region32_init_rect(&clip, 0, 0, (unsigned)(surf->snapshot_width / shown),
+                              (unsigned)(surf->snapshot_height / shown));
     pixman_region32_intersect(&r, &r, &clip);
     region_cap(&r);
     int                   n = 0;
@@ -355,6 +368,12 @@ static void surface_commit(wl_client *, wl_resource *res)
         output_send_enter(d->state, res);
     }
 
+    // The input region (in image coordinates) may have changed with the
+    // region itself, the crop, the scale or the size.  Sent before the
+    // frame, so the viewer never shows new content with an old region.  (A
+    // surface announced by this commit gets it right after SURFACE_NEW.)
+    if (d->state) surface_update_viewer_input(d->state, d);
+
     // Broadcast the new snapshot to all attached viewers.
     // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular frames.
     if (d->state && new_content && !d->snapshot.empty()) {
@@ -365,9 +384,6 @@ static void surface_commit(wl_client *, wl_resource *res)
             session_broadcast_frame(d->state, d, &damage);
     }
     pixman_region32_fini(&damage);
-    // The input region (in image coordinates) may have changed with the
-    // region itself, the crop or the size.
-    if (d->state) surface_update_viewer_input(d->state, d);
 
     // Store the frame callback for the 60Hz timer to fire.
     // If there's no frame timer yet (e.g. early startup), fire immediately.

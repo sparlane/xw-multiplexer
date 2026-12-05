@@ -767,14 +767,15 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
     }
 
-    // XWM_MSG_FRAME (full)
-    viewer_mark_frame(v, surf->id, nullptr);
-
-    // Input region, unless it's the default (the whole surface)
+    // Input region, unless it's the default (the whole surface); before the
+    // frame, so its content is never shown with the default region
     if (surf->viewer_input_valid && !surf->viewer_input_infinite) {
         auto p = input_region_payload(surf);
         viewer_send(v, XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size());
     }
+
+    // XWM_MSG_FRAME (full)
+    viewer_mark_frame(v, surf->id, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -1416,6 +1417,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
             strncpy(sa.app_id, surf->app_id.c_str(), sizeof(sa.app_id) - 1);
             broadcast(sess, build_msg(XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)));
         }
+        // Its input region (if limited) before its first frame
+        surface_update_viewer_input(state, surf);
     }
 
     // Index loop: viewer_mark_frame may disconnect (but never erases) viewers.

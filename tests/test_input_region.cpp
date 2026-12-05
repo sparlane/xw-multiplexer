@@ -15,6 +15,9 @@
  *  5. A commit that changes nothing sends no SURFACE_INPUT_REGION.
  *  6. Extreme region coordinates don't upset the server; a region entirely
  *     outside the image is sent as "no input anywhere" (no rects).
+ *  7. A scale-2 buffer whose cropped size isn't a multiple of 2 (the viewer
+ *     shows it at scale 1): the region is sent in buffer pixels.
+ * The region always arrives before the frame it goes with (steps 1, 2, 4).
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_input_region <viewer-socket-path>
  */
@@ -168,6 +171,14 @@ static bool wait_for(const std::function<bool()> &pred, int timeout_ms = 2000)
     }
 }
 
+// Index of the first message of `type` in v.order at or after `from`; -1 if none.
+static int first_of(const Viewer &v, uint32_t type, size_t from = 0)
+{
+    for (size_t i = from; i < v.order.size(); ++i)
+        if (v.order[i] == type) return (int)i;
+    return -1;
+}
+
 // Does a rect in `rects` contain image point (x, y)?
 static bool covers(const std::vector<xwm_region_rect> &rects, int x, int y)
 {
@@ -248,14 +259,29 @@ int main(int argc, char **argv)
               r.rects.empty() ? 0 : r.rects[0].h);
     }
 
-    // ---- 2. a hole
-    int before = v1.regions[id].count;
+    // ... in order: SURFACE_NEW, then the region, then the first FRAME
+    wait_for([&] { return first_of(v1, XWM_MSG_FRAME) >= 0; });
+    {
+        int sn = first_of(v1, XWM_MSG_SURFACE_NEW), rg = first_of(v1, XWM_MSG_SURFACE_INPUT_REGION),
+            fr = first_of(v1, XWM_MSG_FRAME);
+        CHECK(sn >= 0 && rg > sn && fr > rg, "step 1: order NEW %d, REGION %d, FRAME %d", sn, rg,
+              fr);
+    }
+
+    // ---- 2. a hole, committed with new content: the region comes first
+    int    before = v1.regions[id].count;
+    size_t mark   = v1.order.size();
     set_region([](wl_region *r) {
         wl_region_add(r, 0, 0, 200, 150);
         wl_region_subtract(r, 50, 50, 20, 20);
     });
-    wl_surface_commit(surf);
-    CHECK(wait_for([&] { return v1.regions[id].count > before; }), "step 2: no region update");
+    commit_buffer();
+    CHECK(wait_for([&] {
+              return v1.regions[id].count > before && first_of(v1, XWM_MSG_FRAME, mark) >= 0;
+          }),
+          "step 2: no region update and frame");
+    CHECK(first_of(v1, XWM_MSG_SURFACE_INPUT_REGION, mark) < first_of(v1, XWM_MSG_FRAME, mark),
+          "step 2: frame sent before its input region");
     {
         auto &rs = v1.regions[id].rects;
         bool  ok = v1.regions[id].flags == 0;
@@ -298,6 +324,9 @@ int main(int argc, char **argv)
             if (v2.order[i] == XWM_MSG_SURFACE_INPUT_REGION && reg_at < 0) reg_at = i;
         }
         CHECK(new_at >= 0 && reg_at > new_at, "step 4: region not after SURFACE_NEW");
+        wait_for([&] { return first_of(v2, XWM_MSG_FRAME) >= 0; });
+        CHECK(reg_at < first_of(v2, XWM_MSG_FRAME),
+              "step 4: late viewer's frame before its region");
     }
 
     // ---- 5. a commit that changes nothing sends nothing
@@ -319,6 +348,36 @@ int main(int argc, char **argv)
           "step 6: flags %u, %zu rects, want no input anywhere", v1.regions[id].flags,
           v1.regions[id].rects.size());
     CHECK(wl_display_roundtrip(dpy) >= 0, "step 6: app connection broken");
+
+    // ---- 7. a scale-2 buffer whose cropped image isn't a whole number of
+    // logical units (201 wide: crop 20,20 → 181x130 pixels): the viewer
+    // shows it at scale 1, so the region is in buffer pixels.  Surface rect
+    // (10,10) 50x50 is buffer (20,20) 100x100, image (0,0) 100x100.
+    {
+        const int OW = 201, OH = 150;
+        size_t    osize = (size_t)OW * OH * 4;
+        int       ofd   = memfd_create("test-input-region-odd", MFD_CLOEXEC);
+        CHECK(ofd >= 0 && ftruncate(ofd, (off_t)osize) == 0, "step 7: buffer");
+        wl_shm_pool *opool = wl_shm_create_pool(shm, ofd, (int32_t)osize);
+        wl_buffer   *obuf =
+            wl_shm_pool_create_buffer(opool, 0, OW, OH, OW * 4, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(opool);
+        close(ofd);
+        before = v1.regions[id].count;
+        set_region([](wl_region *r) { wl_region_add(r, 10, 10, 50, 50); });
+        wl_surface_set_buffer_scale(surf, 2);
+        wl_surface_attach(surf, obuf, 0, 0);
+        wl_surface_damage_buffer(surf, 0, 0, OW, OH);
+        wl_surface_commit(surf);
+        CHECK(wait_for([&] { return v1.regions[id].count > before; }), "step 7: no region update");
+        auto &rs = v1.regions[id].rects;
+        CHECK(v1.regions[id].flags == 0 && rs.size() == 1 && rs[0].x == 0 && rs[0].y == 0 &&
+                  rs[0].w == 100 && rs[0].h == 100,
+              "step 7: %zu rects (first %d,%d %dx%d), want 0,0 100x100", rs.size(),
+              rs.empty() ? 0 : rs[0].x, rs.empty() ? 0 : rs[0].y, rs.empty() ? 0 : rs[0].w,
+              rs.empty() ? 0 : rs[0].h);
+        wl_buffer_destroy(obuf);
+    }
 
     xdg_toplevel_destroy(tl);
     xdg_surface_destroy(xs);
