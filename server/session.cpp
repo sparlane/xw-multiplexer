@@ -311,6 +311,7 @@ static void viewer_disconnect(viewer_conn *v)
             if (!other->dead) {
                 other->is_primary = true;
                 std::cout << "session: promoted fd=" << other->fd << " to primary\n";
+                seat_release_all(sess->state);
                 apply_primary_env(sess);
                 break;
             }
@@ -840,6 +841,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         std::cout << "session: fd=" << fd << " claimed primary\n";
         for (auto *other : sess->viewers) other->is_primary = false;
         v->is_primary = true;
+        seat_release_all(sess->state);
         apply_primary_env(sess);
     };
 
@@ -917,8 +919,8 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         // A key event carries no modifier state (the viewer sends modifier
         // changes separately), so don't forward its zeroed mods fields.
         if (k.key == XWM_KEY_MODIFIERS_ONLY)
-            seat_send_modifiers(sess->state, k.mods_depressed, k.mods_latched, k.mods_locked,
-                                k.group);
+            seat_send_modifiers(sess->state, k.surface_id, k.mods_depressed, k.mods_latched,
+                                k.mods_locked, k.group);
         else
             seat_send_key(sess->state, k.surface_id, k.time_ms, k.key, k.state);
         break;
@@ -964,18 +966,19 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
             seat_send_pointer_leave(sess->state, p.surface_id);
             break;
         case XWM_PTR_MOTION:
-            seat_send_pointer_motion(sess->state, p.time_ms, (wl_fixed_t)p.x + geom_ox,
-                                     (wl_fixed_t)p.y + geom_oy);
+            seat_send_pointer_motion(sess->state, p.surface_id, p.time_ms,
+                                     (wl_fixed_t)p.x + geom_ox, (wl_fixed_t)p.y + geom_oy);
             break;
         case XWM_PTR_BUTTON:
             std::cout << "session: PTR_BUTTON surface_id=" << p.surface_id
                       << " state=" << p.button_state << std::endl;
             if (p.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
                 xdg_shell_dismiss_popups(sess->state, p.surface_id);
-            seat_send_pointer_button(sess->state, p.time_ms, p.button, p.button_state);
+            seat_send_pointer_button(sess->state, p.surface_id, p.time_ms, p.button,
+                                     p.button_state);
             break;
         case XWM_PTR_AXIS:
-            seat_send_pointer_axis(sess->state, p.time_ms, p.button, (wl_fixed_t)p.x);
+            seat_send_pointer_axis(sess->state, p.surface_id, p.time_ms, p.button, (wl_fixed_t)p.x);
             break;
         default:
             break;

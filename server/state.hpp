@@ -52,6 +52,11 @@ struct xwm_state {
     struct wl_resource     *pointer_focus = nullptr;
     struct wl_listener      pointer_focus_listener;
     uint32_t                mods_depressed = 0, mods_latched = 0, mods_locked = 0, mods_group = 0;
+    std::vector<uint32_t>   keys_down;    // held keys (evdev codes), reported in enter
+    std::vector<uint32_t>   buttons_down; // held buttons: an implicit pointer grab
+    wl_fixed_t              pointer_x = 0, pointer_y = 0; // last position, focus-surface coords
+    uint32_t                grab_pending_surface = 0;     // enter deferred by the grab
+    wl_fixed_t              grab_pending_x = 0, grab_pending_y = 0;
     struct wl_list          output_resources;        // every bound wl_output (resource links)
     xwm_output_info         output;                  // what they advertise
     struct wl_list          keyboard_resources;      // every wl_keyboard (resource links)
