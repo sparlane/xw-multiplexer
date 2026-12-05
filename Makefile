@@ -206,6 +206,9 @@ tests/test_positioner: tests/test_positioner.cpp server/positioner.cpp server/po
 tests/test_popup: tests/test_popup.cpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_popup.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
+tests/test_input_region: tests/test_input_region.cpp common/wire.hpp tests/xdg-shell-client.o
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_input_region.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
+
 tests/test_seat_clients: tests/test_seat_clients.cpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_seat_clients.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
@@ -214,7 +217,7 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_viewer_multi tests/test_input tests/test_pointer \
              tests/test_slow_viewer tests/test_clipboard_large \
              tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
-             tests/test_primary_env tests/test_seat_clients tests/test_popup \
+             tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region \
              tests/test_positioner
 
 # Both sockets live in $XDG_RUNTIME_DIR; libwayland refuses to start without it.
@@ -233,6 +236,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_primary_env     output size/scale and keymap follow the primary viewer
 #  test_seat_clients    keyboard/pointer events reach the focused surface's client
 #  test_popup           popup placement, reposition and viewer positions
+#  test_input_region    input regions reach viewers in image coordinates
 #  test_viewer_conn     viewer-side reader unit test (no server)
 #  test_frame_codec     FRAME encode/decode unit test (no server)
 #  test_positioner      xdg_positioner placement unit test (no server)
@@ -268,7 +272,7 @@ clean:
 	      tests/test_slow_viewer \
 	      tests/test_clipboard_large \
 	      tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
-	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_positioner \
+	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region tests/test_positioner \
 	      tests/xdg-shell-client.o \
 	      $(GEN_C) $(GEN_H) \
 	      *.d server/*.d viewer/*.d common/*.d common/*.o
@@ -309,7 +313,7 @@ tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I.
-	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
+	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
 
 SCAN_DIR := .scan-build
 
