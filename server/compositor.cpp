@@ -2,6 +2,7 @@
 #include "state.hpp"
 #include "session.hpp"
 #include "output.hpp"
+#include "xdg_shell.hpp"
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
 #include <algorithm>
@@ -268,6 +269,7 @@ void surface_resource_destroy(wl_resource *res)
     if (!d) return;
 
     std::cout << "compositor: surface_destroy role=" << d->role << " id=" << d->id << std::endl;
+    if (d->xdg_surface_res) xdg_shell_surface_destroyed(d->xdg_surface_res);
 
     if (d->state) {
         // Only send SURFACE_DEL if still announced — popup cleanup in

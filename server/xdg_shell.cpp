@@ -132,7 +132,7 @@ static void toplevel_send_full_configure(xwm_state *state, xdg_toplevel_data *d,
     d->cfg_width     = width;
     d->cfg_height    = height;
     d->cfg_states    = states;
-    xdg_surface_send_configure(d->xdg_surface_res, xwm_next_serial(state));
+    if (d->xdg_surface_res) xdg_surface_send_configure(d->xdg_surface_res, xwm_next_serial(state));
 }
 
 static void toplevel_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -140,8 +140,10 @@ static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 {
     auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    auto *sd   = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
-    auto *surf = surface_data_from_resource(sd->surface_res);
+    auto *sd   = d->xdg_surface_res
+                     ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                     : nullptr;
+    auto *surf = sd && sd->surface_res ? surface_data_from_resource(sd->surface_res) : nullptr;
     if (surf) {
         surf->title = title;
         session_surface_set_title(surf->state, surf->id, title);
@@ -151,8 +153,10 @@ static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
 {
     auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    auto *sd   = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
-    auto *surf = surface_data_from_resource(sd->surface_res);
+    auto *sd   = d->xdg_surface_res
+                     ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                     : nullptr;
+    auto *surf = sd && sd->surface_res ? surface_data_from_resource(sd->surface_res) : nullptr;
     if (surf) {
         surf->app_id = app_id;
         session_surface_set_app_id(surf->state, surf->id, app_id);
@@ -167,7 +171,8 @@ static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,
 static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t height,
                                     uint32_t states)
 {
-    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    if (!d->xdg_surface_res) return;
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
     if (!sd || !sd->state) return;
     std::vector<uint32_t> st;
@@ -179,6 +184,7 @@ static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t hei
 static void broadcast_surface_move(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->surface_res) return;
     if (!sd || !sd->state) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (!surf) return;
@@ -188,6 +194,7 @@ static void broadcast_surface_move(wl_resource *xdg_surface_res)
 static void broadcast_surface_resize(wl_resource *xdg_surface_res, uint32_t edges)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->surface_res) return;
     if (!sd || !sd->state) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (!surf) return;
@@ -197,6 +204,7 @@ static void broadcast_surface_resize(wl_resource *xdg_surface_res, uint32_t edge
 static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->surface_res) return;
     if (!sd || !sd->state) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (!surf) return;
@@ -216,6 +224,7 @@ static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surfa
 static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->surface_res) return;
     if (!sd || !sd->state) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (!surf) return;
@@ -276,7 +285,12 @@ static void toplevel_set_minimized(wl_client *, wl_resource *) {}
 
 static void toplevel_resource_destroy(wl_resource *res)
 {
-    delete (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    if (d->xdg_surface_res) {
+        auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+        if (sd && sd->toplevel_res == res) sd->toplevel_res = nullptr;
+    }
+    delete d;
 }
 
 static const struct xdg_toplevel_interface toplevel_implementation = {
@@ -318,35 +332,43 @@ static void popup_reposition(wl_client *, wl_resource *res, wl_resource * /*posi
                              uint32_t token)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
+    if (!d->xdg_surface_res) return; // its xdg_surface is gone: inert
     // Acknowledge the reposition request
     if (wl_resource_get_version(res) >= 3) xdg_popup_send_repositioned(res, token);
     uint32_t serial = xwm_next_serial(d->state);
     xdg_surface_send_configure(d->xdg_surface_res, serial);
 }
 
+// Unlink a popup from its xdg_surface: when either is destroyed, whichever
+// goes first (a disconnecting client's objects are destroyed in id order, so
+// the xdg_surface usually goes first).
+static void popup_detach(xdg_popup_data *d)
+{
+    if (!d || !d->xdg_surface_res) return;
+    auto *xdg_d        = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+    d->xdg_surface_res = nullptr;
+    if (!xdg_d) return;
+    xdg_d->popup_res = nullptr;
+    // GTK4 (and other toolkits) keep the wl_surface alive after popup
+    // dismissal, only destroying it much later (or reusing it).  We must
+    // remove the subsurface from the viewer's scene graph now — waiting
+    // for wl_surface.destroy would leave a ghost popup on screen.
+    if (xdg_d->surface_res && d->state) {
+        auto *surf = surface_data_from_resource(xdg_d->surface_res);
+        if (surf && surf->announced) {
+            session_surface_removed(d->state, surf->id);
+            // Reset so the surface can be re-announced if reused as a new popup
+            surf->announced = false;
+            surf->role      = XWM_SURFACE_ROLE_NONE;
+        }
+    }
+}
+
 static void popup_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
     std::cout << "xdg_popup: resource destroyed" << std::endl;
-    if (d && d->xdg_surface_res) {
-        auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
-        if (xdg_d) {
-            xdg_d->popup_res = nullptr;
-            // GTK4 (and other toolkits) keep the wl_surface alive after popup
-            // dismissal, only destroying it much later (or reusing it).  We must
-            // remove the subsurface from the viewer's scene graph now — waiting
-            // for wl_surface.destroy would leave a ghost popup on screen.
-            if (xdg_d->surface_res && d->state) {
-                auto *surf = surface_data_from_resource(xdg_d->surface_res);
-                if (surf && surf->announced) {
-                    session_surface_removed(d->state, surf->id);
-                    // Reset so the surface can be re-announced if reused as a new popup
-                    surf->announced = false;
-                    surf->role      = XWM_SURFACE_ROLE_NONE;
-                }
-            }
-        }
-    }
+    popup_detach(d);
     free(d);
 }
 
@@ -607,7 +629,7 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
             surf_d->popup_y = py;
             if (parent) {
                 auto *parent_xdg = (xdg_surface_data *)wl_resource_get_user_data(parent);
-                if (parent_xdg) {
+                if (parent_xdg && parent_xdg->surface_res) {
                     auto *parent_surf_d  = surface_data_from_resource(parent_xdg->surface_res);
                     surf_d->popup_parent = parent_surf_d ? parent_surf_d->id : 0;
                     // The positioner gives position in parent surface coordinates, but
@@ -664,7 +686,24 @@ static void xdg_surface_ack_configure(wl_client *, wl_resource * /*res*/, uint32
 static void xdg_surface_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
+    // Its role object or wl_surface may outlive it (destruction order on
+    // disconnect, or a misbehaving client): leave them no dangling pointer.
+    if (d->popup_res) popup_detach((xdg_popup_data *)wl_resource_get_user_data(d->popup_res));
+    if (d->toplevel_res) {
+        auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(d->toplevel_res);
+        if (td) td->xdg_surface_res = nullptr;
+    }
+    if (d->surface_res) {
+        auto *surf = surface_data_from_resource(d->surface_res);
+        if (surf && surf->xdg_surface_res == res) surf->xdg_surface_res = nullptr;
+    }
     free(d);
+}
+
+void xdg_shell_surface_destroyed(wl_resource *xdg_surface_res)
+{
+    auto *d = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (d) d->surface_res = nullptr;
 }
 
 static const struct xdg_surface_interface xdg_surface_implementation = {
