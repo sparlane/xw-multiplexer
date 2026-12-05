@@ -41,6 +41,8 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_VIEWER_KEYMAP        = 0x32, // viewer→server: the real keyboard's keymap + repeat
     XWM_MSG_POPUP_PLACED         = 0x33, // viewer→server: where the real compositor put a popup
     XWM_MSG_POPUP_DONE           = 0x34, // viewer→server: the real compositor dismissed a popup
+    XWM_MSG_RUN                  = 0x35, // viewer→server: start a program in the session
+    XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -80,7 +82,8 @@ enum xwm_encoding : uint32_t {
 //   6: SURFACE_INPUT_REGION
 //   7: POPUP_PLACE / POPUP_PLACED / POPUP_DONE (popups placed by the
 //      primary viewer's real compositor)
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 7;
+//   8: RUN / RUN_RESULT (the server starts a program in the session)
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 8;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -191,6 +194,32 @@ struct __attribute__((packed)) xwm_popup_done {
 // configures for the old placement are ignored.
 struct __attribute__((packed)) xwm_popup_abandon {
     uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_RUN (viewer→server): start a program as an app of the session.
+// The header is followed by `argc` NUL-terminated strings (the program,
+// searched in the server's PATH, then its arguments) filling the rest of
+// the payload exactly.  The server runs it in its own environment (working
+// directory, namespaces, environment variables) with WAYLAND_DISPLAY set to
+// the session, DISPLAY and WAYLAND_SOCKET removed, toolkits asked for their
+// Wayland backend, stdin from /dev/null and in a new session (setsid).  It
+// always answers with XWM_MSG_RUN_RESULT carrying the same token.  Only a
+// peer with the server's uid may run programs, and `xw-server --no-run`
+// refuses every request (EPERM).
+// ---------------------------------------------------------------------------
+static constexpr uint32_t XWM_RUN_MAX_ARGC  = 4096;
+static constexpr uint32_t XWM_RUN_MAX_BYTES = 256 * 1024; // whole payload
+
+struct __attribute__((packed)) xwm_run {
+    uint32_t token; // echoed in RUN_RESULT
+    uint32_t argc;  // >= 1; argv[0] must not be empty
+};
+
+struct __attribute__((packed)) xwm_run_result {
+    uint32_t token;
+    int32_t  pid;   // the program's pid, or 0 on failure
+    int32_t  error; // 0, or an errno value (EINVAL: malformed request)
 };
 
 // ---------------------------------------------------------------------------

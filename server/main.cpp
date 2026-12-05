@@ -28,8 +28,16 @@ static void               on_terminate(int)
 int main(int argc, char *argv[])
 {
     const char *socket_name = nullptr;
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) socket_name = argv[++i];
+    bool        allow_run   = true;
+    // Options taking a value consume the following argument; unknown
+    // arguments are ignored.
+    int i = 1;
+    while (i < argc) {
+        const char *opt = argv[i++];
+        if (strcmp(opt, "--socket") == 0 && i < argc)
+            socket_name = argv[i++];
+        else if (strcmp(opt, "--no-run") == 0)
+            allow_run = false;
     }
 
     auto *display = wl_display_create();
@@ -38,8 +46,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    auto *state    = new xwm_state{};
-    state->display = display;
+    auto *state      = new xwm_state{};
+    state->display   = display;
+    state->allow_run = allow_run;
 
     const char *socket =
         socket_name ? (wl_display_add_socket(display, socket_name) == 0 ? socket_name : nullptr)
@@ -91,8 +100,9 @@ int main(int argc, char *argv[])
     // Ignore SIGPIPE so write() to a closed viewer fd returns EPIPE instead of
     // killing the server.
     signal(SIGPIPE, SIG_IGN);
-    // Reap child processes launched via "xw-server -- <app>"
-    signal(SIGCHLD, SIG_DFL);
+    // Programs started for viewers (XWM_MSG_RUN) are reaped by the kernel;
+    // runner_spawn restores the default for them.
+    signal(SIGCHLD, SIG_IGN);
     // Clean shutdown on SIGTERM/SIGINT: wl_display_run() returns, cleanup runs,
     // and LSan can check for leaks at exit.
     g_display_sig = display;
