@@ -22,6 +22,7 @@
  *     wl_surface is committed later.
  *  6. A reactive popup is re-placed (and reconfigured) when the output
  *     shrinks; a non-reactive one isn't.
+ *  6b. xdg_popup.grab with a serial the app was never sent: popup_done.
  *  7. Protocol errors (separate connections): get_popup with a positioner
  *     without an anchor rect (xdg_wm_base.invalid_positioner), a popup that
  *     is its own parent (invalid_popup_parent), and a zero-sized
@@ -72,6 +73,7 @@ struct Conn {
     wl_shm        *shm        = nullptr;
     xdg_wm_base   *wm_base    = nullptr;
     wl_output     *output     = nullptr;
+    wl_seat       *seat       = nullptr;
     int32_t        mode_w = 0, mode_h = 0;
 };
 
@@ -84,7 +86,8 @@ struct Popup {
     int32_t      x = 0, y = 0, w = 0, h = 0;
     uint32_t     repositioned     = 0; // last token
     bool         got_repositioned = false;
-    uint32_t     id               = 0; // as the viewer knows it
+    bool         done             = false; // popup_done received
+    uint32_t     id               = 0;     // as the viewer knows it
 };
 
 static void ping(void *, xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
@@ -114,6 +117,8 @@ static void reg_global(void *d, wl_registry *r, uint32_t name, const char *iface
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
         c->wm_base = (xdg_wm_base *)wl_registry_bind(r, name, &xdg_wm_base_interface, 3);
         xdg_wm_base_add_listener(c->wm_base, &wm_listener, nullptr);
+    } else if (!strcmp(iface, wl_seat_interface.name) && !c->seat) {
+        c->seat = (wl_seat *)wl_registry_bind(r, name, &wl_seat_interface, 1);
     } else if (!strcmp(iface, wl_output_interface.name) && !c->output) {
         c->output = (wl_output *)wl_registry_bind(r, name, &wl_output_interface, 2);
         wl_output_add_listener(c->output, &out_listener, c);
@@ -190,7 +195,7 @@ static void pop_configure(void *d, xdg_popup *, int32_t x, int32_t y, int32_t w,
     auto *p = (Popup *)d;
     p->x = x, p->y = y, p->w = w, p->h = h;
 }
-static void pop_done(void *, xdg_popup *) {}
+static void pop_done(void *d, xdg_popup *) { ((Popup *)d)->done = true; }
 static void pop_repositioned(void *d, xdg_popup *, uint32_t token)
 {
     ((Popup *)d)->repositioned     = token;
@@ -519,6 +524,25 @@ int main(int argc, char **argv)
     xdg_positioner_destroy(pa2);
     xdg_positioner_destroy(pb);
     wl_display_roundtrip(app.dpy);
+
+    // ---- 6b. xdg_popup.grab with a serial the app wasn't sent is denied:
+    // the popup is dismissed at once
+    {
+        Popup           g;
+        xdg_positioner *pg = menu_positioner(20, 30, 30, 20, BL, BR, 0);
+        g.surf             = wl_compositor_create_surface(app.compositor);
+        g.xs               = xdg_wm_base_get_xdg_surface(app.wm_base, g.surf);
+        xdg_surface_add_listener(g.xs, &pop_xs_listener, &g);
+        g.popup = xdg_surface_get_popup(g.xs, txs, pg);
+        xdg_popup_add_listener(g.popup, &pop_listener, &g);
+        xdg_popup_grab(g.popup, app.seat, 987654);
+        wl_surface_commit(g.surf);
+        CHECK(wait_for([&] { return g.done; }), "step 6b: denied grab didn't dismiss the popup");
+        xdg_popup_destroy(g.popup);
+        xdg_surface_destroy(g.xs);
+        wl_surface_destroy(g.surf);
+        xdg_positioner_destroy(pg);
+    }
 
     // ---- 7. protocol errors
     expect_protocol_error(

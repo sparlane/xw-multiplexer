@@ -1,4 +1,5 @@
 #include "data_device.hpp"
+#include "seat.hpp"
 #include "state.hpp"
 #include "session.hpp"
 #include <wayland-server.h>
@@ -137,16 +138,21 @@ static const struct wl_data_offer_interface data_offer_impl = {
 // ---------------------------------------------------------------------------
 // wl_data_device implementation
 // ---------------------------------------------------------------------------
-static void dd_start_drag(wl_client *, wl_resource *, wl_resource *source_res,
-                          wl_resource * /*origin*/, wl_resource * /*icon*/, uint32_t /*serial*/)
+static void dd_start_drag(wl_client *client, wl_resource *, wl_resource             *source_res,
+                          wl_resource * /*origin*/, wl_resource * /*icon*/, uint32_t serial)
 {
     if (!source_res) return;
     auto *src = (xwm_data_source *)wl_resource_get_user_data(source_res);
     if (!src) return;
 
     struct xwm_state *state = src->state;
-    src->is_drag            = true;
-    state->dnd_source       = source_res;
+    // A drag starts from a held button press; otherwise it's refused.
+    if (!seat_grab_serial_ok(state, client, serial)) {
+        wl_data_source_send_cancelled(source_res);
+        return;
+    }
+    src->is_drag      = true;
+    state->dnd_source = source_res;
 
     // Forward to viewer: DND_START with MIME list + actions
     auto              payload = build_sel_offer_payload(src->mimes);
@@ -161,12 +167,19 @@ static void dd_start_drag(wl_client *, wl_resource *, wl_resource *source_res,
     session_send_dnd_start(state, out);
 }
 
-static void dd_set_selection(wl_client *, wl_resource *device_res, wl_resource *source_res,
-                             uint32_t /*serial*/)
+static void dd_set_selection(wl_client *client, wl_resource *device_res, wl_resource *source_res,
+                             uint32_t serial)
 {
     auto *dd = (xwm_data_device *)wl_resource_get_user_data(device_res);
     if (!dd) return;
     struct xwm_state *state = dd->state;
+    // Only the keyboard-focused client, or one using the serial of a recent
+    // input event it was sent: a background app can't take the clipboard.
+    bool focused = state->keyboard_focus && wl_resource_get_client(state->keyboard_focus) == client;
+    if (!focused && !seat_input_serial_ok(state, client, serial)) {
+        if (source_res) wl_data_source_send_cancelled(source_res);
+        return;
+    }
 
     // Update current selection source
     state->sel_source = source_res;

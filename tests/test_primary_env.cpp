@@ -27,7 +27,8 @@
  * 14. NO_KEYMAP from the primary viewer: apps fall back to the built-in (us).
  * 15. A scale-2 cursor surface: CURSOR carries buffer scale 2 and the
  *     logical hotspot; committing scale 1 without a new buffer resends it
- *     at scale 1.
+ *     at scale 1.  set_cursor needs the latest enter's serial: one with
+ *     another serial is ignored.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_env <viewer-socket-path>
  */
@@ -157,6 +158,26 @@ static void kb_keymap(void *, wl_keyboard *, uint32_t format, int32_t fd, uint32
     }
     close(fd);
 }
+// wl_pointer: only the enter serial matters (set_cursor needs it)
+static uint32_t ptr_enter_serial = 0;
+static int      ptr_enters       = 0;
+static void     p_enter(void *, wl_pointer *, uint32_t serial, wl_surface *, wl_fixed_t, wl_fixed_t)
+{
+    ptr_enter_serial = serial;
+    ptr_enters++;
+}
+static void p_leave(void *, wl_pointer *, uint32_t, wl_surface *) {}
+static void p_motion(void *, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t) {}
+static void p_button(void *, wl_pointer *, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+static void p_frame(void *, wl_pointer *) {}
+static void p_axis_source(void *, wl_pointer *, uint32_t) {}
+static void p_axis_stop(void *, wl_pointer *, uint32_t, uint32_t) {}
+static void p_axis_discrete(void *, wl_pointer *, uint32_t, int32_t) {}
+static const wl_pointer_listener p_listener = {p_enter,       p_leave,     p_motion,
+                                               p_button,      p_axis,      p_frame,
+                                               p_axis_source, p_axis_stop, p_axis_discrete};
+
 static void kb_enter(void *, wl_keyboard *, uint32_t, wl_surface *, wl_array *) {}
 static void kb_leave(void *, wl_keyboard *, uint32_t, wl_surface *) {}
 static void kb_key(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t state)
@@ -547,9 +568,20 @@ int main(int argc, char **argv)
     // logical hotspot, so the viewer can show it at its logical size
     {
         wl_pointer *ptr = wl_seat_get_pointer(seat);
-        const int   CW = 32, CH = 32;
-        size_t      csize = (size_t)CW * CH * 4;
-        int         cfd   = memfd_create("test-cursor", MFD_CLOEXEC);
+        wl_pointer_add_listener(ptr, &p_listener, nullptr);
+        // The pointer enters the app's surface (set_cursor needs that enter's
+        // serial and pointer focus).
+        {
+            xwm_input_ptr pe{};
+            pe.surface_id = a.last.surface_id;
+            pe.event_type = XWM_PTR_ENTER;
+            pe.x = pe.y = wl_fixed_from_int(3);
+            xwm_send(a.fd, XWM_MSG_INPUT_PTR, &pe, sizeof(pe));
+        }
+        CHECK(wait_for([] { return ptr_enters > 0; }), "step 15: no pointer enter");
+        const int CW = 32, CH = 32;
+        size_t    csize = (size_t)CW * CH * 4;
+        int       cfd   = memfd_create("test-cursor", MFD_CLOEXEC);
         CHECK(cfd >= 0 && ftruncate(cfd, (off_t)csize) == 0, "step 15: cursor buffer");
         wl_shm_pool *cpool = wl_shm_create_pool(shm, cfd, (int32_t)csize);
         wl_buffer   *cbuf =
@@ -559,11 +591,19 @@ int main(int argc, char **argv)
         close(cfd);
         viewer_drain(a);
         int before = a.cursors;
-        wl_pointer_set_cursor(ptr, 0, csurf, 4, 6);
+        // A serial that isn't the latest enter's is ignored: committing the
+        // cursor's content then sends no CURSOR.
+        wl_pointer_set_cursor(ptr, ptr_enter_serial + 1000, csurf, 4, 6);
         wl_surface_set_buffer_scale(csurf, 2);
         wl_surface_attach(csurf, cbuf, 0, 0);
         wl_surface_damage_buffer(csurf, 0, 0, CW, CH);
         wl_surface_commit(csurf);
+        wl_display_roundtrip(dpy);
+        usleep(200 * 1000);
+        viewer_drain(a);
+        CHECK(a.cursors == before, "step 15: set_cursor with a wrong serial was applied");
+        // The enter's serial: the (already committed) cursor is sent.
+        wl_pointer_set_cursor(ptr, ptr_enter_serial, csurf, 4, 6);
         wl_display_roundtrip(dpy);
         long cuntil = now_ms() + 2000;
         while (now_ms() < cuntil && !(a.cursors > before && a.cursor.width == 32)) {
@@ -588,7 +628,7 @@ int main(int argc, char **argv)
         }
         CHECK(a.cursors > before && a.cursor.scale == 1 && a.cursor.width == 32,
               "step 15: scale change without a buffer not sent (CURSOR scale %u)", a.cursor.scale);
-        wl_pointer_set_cursor(ptr, 0, nullptr, 0, 0);
+        wl_pointer_set_cursor(ptr, ptr_enter_serial, nullptr, 0, 0);
         wl_surface_destroy(csurf);
         wl_buffer_destroy(cbuf);
         wl_pointer_release(ptr);

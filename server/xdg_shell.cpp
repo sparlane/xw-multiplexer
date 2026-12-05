@@ -273,18 +273,27 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surfa
     xdg_d->configured = true;
 }
 
-static void toplevel_move(wl_client *, wl_resource *res, wl_resource *, uint32_t /*serial*/)
+static void toplevel_move(wl_client *client, wl_resource *res, wl_resource *, uint32_t serial)
 {
-    auto *d   = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    // Must follow a button press that is still held (an implicit grab).
+    if (!sd || !sd->state || !seat_grab_serial_ok(sd->state, client, serial)) return;
     d->moving = true;
     send_toplevel_configure(res, 0, 0, 0);
     if (d->xdg_surface_res) broadcast_surface_move(d->xdg_surface_res);
 }
 
-static void toplevel_resize(wl_client *, wl_resource *res, wl_resource *, uint32_t /*serial*/,
+static void toplevel_resize(wl_client *client, wl_resource *res, wl_resource *, uint32_t serial,
                             uint32_t edges)
 {
-    auto *d         = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    if (!sd || !sd->state || !seat_grab_serial_ok(sd->state, client, serial)) return;
     d->resizing     = true;
     d->resize_edges = edges;
     send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_RESIZING);
@@ -351,10 +360,14 @@ struct xdg_popup_data {
 
 static void popup_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
-static void popup_grab(wl_client *, wl_resource *, wl_resource * /*seat*/, uint32_t /*serial*/)
+static void popup_grab(wl_client *client, wl_resource *res, wl_resource * /*seat*/, uint32_t serial)
 {
-    // Grab is tracked implicitly via xdg_surface_data::popup_res.
-    // xdg_shell_dismiss_popups handles dismissal for both grabbed and ungrabbed popups.
+    // The grab itself is implicit: xdg_shell_dismiss_popups handles
+    // dismissal for both grabbed and ungrabbed popups.  But it must follow
+    // user input; a denied grab dismisses the popup at once (xdg_popup.grab).
+    auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
+    if (d && d->state && !seat_input_serial_ok(d->state, client, serial))
+        xdg_popup_send_popup_done(res);
 }
 
 static bool popup_take_positioner(wl_resource *popup_res, wl_resource *positioner);

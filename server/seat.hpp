@@ -30,6 +30,18 @@ void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint
 // The primary viewer changed: release keys and buttons held through the old
 // one and drop pointer focus.
 void seat_release_all(struct xwm_state *state);
+
+// Serial checks for requests that must follow user input.  A client can only
+// use serials it was sent, for the right kind of event:
+//  - cursor: the latest wl_pointer.enter sent to `client`, which has pointer
+//    focus (wl_pointer.set_cursor);
+//  - grab: a button press sent to `client` while a button is still held
+//    (xdg_toplevel.move/resize, wl_data_device.start_drag);
+//  - input: any recent key, button or enter sent to `client` (xdg_popup.grab,
+//    wl_data_device.set_selection).
+bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
+bool seat_grab_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
+bool seat_input_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
 // Move keyboard focus (nullptr = none): leave to the old client's keyboards,
 // enter + current modifiers to the new one's.
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface);
