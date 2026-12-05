@@ -31,3 +31,4 @@ tests/test_input_region
 tests/test_hostile_client
 tests/test_subsurface
 tests/test_clipboard_limit
+tests/test_viewer_uid
