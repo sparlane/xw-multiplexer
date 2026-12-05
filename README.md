@@ -33,8 +33,9 @@ multi-viewer** sessions for native Wayland apps.
   over a separate Unix socket.
 - **`xw-view`** connects to that socket and shows each app window as a real window in your
   compositor, forwarding keyboard and pointer input back. Several viewers can attach to one session.
-  The most recently active viewer is the primary one: its input reaches the apps, and the session
-  follows its screen size, scale and keyboard layout.
+  One viewer is primary: the first to attach, then whichever you last typed in or moved the
+  pointer into. Its input reaches the apps, and the session follows its screen size, scale and
+  keyboard layout.
 
 Updates are sent as damaged rectangles (zlib-compressed when worthwhile), and a slow viewer never
 stalls the apps or the other viewers.
@@ -55,17 +56,19 @@ make check      # runs the test suite (needs XDG_RUNTIME_DIR)
 
 ## Usage
 
-Start a session (the name is the Wayland socket apps will use):
+Start a session (the name is the Wayland socket apps will use). Start it detached from your
+terminal, as a user service or with `setsid`, so closing the terminal or logging out of a desktop
+session doesn't end it (a plain `&` job is killed with the terminal):
 
 ```sh
-./xw-server --socket work &
+systemd-run --user --unit=xw-work "$PWD/xw-server" --socket work   # or: setsid -f ./xw-server --socket work
 ```
 
-Run apps in it:
+Run apps in it, detached the same way:
 
 ```sh
-WAYLAND_DISPLAY=work gnome-text-editor &
-WAYLAND_DISPLAY=work foot &
+WAYLAND_DISPLAY=work setsid -f gnome-text-editor
+WAYLAND_DISPLAY=work setsid -f foot
 ```
 
 Attach a viewer from your desktop. The viewer socket is `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`:
@@ -83,7 +86,7 @@ Viewer options:
 |--------|---------|
 | `--server PATH` | Viewer socket to connect to (default `$XDG_RUNTIME_DIR/xwm-wayland-0.viewer.sock`) |
 | `--list` | Print the viewer sockets of running sessions and exit |
-| `--filter TEXT` | Only show windows whose title or app-id contains `TEXT` (case-insensitive) |
+| `--filter TEXT` | Show a window once its title or app-id contains `TEXT` (ASCII case-insensitive); a window that's already shown stays shown |
 | `--surface ID` | Only show the window with this surface id (repeatable) |
 
 The viewer also opens a small window listing the session's windows, where each one can be shown or

@@ -11,7 +11,27 @@
 #include <cstdio>
 #include <unistd.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <string>
 #include <vector>
+
+// Is the session behind viewer socket `sock` ("xwm-<name>.viewer.sock")
+// still running?  A crashed server leaves its socket file behind, but
+// libwayland holds an flock on "<name>.lock" for as long as the server lives.
+static bool session_running(const char *rt, const char *sock)
+{
+    std::string name(sock + 4);
+    size_t      end = name.rfind(".viewer.sock");
+    if (end == std::string::npos) return false;
+    name.resize(end);
+    std::string lock = std::string(rt) + "/" + name + ".lock";
+    int         fd   = open(lock.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool held = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    close(fd); // also drops our lock, if we got it
+    return held;
+}
 
 int main(int argc, char *argv[])
 {
@@ -53,7 +73,8 @@ int main(int argc, char *argv[])
             struct dirent *e;
             bool           found = false;
             while ((e = readdir(d))) {
-                if (strncmp(e->d_name, "xwm-", 4) == 0 && strstr(e->d_name, ".viewer.sock")) {
+                if (strncmp(e->d_name, "xwm-", 4) == 0 && strstr(e->d_name, ".viewer.sock") &&
+                    session_running(rt, e->d_name)) {
                     std::cout << rt << "/" << e->d_name << "\n";
                     found = true;
                 }
