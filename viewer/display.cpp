@@ -152,6 +152,12 @@ static void output_mode(void *data, struct wl_output *, uint32_t flags, int32_t 
     o->width       = w;
     o->height      = h;
     o->refresh_mhz = refresh;
+    // Version 1 has no done event (or scale): the current mode is all we get.
+    if (wl_output_get_version(o->output) < WL_OUTPUT_DONE_SINCE_VERSION) {
+        o->done = true;
+        if (!o->impl->current_output || o->impl->current_output == o)
+            display_report_output(o->impl);
+    }
 }
 static void output_done(void *data, struct wl_output *)
 {
@@ -182,16 +188,52 @@ static ViewerOutput *find_output(ViewerDisplayImpl *impl, struct wl_output *wo)
     return nullptr;
 }
 
-// Viewer windows: follow the output they are on.
+static bool output_has_window(ViewerDisplayImpl *impl, const ViewerOutput *o)
+{
+    for (auto &[id, vs] : impl->surfaces) {
+        if (vs->hidden) continue;
+        for (auto *on : vs->on_outputs)
+            if (on == o) return true;
+    }
+    return false;
+}
+
+// Called when windows leave outputs (or go away): if the output we follow
+// no longer has any of our windows, follow one that does.  With no windows
+// anywhere, keep following the last one.
+static void reselect_output(ViewerDisplayImpl *impl)
+{
+    if (impl->current_output && output_has_window(impl, impl->current_output)) return;
+    for (auto &[id, vs] : impl->surfaces) {
+        if (vs->hidden || vs->on_outputs.empty()) continue;
+        impl->current_output = vs->on_outputs.back();
+        display_report_output(impl);
+        return;
+    }
+}
+
+// Viewer windows: follow the output they most recently entered.
 static void vs_surface_enter(void *data, struct wl_surface *, struct wl_output *wo)
 {
-    auto *impl = (ViewerDisplayImpl *)data;
+    auto *vs   = (ViewerSurface *)data;
+    auto *impl = vs->impl;
     if (ViewerOutput *o = find_output(impl, wo)) {
+        if (std::find(vs->on_outputs.begin(), vs->on_outputs.end(), o) == vs->on_outputs.end())
+            vs->on_outputs.push_back(o);
         impl->current_output = o;
         display_report_output(impl);
     }
 }
-static void vs_surface_leave(void *, struct wl_surface *, struct wl_output *) {}
+static void vs_surface_leave(void *data, struct wl_surface *, struct wl_output *wo)
+{
+    auto *vs   = (ViewerSurface *)data;
+    auto *impl = vs->impl;
+    if (ViewerOutput *o = find_output(impl, wo)) {
+        vs->on_outputs.erase(std::remove(vs->on_outputs.begin(), vs->on_outputs.end(), o),
+                             vs->on_outputs.end());
+        reselect_output(impl);
+    }
+}
 static const struct wl_surface_listener vs_surface_listener = {
     .enter                      = vs_surface_enter,
     .leave                      = vs_surface_leave,
@@ -221,7 +263,7 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         impl->data_device_manager = (wl_data_device_manager *)wl_registry_bind(
             reg, name, &wl_data_device_manager_interface, version < 3 ? version : 3);
-    } else if (strcmp(iface, wl_output_interface.name) == 0 && version >= 2) {
+    } else if (strcmp(iface, wl_output_interface.name) == 0) {
         auto *o   = new ViewerOutput{};
         o->name   = name;
         o->impl   = impl;
@@ -238,7 +280,13 @@ static void registry_global_remove(void *data, struct wl_registry *, uint32_t na
         if ((*it)->name != name) continue;
         ViewerOutput *o = *it;
         impl->outputs.erase(it);
-        if (impl->current_output == o) impl->current_output = nullptr;
+        for (auto &[id, vs] : impl->surfaces)
+            vs->on_outputs.erase(std::remove(vs->on_outputs.begin(), vs->on_outputs.end(), o),
+                                 vs->on_outputs.end());
+        if (impl->current_output == o) {
+            impl->current_output = nullptr;
+            reselect_output(impl);
+        }
         if (wl_output_get_version(o->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
             wl_output_release(o->output);
         else
@@ -459,7 +507,7 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
     vs->has_pending_config = false;
 
     vs->wl_surf = wl_compositor_create_surface(impl->compositor);
-    wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, impl);
+    wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, vs);
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
 
@@ -482,6 +530,8 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
 
 static void vs_destroy(ViewerSurface *vs)
 {
+    vs->on_outputs.clear();
+    if (vs->impl) reselect_output(vs->impl);
     if (vs->buffer) wl_buffer_destroy(vs->buffer);
     if (vs->shm_pool) wl_shm_pool_destroy(vs->shm_pool);
     if (vs->shm_data) munmap(vs->shm_data, vs->shm_size);
@@ -601,6 +651,8 @@ void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs)
 {
     if (vs->hidden) return;
     vs->hidden = true;
+    vs->on_outputs.clear();
+    reselect_output(impl);
     impl->wl_to_xwm_id.erase(vs->wl_surf);
     if (vs->toplevel) {
         xdg_toplevel_destroy(vs->toplevel);
@@ -628,11 +680,18 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
         size_t needed = (size_t)vs->width * vs->height * 4;
         if (needed != vs->shm_size || !vs->shm_data) vs_alloc_shm(impl, vs, vs->width, vs->height);
     }
-    // Restore the surface's current pixels into the SHM buffer
+    // Restore the surface's current pixels (and their buffer scale, which
+    // may have changed while hidden) into the SHM buffer
     auto fb_it = impl->framebuffers.find(vs->id);
     if (fb_it != impl->framebuffers.end() && vs->shm_data) {
-        const auto &px = fb_it->second.pixels;
-        memcpy(vs->shm_data, px.data(), std::min(px.size(), vs->shm_size));
+        const auto &fb = fb_it->second;
+        memcpy(vs->shm_data, fb.pixels.data(), std::min(fb.pixels.size(), vs->shm_size));
+        uint32_t scale = fb.scale;
+        if (scale < 1 || fb.width % scale || fb.height % scale) scale = 1;
+        if (scale != vs->buffer_scale) {
+            wl_surface_set_buffer_scale(vs->wl_surf, (int32_t)scale);
+            vs->buffer_scale = scale;
+        }
     }
 
     // Recreate the xdg role on the existing wl_surface

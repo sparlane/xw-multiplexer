@@ -206,6 +206,7 @@ void picker_run(Picker *p, ViewerConnection *conn)
 {
     ViewerDisplayImpl *impl = p->impl;
     impl->conn              = conn;
+    display_report_output(impl); // properties arrived during display init
 
     p->loop         = g_main_loop_new(nullptr, FALSE);
     impl->main_loop = p->loop;
