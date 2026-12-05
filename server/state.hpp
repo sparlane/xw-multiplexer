@@ -39,14 +39,19 @@ struct xwm_output_info {
 };
 
 struct xwm_state {
-    struct wl_display      *display;
-    uint32_t                next_serial;
-    struct wl_list          surfaces; // xwm_surface_data::link
-    struct wl_global       *output_global;
-    struct wl_global       *seat_global;
-    struct wl_resource     *seat_resource;
-    struct wl_resource     *keyboard_resource;
-    struct wl_resource     *pointer_resource;
+    struct wl_display *display;
+    uint32_t           next_serial;
+    struct wl_list     surfaces; // xwm_surface_data::link
+    struct wl_global  *output_global;
+    struct wl_global  *seat_global;
+    struct wl_list     pointer_resources; // every wl_pointer (resource links)
+    // Input focus.  Events go to every wl_keyboard / wl_pointer of the focused
+    // surface's client; the listeners clear focus when the surface is destroyed.
+    struct wl_resource     *keyboard_focus = nullptr;
+    struct wl_listener      keyboard_focus_listener;
+    struct wl_resource     *pointer_focus = nullptr;
+    struct wl_listener      pointer_focus_listener;
+    uint32_t                mods_depressed = 0, mods_latched = 0, mods_locked = 0, mods_group = 0;
     struct wl_list          output_resources;        // every bound wl_output (resource links)
     xwm_output_info         output;                  // what they advertise
     struct wl_list          keyboard_resources;      // every wl_keyboard (resource links)

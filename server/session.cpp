@@ -920,7 +920,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
             seat_send_modifiers(sess->state, k.mods_depressed, k.mods_latched, k.mods_locked,
                                 k.group);
         else
-            seat_send_key(sess->state, k.time_ms, k.key, k.state);
+            seat_send_key(sess->state, k.surface_id, k.time_ms, k.key, k.state);
         break;
     }
 
