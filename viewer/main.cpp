@@ -1,4 +1,5 @@
 #include "connection.hpp"
+#include "picker.hpp"
 #include "../common/log.hpp"
 #include "display.hpp"
 #include "display_impl.hpp"
@@ -129,6 +130,9 @@ static int run_in_session(const char *server_path, char **cmd)
 
 int main(int argc, char *argv[])
 {
+    // Log lines appear as they happen even when stdout is a file or pipe.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+
     bool                  list_sessions  = false;
     bool                  real_popups    = false;
     const char           *server_path    = nullptr;
@@ -214,6 +218,7 @@ int main(int argc, char *argv[])
 
     if (run_cmd) return run_in_session(server_path, run_cmd);
 
+    picker_handle_signals();
     ViewerConnection conn;
     XWM_LOG_INFO << "xw-view: connecting to " << server_path << "\n";
     if (!conn.connect_unix(server_path)) {

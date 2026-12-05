@@ -202,6 +202,22 @@ static gboolean on_wl_fd(gint, GIOCondition, gpointer user_data)
 // ---------------------------------------------------------------------------
 // Public: run the event loop (blocks until quit)
 // ---------------------------------------------------------------------------
+static GMainLoop *running_loop = nullptr; // picker_run's loop while it runs
+
+static gboolean on_quit_signal(gpointer)
+{
+    if (running_loop) g_main_loop_quit(running_loop);
+    return G_SOURCE_CONTINUE;
+}
+
+void picker_handle_signals()
+{
+    // GLib turns the signal into a source of the default main context,
+    // dispatched once picker_run's loop runs (which it then ends).
+    g_unix_signal_add(SIGTERM, on_quit_signal, nullptr);
+    g_unix_signal_add(SIGINT, on_quit_signal, nullptr);
+}
+
 void picker_run(Picker *p, ViewerConnection *conn)
 {
     ViewerDisplayImpl *impl = p->impl;
@@ -214,25 +230,13 @@ void picker_run(Picker *p, ViewerConnection *conn)
     g_unix_fd_add(conn->fd(), G_IO_IN, on_server_fd, impl);
     g_unix_fd_add(wl_display_get_fd(impl->display), G_IO_IN, on_wl_fd, impl);
 
-    // Clean shutdown on SIGTERM/SIGINT so destructors and LSan run at exit.
-    g_unix_signal_add(
-        SIGTERM,
-        [](gpointer data) -> gboolean {
-            g_main_loop_quit(static_cast<GMainLoop *>(data));
-            return G_SOURCE_REMOVE;
-        },
-        p->loop);
-    g_unix_signal_add(
-        SIGINT,
-        [](gpointer data) -> gboolean {
-            g_main_loop_quit(static_cast<GMainLoop *>(data));
-            return G_SOURCE_REMOVE;
-        },
-        p->loop);
-
     wl_display_flush(impl->display);
 
+    // A signal that came during startup is dispatched once the loop runs,
+    // and quits it.
+    running_loop = p->loop;
     g_main_loop_run(p->loop);
+    running_loop = nullptr;
 
     g_main_loop_unref(p->loop);
     p->loop         = nullptr;
