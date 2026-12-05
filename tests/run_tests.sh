@@ -125,6 +125,22 @@ fi
 kill -TERM $spid 2>/dev/null
 wait $spid; check xw-server $?
 
+# Second server with a tiny XWM_FRAME_COMPRESS_MAX: nearly every FRAME is
+# compressed on the worker thread.  The frame tests must hold there too.
+sock2=xwm-$label-worker-$$
+vsock2=$XDG_RUNTIME_DIR/xwm-$sock2.viewer.sock
+XWM_FRAME_COMPRESS_MAX=4096 "$server" --socket "$sock2" &
+spid2=$!
+i=0
+while [ ! -S "$vsock2" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+sleep 0.1
+WAYLAND_DISPLAY=$sock2 ./tests/test_frame_damage "$vsock2"
+check worker/test_frame_damage $?
+WAYLAND_DISPLAY=$sock2 ./tests/test_slow_viewer "$vsock2"
+check worker/test_slow_viewer $?
+kill -TERM $spid2 2>/dev/null
+wait $spid2; check worker/xw-server $?
+
 if [ -n "$failed" ]; then
     echo "$label: FAIL:$failed"
     exit 1

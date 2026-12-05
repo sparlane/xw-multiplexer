@@ -19,8 +19,8 @@ endif
 BASE_FLAGS := -O2 -g -ggdb -Wall -Wshadow -Werror -MMD -MP \
               $(shell pkg-config --cflags $(PC_FILES))
 CFLAGS     := $(BASE_FLAGS)
-CXXFLAGS   := $(BASE_FLAGS) -std=c++17
-LIBS            := $(shell pkg-config --libs $(PC_FILES))
+CXXFLAGS   := $(BASE_FLAGS) -std=c++17 -pthread
+LIBS            := $(shell pkg-config --libs $(PC_FILES)) -pthread
 CXXFLAGS_VIEWER := $(BASE_FLAGS) -std=c++17 \
                    $(shell pkg-config --cflags $(PC_FILES_VIEWER))
 LIBS_VIEWER     := $(shell pkg-config --libs $(PC_FILES_VIEWER))
