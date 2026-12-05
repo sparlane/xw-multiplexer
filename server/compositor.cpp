@@ -401,6 +401,7 @@ static void surface_commit(wl_client *, wl_resource *res)
         if (!sub->position_pending || !sub->surface_res) continue;
         sub->position_pending = false;
         auto *child           = surface_data_from_resource(sub->surface_res);
+        if (!child) continue;
         if (child->popup_x == sub->pending_x && child->popup_y == sub->pending_y) continue;
         child->popup_x = sub->pending_x;
         child->popup_y = sub->pending_y;
@@ -609,8 +610,7 @@ static void subsurface_set_desync(wl_client *, wl_resource *) {}
 static void subsurface_resource_destroy(wl_resource *res)
 {
     auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
-    if (d->surface_res) {
-        auto *surf       = surface_data_from_resource(d->surface_res);
+    if (auto *surf = d->surface_res ? surface_data_from_resource(d->surface_res) : nullptr) {
         surf->subsurface = nullptr;
         if (surf->announced && surf->state) session_surface_removed(surf->state, surf->id);
         surf->announced    = false;
@@ -618,8 +618,8 @@ static void subsurface_resource_destroy(wl_resource *res)
         surf->popup_parent = 0;
         surf->popup_x = surf->popup_y = 0;
     }
-    if (d->parent_res) {
-        auto &kids = surface_data_from_resource(d->parent_res)->child_subsurfaces;
+    if (auto *parent = d->parent_res ? surface_data_from_resource(d->parent_res) : nullptr) {
+        auto &kids = parent->child_subsurfaces;
         kids.erase(std::remove(kids.begin(), kids.end(), d), kids.end());
     }
     delete d;
