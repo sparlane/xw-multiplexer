@@ -307,36 +307,6 @@ static void surface_commit(wl_client *, wl_resource *res)
                                   cx != d->snapshot_crop_x || cy != d->snapshot_crop_y ||
                                   scale != d->snapshot_scale;
 
-            // Copy the cropped area, dropping any row padding in the client's
-            // buffer so the snapshot is tightly packed.
-            const size_t row = (size_t)cw * 4;
-            d->snapshot.resize(row * (size_t)ch);
-            wl_shm_buffer_begin_access(shm);
-            const uint8_t *src = (const uint8_t *)wl_shm_buffer_get_data(shm);
-            for (int32_t y = 0; y < ch; ++y)
-                memcpy(d->snapshot.data() + (size_t)y * row,
-                       src + (ptrdiff_t)(cy + y) * stride + (ptrdiff_t)cx * 4, row);
-            wl_shm_buffer_end_access(shm);
-
-            d->snapshot_width  = cw;
-            d->snapshot_height = ch;
-            d->snapshot_format = fmt;
-            const bool crop_moved =
-                cx != d->snapshot_crop_x || cy != d->snapshot_crop_y || scale != d->snapshot_scale;
-            d->snapshot_crop_x = cx;
-            d->snapshot_crop_y = cy;
-            d->snapshot_scale  = scale;
-            if (crop_moved && d->state) {
-                xwm_surface_data *child;
-                wl_list_for_each(child, &d->state->surfaces, link)
-                {
-                    if (child->popup_parent == d->id && child->announced &&
-                        child->role == XWM_SURFACE_ROLE_POPUP)
-                        xdg_shell_popup_parent_moved(d->state, child);
-                }
-            }
-            new_content = true;
-
             // Damage in snapshot coordinates.  Full damage when the shape
             // changed, the client sent too many rects or none at all (not
             // trusting an undamaged new buffer), or a buffer transform we
@@ -367,6 +337,45 @@ static void surface_commit(wl_client *, wl_resource *res)
                 for (const auto &r : cur.surface_damage)
                     add((int64_t)r.x * sc, (int64_t)r.y * sc, (int64_t)r.w * sc, (int64_t)r.h * sc);
             }
+
+            // Copy what changed into the snapshot, dropping any row padding in
+            // the client's buffer so it stays tightly packed.  Undamaged
+            // pixels are the client's promise to be unchanged, so only the
+            // damage is read (a full copy when the shape changed or the
+            // damage can't be trusted).
+            const size_t row = (size_t)cw * 4;
+            d->snapshot.resize(row * (size_t)ch);
+            wl_shm_buffer_begin_access(shm);
+            const uint8_t        *src   = (const uint8_t *)wl_shm_buffer_get_data(shm);
+            int                   nbox  = 0;
+            const pixman_box32_t *boxes = pixman_region32_rectangles(&damage, &nbox);
+            for (int i = 0; i < nbox; ++i) {
+                const pixman_box32_t &b     = boxes[i];
+                const size_t          bytes = (size_t)(b.x2 - b.x1) * 4;
+                for (int32_t y = b.y1; y < b.y2; ++y)
+                    memcpy(d->snapshot.data() + (size_t)y * row + (size_t)b.x1 * 4,
+                           src + (ptrdiff_t)(cy + y) * stride + (ptrdiff_t)(cx + b.x1) * 4, bytes);
+            }
+            wl_shm_buffer_end_access(shm);
+
+            d->snapshot_width  = cw;
+            d->snapshot_height = ch;
+            d->snapshot_format = fmt;
+            const bool crop_moved =
+                cx != d->snapshot_crop_x || cy != d->snapshot_crop_y || scale != d->snapshot_scale;
+            d->snapshot_crop_x = cx;
+            d->snapshot_crop_y = cy;
+            d->snapshot_scale  = scale;
+            if (crop_moved && d->state) {
+                xwm_surface_data *child;
+                wl_list_for_each(child, &d->state->surfaces, link)
+                {
+                    if (child->popup_parent == d->id && child->announced &&
+                        child->role == XWM_SURFACE_ROLE_POPUP)
+                        xdg_shell_popup_parent_moved(d->state, child);
+                }
+            }
+            new_content = true;
 
             // Release the buffer back to the client immediately
             wl_buffer_send_release(d->current.buffer);
