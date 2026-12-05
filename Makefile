@@ -10,7 +10,9 @@ ifeq ($(origin CXX),default)
 CXX := g++
 endif
 
-BASE_FLAGS := -O2 -g -ggdb -Wall -Wshadow -Werror -fsanitize=undefined -MMD -MP \
+# Release flags: no sanitizers in xw-server / xw-view.  The checking builds
+# (xw-*-lsan, xw-server-asan) add them; see LSAN_EXTRA and ASAN_EXTRA.
+BASE_FLAGS := -O2 -g -ggdb -Wall -Wshadow -Werror -MMD -MP \
               $(shell pkg-config --cflags $(PC_FILES))
 CFLAGS     := $(BASE_FLAGS)
 CXXFLAGS   := $(BASE_FLAGS) -std=c++17
@@ -85,8 +87,8 @@ viewer/%.o: viewer/%.cpp
 %.o: %.c
 	$(CC) $(CFLAGS) -I. -c $< -o $@
 
-# LSan-instrumented objects (same flags + -fsanitize=leak)
-LSAN_EXTRA := -fsanitize=leak
+# LSan + UBSan objects (UBSan reports are made fatal by tests/run_tests.sh)
+LSAN_EXTRA := -fsanitize=leak,undefined
 
 server/%.lsan.o: server/%.cpp
 	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
