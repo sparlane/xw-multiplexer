@@ -1,6 +1,10 @@
 PC_FILES        := wayland-server xkbcommon pixman-1 zlib
 PC_FILES_VIEWER := wayland-client zlib gtk4
 
+# `make` with no target builds the binaries; otherwise the first rule (a
+# generated xdg-shell file) would be the default.
+.DEFAULT_GOAL := all
+
 # Default to GCC, but honour CC/CXX from the environment or command line
 # (scan-build injects its analyzer wrappers that way).
 ifeq ($(origin CC),default)
