@@ -16,4 +16,9 @@ void xdg_shell_output_changed(struct xwm_state *state);
 // xdg_surface, as on client disconnect): forget it.
 void xdg_shell_surface_destroyed(struct wl_resource *xdg_surface_res);
 
+// The primary viewer answered POPUP_PLACE (or reports a change).
+void xdg_shell_popup_placed(struct xwm_state *state, const xwm_popup_placed *msg);
+// The primary viewer's real compositor dismissed a popup.
+void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id);
+
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id);

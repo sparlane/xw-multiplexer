@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <memory>
 #include <vector>
 #include <utility> // std::pair
 
@@ -81,12 +82,21 @@ struct ViewerPopup {
     uint32_t width, height;
 
     struct wl_surface    *wl_surf    = nullptr;
-    struct wl_subsurface *subsurface = nullptr;
-    struct wl_shm_pool   *shm_pool   = nullptr;
-    struct wl_buffer     *buffer     = nullptr;
-    void                 *shm_data   = nullptr;
-    size_t                shm_size   = 0;
-    int                   shm_fd     = -1;
+    struct wl_subsurface *subsurface = nullptr; // shown as a subsurface of its parent, or...
+
+    // ... as a real xdg_popup, placed by the real compositor (--real-popups;
+    // the server asked with POPUP_PLACE).
+    bool                real        = false;
+    struct xdg_surface *xdg_surf    = nullptr;
+    struct xdg_popup   *xdg_pop     = nullptr;
+    bool                configured  = false; // first xdg_surface.configure acked
+    uint32_t            place_token = 0;     // POPUP_PLACE awaiting its answer
+    int32_t             cfg_x = 0, cfg_y = 0, cfg_w = 0, cfg_h = 0; // last xdg_popup.configure
+    struct wl_shm_pool *shm_pool = nullptr;
+    struct wl_buffer   *buffer   = nullptr;
+    void               *shm_data = nullptr;
+    size_t              shm_size = 0;
+    int                 shm_fd   = -1;
 };
 
 // ---------------------------------------------------------------------------
@@ -123,6 +133,7 @@ struct ViewerDisplayImpl {
     uint32_t           cursor_height      = 0;
     uint32_t           pointer_serial     = 0;
     uint32_t           last_button_serial = 0;
+    uint32_t           last_input_serial  = 0; // latest button or key press (popup grabs)
     ViewerConnection  *conn               = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
@@ -143,6 +154,14 @@ struct ViewerDisplayImpl {
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;
     std::string                  filter_pattern;
+    bool                         real_popups = false; // --real-popups
+
+    // Listener data for real xdg_popups (popups map entries move on rehash)
+    struct RealPopupRef {
+        ViewerDisplayImpl *impl;
+        uint32_t           id;
+    };
+    std::unordered_map<uint32_t, std::unique_ptr<RealPopupRef>> real_popup_refs;
     // Surfaces awaiting a matching title/app-id (only used with filter_pattern)
     std::unordered_map<uint32_t, PendingSurface> pending_surfaces;
 

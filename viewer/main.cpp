@@ -39,6 +39,7 @@ static bool session_running(DIR *dir, const char *sock)
 int main(int argc, char *argv[])
 {
     bool                  list_sessions  = false;
+    bool                  real_popups    = false;
     const char           *server_path    = nullptr;
     const char           *filter_pattern = nullptr;
     std::vector<uint32_t> filter_ids;
@@ -51,6 +52,8 @@ int main(int argc, char *argv[])
         const bool  has_val = i < argc; // value, if any, is argv[i]
         if (strcmp(opt, "--list") == 0) {
             list_sessions = true;
+        } else if (strcmp(opt, "--real-popups") == 0) {
+            real_popups = true;
         } else if (strcmp(opt, "--server") == 0 && has_val) {
             server_path = argv[i++];
         } else if (strcmp(opt, "--filter") == 0 && has_val) {
@@ -113,6 +116,7 @@ int main(int argc, char *argv[])
         disp.impl_->filter_pattern = filter_pattern;
         std::cout << "xw-view: filter pattern '" << filter_pattern << "'\n";
     }
+    disp.impl_->real_popups = real_popups;
     for (uint32_t id : filter_ids) {
         disp.impl_->filter_ids.insert(id);
         std::cout << "xw-view: filter surface id=" << id << "\n";

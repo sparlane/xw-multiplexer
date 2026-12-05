@@ -45,6 +45,10 @@ void session_popup_moved(struct xwm_state *state, const struct xwm_surface_data 
 // Send a surface's input region (surf->viewer_input*) to every viewer.
 void session_surface_input_region(struct xwm_state *state, const struct xwm_surface_data *surf);
 
+// Ask the primary viewer to place a popup with its real compositor.  Returns
+// false if there is no primary viewer.
+bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg);
+
 // Notify the primary viewer that a surface requested maximize.
 void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id);
 
