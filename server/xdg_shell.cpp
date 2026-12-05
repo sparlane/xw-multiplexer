@@ -866,6 +866,16 @@ static const struct xdg_surface_interface xdg_surface_implementation = {
 // xdg_wm_base
 // ---------------------------------------------------------------------------
 
+// An xdg_wm_base (its resource's user data).
+struct xwm_wm_base {
+    xwm_state     *state;
+    wl_resource   *res;
+    struct wl_list link; // state->wm_bases
+    uint32_t       ping_serial  = 0;
+    bool           waiting      = false; // a ping is out
+    bool           unresponsive = false;
+};
+
 static void wm_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
 static void wm_create_positioner(wl_client *client, wl_resource *res, uint32_t id)
@@ -885,7 +895,7 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res, uint32_t id,
         return;
     }
 
-    xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
+    xwm_state *state = ((xwm_wm_base *)wl_resource_get_user_data(res))->state;
 
     auto *d        = (xdg_surface_data *)calloc(1, sizeof(xdg_surface_data));
     d->surface_res = surface;
@@ -903,9 +913,77 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res, uint32_t id,
     std::cout << "xdg_wm_base: get_xdg_surface" << std::endl;
 }
 
-static void wm_pong(wl_client *, wl_resource *, uint32_t serial)
+// ---------------------------------------------------------------------------
+// Liveness: every xdg_wm_base is pinged each ping interval.  A client that
+// hasn't answered by the next tick is unresponsive, and viewers are told for
+// each of its toplevels (SURFACE_RESPONSIVE) until it answers.  It is not
+// disconnected: an app may be busy for a while and recover, and keeping
+// apps alive is what the session is for.
+// ---------------------------------------------------------------------------
+
+bool xdg_shell_client_responsive(xwm_state *state, wl_client *client)
 {
-    std::cout << "xdg_wm_base: pong serial=" << serial << std::endl;
+    xwm_wm_base *b;
+    wl_list_for_each(b, &state->wm_bases, link)
+    {
+        if (wl_resource_get_client(b->res) == client && b->unresponsive) return false;
+    }
+    return true;
+}
+
+// Tell viewers about each toplevel of the client (one with several
+// xdg_wm_base is unresponsive while any of them is).
+static void client_responsiveness_changed(xwm_state *state, wl_client *client)
+{
+    const bool        ok = xdg_shell_client_responsive(state, client);
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (surf->role == XWM_SURFACE_ROLE_TOPLEVEL && surf->announced &&
+            wl_resource_get_client(surf->self) == client)
+            session_surface_responsive(state, surf->id, ok);
+    }
+    std::cout << "xdg_wm_base: client " << (ok ? "responsive again" : "not responding")
+              << std::endl;
+}
+
+static int on_ping_timer(void *data)
+{
+    auto        *state = (xwm_state *)data;
+    xwm_wm_base *b;
+    wl_list_for_each(b, &state->wm_bases, link)
+    {
+        if (b->waiting) {
+            if (!b->unresponsive) {
+                b->unresponsive = true;
+                client_responsiveness_changed(state, wl_resource_get_client(b->res));
+            }
+            continue; // one ping out at a time
+        }
+        b->ping_serial = xwm_next_serial(state);
+        b->waiting     = true;
+        xdg_wm_base_send_ping(b->res, b->ping_serial);
+    }
+    wl_event_source_timer_update(state->ping_timer, state->ping_interval_ms);
+    return 0;
+}
+
+static void wm_pong(wl_client *client, wl_resource *res, uint32_t serial)
+{
+    auto *b = (xwm_wm_base *)wl_resource_get_user_data(res);
+    if (!b->waiting || serial != b->ping_serial) return; // stale or made up
+    b->waiting = false;
+    if (b->unresponsive) {
+        b->unresponsive = false;
+        client_responsiveness_changed(b->state, client);
+    }
+}
+
+static void wm_base_resource_destroy(wl_resource *res)
+{
+    auto *b = (xwm_wm_base *)wl_resource_get_user_data(res);
+    wl_list_remove(&b->link);
+    delete b;
 }
 
 static const struct xdg_wm_base_interface wm_implementation = {
@@ -921,14 +999,41 @@ static void xdg_wm_base_bind(wl_client *client, void *data, uint32_t version, ui
 
     uint32_t v   = std::min(version, 6u);
     auto    *res = wl_resource_create(client, &xdg_wm_base_interface, v, id);
-    wl_resource_set_implementation(res, &wm_implementation, state, nullptr);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    auto *b  = new xwm_wm_base{};
+    b->state = state;
+    b->res   = res;
+    wl_list_insert(&state->wm_bases, &b->link);
+    wl_resource_set_implementation(res, &wm_implementation, b, wm_base_resource_destroy);
 
     std::cout << "xdg_wm_base: bound version=" << v << std::endl;
 }
 
 void xdg_shell_global_create(struct xwm_state *state)
 {
+    wl_list_init(&state->wm_bases);
     wl_global_create(state->display, &xdg_wm_base_interface, 6, state, xdg_wm_base_bind);
+
+    if (const char *iv = getenv("XWM_PING_INTERVAL_MS")) {
+        char *end = nullptr;
+        long  ms  = strtol(iv, &end, 10);
+        if (end != iv && *end == '\0' && ms >= 10 && ms <= 600000)
+            state->ping_interval_ms = (int)ms;
+        else
+            fprintf(stderr, "xdg_shell: ignoring invalid XWM_PING_INTERVAL_MS=%s\n", iv);
+    }
+    state->ping_timer =
+        wl_event_loop_add_timer(wl_display_get_event_loop(state->display), on_ping_timer, state);
+    if (state->ping_timer) wl_event_source_timer_update(state->ping_timer, state->ping_interval_ms);
+}
+
+void xdg_shell_destroy(struct xwm_state *state)
+{
+    if (state->ping_timer) wl_event_source_remove(state->ping_timer);
+    state->ping_timer = nullptr;
 }
 
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id)

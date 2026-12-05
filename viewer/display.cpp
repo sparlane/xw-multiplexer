@@ -493,6 +493,16 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
     wl_display_flush(impl->display);
 }
 
+void vs_apply_title(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (!vs->toplevel) return;
+    const bool  stuck = impl->unresponsive.count(vs->id) != 0;
+    std::string title = vs->title;
+    if (title.empty() && !stuck) return;
+    if (stuck) title += title.empty() ? "(not responding)" : " (not responding)";
+    xdg_toplevel_set_title(vs->toplevel, title.c_str());
+}
+
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
 {
     auto *vs = vs_create(impl, ps.info);
@@ -502,7 +512,7 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
     impl->surfaces[ps.info.surface_id] = vs;
     popup_show_children(impl, ps.info.surface_id);
 
-    if (!ps.title.empty()) xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
+    vs_apply_title(impl, vs);
     if (!ps.app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
 
     auto fb_it = impl->framebuffers.find(ps.info.surface_id);
@@ -576,7 +586,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
     vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
     xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
-    if (!vs->title.empty()) xdg_toplevel_set_title(vs->toplevel, vs->title.c_str());
+    vs_apply_title(impl, vs);
     if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
 
     vs->configured     = false;
@@ -813,6 +823,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->framebuffers.erase(sd->surface_id);
         impl->ignored_surfaces.erase(sd->surface_id);
         impl->input_regions.erase(sd->surface_id);
+        impl->unresponsive.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
@@ -987,6 +998,21 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         }
         break;
     }
+    case XWM_MSG_SURFACE_RESPONSIVE: {
+        if (payload.size() < sizeof(xwm_surface_responsive)) break;
+        xwm_surface_responsive r;
+        memcpy(&r, payload.data(), sizeof(r));
+        if (r.responsive)
+            impl->unresponsive.erase(r.surface_id);
+        else
+            impl->unresponsive.insert(r.surface_id);
+        auto it = impl->surfaces.find(r.surface_id);
+        if (it != impl->surfaces.end() && !it->second->hidden) {
+            vs_apply_title(impl, it->second);
+            wl_display_flush(impl->display);
+        }
+        break;
+    }
     case XWM_MSG_SURFACE_TITLE: {
         if (payload.size() < sizeof(xwm_surface_title)) break;
         auto *st      = (const xwm_surface_title *)payload.data();
@@ -1006,8 +1032,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto it = impl->surfaces.find(st->surface_id);
         if (it != impl->surfaces.end()) {
             it->second->title = st->title;
-            if (!it->second->hidden && it->second->toplevel)
-                xdg_toplevel_set_title(it->second->toplevel, st->title);
+            if (!it->second->hidden) vs_apply_title(impl, it->second);
             wl_display_flush(impl->display);
             picker_refresh(impl->picker);
         }

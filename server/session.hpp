@@ -58,6 +58,9 @@ void session_surface_maximize_requested(struct xwm_state *state, uint32_t surfac
 // Notify the primary viewer that a surface requested unmaximize.
 void session_surface_unmaximize_requested(struct xwm_state *state, uint32_t surface_id);
 
+// Tell viewers whether toplevel surface_id's app answers pings.
+void session_surface_responsive(struct xwm_state *state, uint32_t surface_id, bool responsive);
+
 // Returns the viewer socket path (for display to the user).
 const char *session_socket_path(struct xwm_state *state);
 

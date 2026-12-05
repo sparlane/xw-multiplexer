@@ -120,6 +120,11 @@ struct xwm_state {
 
     // Drag-and-drop
     struct wl_resource *dnd_source = nullptr; // current DnD source (wl_data_source)
+
+    // xdg_wm_base liveness pings (xdg_shell.cpp)
+    struct wl_list          wm_bases; // xwm_wm_base::link
+    struct wl_event_source *ping_timer       = nullptr;
+    int                     ping_interval_ms = 5000; // XWM_PING_INTERVAL_MS
 };
 
 static inline uint32_t xwm_next_serial(struct xwm_state *state) { return ++state->next_serial; }
