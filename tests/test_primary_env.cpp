@@ -20,6 +20,11 @@
  *  9. Scale-2 buffer with a window-geometry crop: viewer A's FRAME has
  *     buffer_scale 2 and the crop is applied in buffer pixels.
  * 10. Binding a second wl_output later sends wl_surface.enter for it.
+ * 11. An output scale above 8 (Wayland sets no limit) is accepted.
+ * 12. An absurd repeat rate is clamped (1000/s) before apps see it.
+ * 13. A burst of 20 keymaps is rate-limited: the app ends up with the last
+ *     one, after far fewer than 20 keymap events.
+ * 14. NO_KEYMAP from the primary viewer: apps fall back to the built-in (us).
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_env <viewer-socket-path>
  */
@@ -496,6 +501,39 @@ int main(int argc, char **argv)
     CHECK(outputs_seen[out2].width == 2560 && outputs_seen[out2].scale == 2,
           "step 10: new output shows %dx%d scale %d", outputs_seen[out2].width,
           outputs_seen[out2].height, outputs_seen[out2].scale);
+
+    // ---- 11. output scale above the old cap of 8
+    send_output(a, 7680, 4320, 60000, 12);
+    CHECK(wait_for([&] { return outputs_seen[out1].scale == 12; }),
+          "step 11: output scale 12 not accepted (scale %d)", outputs_seen[out1].scale);
+
+    // ---- 12. repeat rate clamped
+    send_keymap(a, de, 2147483647, 2147483647);
+    CHECK(wait_for([] { return rep_rate == 1000 && rep_delay == 10000; }),
+          "step 12: repeat %d/%d, want clamped 1000/10000", rep_rate, rep_delay);
+
+    // ---- 13. keymap burst is rate-limited, last one wins
+    km_before = keymaps;
+    for (int i = 0; i < 20; ++i) send_keymap(a, (i % 2) ? fr : de, 25, 600);
+    settle(600);
+    int burst_events = keymaps - km_before;
+    CHECK(app_keysym(KEY_Q) == XKB_KEY_a, "step 13: last keymap of the burst (fr) not applied");
+    CHECK(burst_events >= 1 && burst_events <= 5, "step 13: %d keymap events for a burst of 20",
+          burst_events);
+    printf("  keymap burst: %d keymap events for 20 reports\n", burst_events);
+
+    // ---- 14. NO_KEYMAP: back to the built-in keymap
+    km_before = keymaps;
+    {
+        xwm_viewer_keymap hdr{};
+        hdr.format       = WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP;
+        hdr.repeat_rate  = 25;
+        hdr.repeat_delay = 600;
+        xwm_send(a.fd, XWM_MSG_VIEWER_KEYMAP, &hdr, sizeof(hdr));
+    }
+    CHECK(wait_for([&] { return keymaps > km_before; }) && app_keysym(KEY_Y) == XKB_KEY_y &&
+              app_keysym(KEY_Q) == XKB_KEY_q,
+          "step 14: NO_KEYMAP did not restore the built-in keymap");
 
     munmap(px, size);
     wl_buffer_destroy(buf);

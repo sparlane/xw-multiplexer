@@ -264,8 +264,10 @@ struct __attribute__((packed)) xwm_viewer_output {
 // settings are what apps get, so keycodes and modifier indices forwarded in
 // INPUT_KEY mean the same thing on both sides.
 // ---------------------------------------------------------------------------
+// format NO_KEYMAP (keymap_size 0) means the real keyboard has no keymap any
+// more; the server then falls back to its built-in keymap for this viewer.
 struct __attribute__((packed)) xwm_viewer_keymap {
-    uint32_t format;       // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
+    uint32_t format;       // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 or _NO_KEYMAP
     int32_t  repeat_rate;  // keys per second (0 = no repeat)
     int32_t  repeat_delay; // ms
     uint32_t keymap_size;  // bytes following, including the NUL

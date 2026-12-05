@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include <time.h>
 #include <limits.h>
 #include <stdint.h>
 
@@ -42,8 +43,12 @@ static constexpr uint32_t MAX_INBOUND_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
 // whose incomplete message pushes the total past this is disconnected.
 static constexpr size_t MAX_INBOUND_TOTAL = (size_t)64 * 1024 * 1024; // 64 MiB
 
-// Largest keymap a viewer may send (real ones are tens of KiB).
-static constexpr uint32_t MAX_KEYMAP_BYTES = 1024 * 1024;
+// Largest keymap a viewer may send (real ones are ~60 KiB).
+static constexpr uint32_t MAX_KEYMAP_BYTES = 256 * 1024;
+// Keymaps are compiled on the event loop (~1 ms for a real one, ~4 ms for a
+// worst-case 256 KiB one): at most one compile per viewer per this interval;
+// a burst is collapsed to its latest keymap, compiled when the interval ends.
+static constexpr int KEYMAP_MIN_INTERVAL_MS = 100;
 
 // SEL_INCOMING sanity limits.
 static constexpr uint32_t MAX_SEL_MIMES       = 64;
@@ -112,9 +117,17 @@ struct viewer_conn {
     bool            has_output = false;
     xwm_output_info output;
     bool            has_keymap = false;
-    std::string     keymap;
+    std::string     keymap; // normalised (compiled and re-serialised)
     int32_t         repeat_rate  = 0;
     int32_t         repeat_delay = 0;
+
+    // Keymap rate limiting (see KEYMAP_MIN_INTERVAL_MS)
+    std::string             keymap_raw;     // last text received, as sent
+    std::string             keymap_pending; // received while rate-limited
+    int32_t                 pending_rate = 0, pending_delay = 0;
+    bool                    has_pending_keymap     = false;
+    long                    last_keymap_compile_ms = -100000;
+    struct wl_event_source *keymap_timer           = nullptr;
 };
 
 // Last FRAME encoded for a surface, reused when another viewer needs exactly
@@ -198,6 +211,68 @@ static void apply_primary_env(xwm_session *sess)
     if (v->has_keymap) seat_set_keymap(sess->state, v->keymap, v->repeat_rate, v->repeat_delay);
 }
 
+static long monotonic_ms()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+// Compile and store a keymap a viewer sent (now, not rate-limited).
+static void viewer_compile_keymap(viewer_conn *v, const std::string &raw, int32_t rate,
+                                  int32_t delay)
+{
+    v->last_keymap_compile_ms = monotonic_ms();
+    v->keymap_raw             = raw;
+    // Validate now, so a bad keymap never replaces this viewer's last good one.
+    std::string normalized = seat_normalize_keymap(raw.c_str());
+    if (normalized.empty()) {
+        fprintf(stderr, "session: VIEWER_KEYMAP from fd=%d does not compile, ignored\n", v->fd);
+        return;
+    }
+    v->keymap       = std::move(normalized);
+    v->repeat_rate  = rate;
+    v->repeat_delay = delay;
+    v->has_keymap   = true;
+    if (v->is_primary) apply_primary_env(v->sess);
+}
+
+static int on_keymap_timer(void *data)
+{
+    auto *v = (viewer_conn *)data;
+    if (v->dead || !v->has_pending_keymap) return 0;
+    v->has_pending_keymap = false;
+    std::string raw       = std::move(v->keymap_pending);
+    v->keymap_pending.clear();
+    viewer_compile_keymap(v, raw, v->pending_rate, v->pending_delay);
+    return 0;
+}
+
+static void viewer_receive_keymap(viewer_conn *v, std::string raw, int32_t rate, int32_t delay)
+{
+    // Same text as last time (e.g. only the repeat settings changed): no compile.
+    if (v->has_keymap && !v->has_pending_keymap && raw == v->keymap_raw) {
+        v->repeat_rate  = rate;
+        v->repeat_delay = delay;
+        if (v->is_primary) apply_primary_env(v->sess);
+        return;
+    }
+    long wait = v->last_keymap_compile_ms + KEYMAP_MIN_INTERVAL_MS - monotonic_ms();
+    if (wait <= 0 && !v->has_pending_keymap) {
+        viewer_compile_keymap(v, raw, rate, delay);
+        return;
+    }
+    // Too soon: keep only the latest and compile it when the interval ends.
+    v->keymap_pending     = std::move(raw);
+    v->pending_rate       = rate;
+    v->pending_delay      = delay;
+    v->has_pending_keymap = true;
+    if (!v->keymap_timer)
+        v->keymap_timer = wl_event_loop_add_timer(
+            wl_display_get_event_loop(v->sess->state->display), on_keymap_timer, v);
+    if (v->keymap_timer) wl_event_source_timer_update(v->keymap_timer, (int)std::max(wait, 1L));
+}
+
 // ---------------------------------------------------------------------------
 // Disconnect: closes the socket and frees buffers.  The viewer_conn object
 // stays in sess->viewers (marked dead) until reap_dead_viewers() runs from a
@@ -221,6 +296,10 @@ static void viewer_disconnect(viewer_conn *v)
     v->outq.clear();
     v->out_bytes = 0;
     v->surfaces.clear();
+    if (v->keymap_timer) {
+        wl_event_source_remove(v->keymap_timer);
+        v->keymap_timer = nullptr;
+    }
     std::vector<uint8_t>().swap(v->inbuf);
 
     // Apps waiting on clipboard data from this viewer get EOF.
@@ -798,6 +877,16 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         if (size < sizeof(xwm_viewer_keymap)) break;
         xwm_viewer_keymap kh;
         memcpy(&kh, data, sizeof(kh));
+        if (kh.format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+            // The viewer's keyboard lost its keymap: forget ours for it.
+            v->has_keymap         = false;
+            v->has_pending_keymap = false;
+            v->keymap_raw.clear();
+            if (v->is_primary)
+                seat_set_keymap(sess->state, sess->state->default_keymap, kh.repeat_rate,
+                                kh.repeat_delay);
+            break;
+        }
         const char *text  = (const char *)(data + sizeof(kh));
         size_t      avail = size - sizeof(kh);
         if (kh.format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || kh.keymap_size == 0 ||
@@ -806,17 +895,8 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
             fprintf(stderr, "session: ignoring invalid VIEWER_KEYMAP from fd=%d\n", fd);
             break;
         }
-        // Validate now, so a bad keymap never replaces this viewer's last good one.
-        std::string normalized = seat_normalize_keymap(text);
-        if (normalized.empty()) {
-            fprintf(stderr, "session: VIEWER_KEYMAP from fd=%d does not compile, ignored\n", fd);
-            break;
-        }
-        v->keymap       = std::move(normalized);
-        v->repeat_rate  = kh.repeat_rate;
-        v->repeat_delay = kh.repeat_delay;
-        v->has_keymap   = true;
-        if (v->is_primary) apply_primary_env(sess);
+        viewer_receive_keymap(v, std::string(text, strnlen(text, kh.keymap_size)), kh.repeat_rate,
+                              kh.repeat_delay);
         break;
     }
 
