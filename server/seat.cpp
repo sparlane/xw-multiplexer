@@ -73,6 +73,19 @@ static void send_keymap(struct xwm_state *state, wl_resource *kbd)
         wl_keyboard_send_repeat_info(kbd, state->repeat_rate, state->repeat_delay);
 }
 
+// wl_keyboard.enter for the focused surface, then the current modifiers (the
+// protocol requires a modifiers event after enter).  No keys are reported as
+// held: the viewer only forwards key events, not its pressed-key set.
+static void send_keyboard_enter(struct xwm_state *state, wl_resource *kbd)
+{
+    struct wl_array keys;
+    wl_array_init(&keys);
+    wl_keyboard_send_enter(kbd, xwm_next_serial(state), state->keyboard_focus, &keys);
+    wl_array_release(&keys);
+    wl_keyboard_send_modifiers(kbd, xwm_next_serial(state), state->mods_depressed,
+                               state->mods_latched, state->mods_locked, state->mods_group);
+}
+
 static void keyboard_release(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
 static const struct wl_keyboard_interface keyboard_implementation = {
@@ -81,9 +94,7 @@ static const struct wl_keyboard_interface keyboard_implementation = {
 
 static void keyboard_resource_destroy(wl_resource *res)
 {
-    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
     wl_list_remove(wl_resource_get_link(res));
-    if (state && state->keyboard_resource == res) state->keyboard_resource = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -132,8 +143,7 @@ static void pointer_release(wl_client *, wl_resource *res) { wl_resource_destroy
 
 static void pointer_resource_destroy(wl_resource *res)
 {
-    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
-    if (state && state->pointer_resource == res) state->pointer_resource = nullptr;
+    wl_list_remove(wl_resource_get_link(res));
 }
 
 static const struct wl_pointer_interface pointer_implementation = {
@@ -151,8 +161,12 @@ static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t 
 
     auto *res = wl_resource_create(client, &wl_pointer_interface,
                                    std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
     wl_resource_set_implementation(res, &pointer_implementation, state, pointer_resource_destroy);
-    state->pointer_resource = res;
+    wl_list_insert(&state->pointer_resources, wl_resource_get_link(res));
 }
 
 static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t id)
@@ -161,11 +175,18 @@ static void seat_get_keyboard(wl_client *client, wl_resource *seat_res, uint32_t
 
     auto *res = wl_resource_create(client, &wl_keyboard_interface,
                                    std::min((uint32_t)wl_resource_get_version(seat_res), 9U), id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
     wl_resource_set_implementation(res, &keyboard_implementation, state, keyboard_resource_destroy);
     wl_list_insert(&state->keyboard_resources, wl_resource_get_link(res));
-    state->keyboard_resource = res;
 
     send_keymap(state, res);
+
+    // A client that already has keyboard focus gets enter on its new keyboard too.
+    if (state->keyboard_focus && wl_resource_get_client(state->keyboard_focus) == client)
+        send_keyboard_enter(state, res);
 }
 
 static void seat_get_touch(wl_client *, wl_resource *, uint32_t) {}
@@ -179,20 +200,17 @@ static const struct wl_seat_interface seat_implementation = {
     .release      = seat_release,
 };
 
-static void seat_resource_destroy(wl_resource *res)
-{
-    struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
-    if (state && state->seat_resource == res) state->seat_resource = nullptr;
-}
-
 static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     struct xwm_state *state = (struct xwm_state *)data;
 
     uint32_t v   = std::min(version, 9u);
     auto    *res = wl_resource_create(client, &wl_seat_interface, v, id);
-    wl_resource_set_implementation(res, &seat_implementation, state, seat_resource_destroy);
-    state->seat_resource = res;
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(res, &seat_implementation, state, nullptr);
 
     wl_seat_send_capabilities(res, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
@@ -205,6 +223,9 @@ void seat_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->cursor_surface_listener.link);
     wl_list_init(&state->keyboard_resources);
+    wl_list_init(&state->pointer_resources);
+    wl_list_init(&state->keyboard_focus_listener.link);
+    wl_list_init(&state->pointer_focus_listener.link);
     state->default_keymap = default_keymap();
     state->keymap         = state->default_keymap;
     state->seat_global = wl_global_create(state->display, &wl_seat_interface, 9, state, seat_bind);
@@ -213,21 +234,6 @@ void seat_global_create(struct xwm_state *state)
 // ---------------------------------------------------------------------------
 // Event dispatch helpers (called from session when input arrives)
 // ---------------------------------------------------------------------------
-
-void seat_send_key(struct xwm_state *state, uint32_t time_ms, uint32_t key, uint32_t key_state)
-{
-    if (!state->keyboard_resource) return;
-    uint32_t serial = xwm_next_serial(state);
-    wl_keyboard_send_key(state->keyboard_resource, serial, time_ms, key, key_state);
-}
-
-void seat_send_modifiers(struct xwm_state *state, uint32_t depressed, uint32_t latched,
-                         uint32_t locked, uint32_t group)
-{
-    if (!state->keyboard_resource) return;
-    uint32_t serial = xwm_next_serial(state);
-    wl_keyboard_send_modifiers(state->keyboard_resource, serial, depressed, latched, locked, group);
-}
 
 static struct wl_resource *find_surface_by_id(struct xwm_state *state, uint32_t surface_id)
 {
@@ -239,66 +245,150 @@ static struct wl_resource *find_surface_by_id(struct xwm_state *state, uint32_t 
     return nullptr;
 }
 
+// Call fn for every resource in `list` that belongs to `surface`'s client.
+template <typename Fn>
+static void for_client_resources(struct wl_list *list, struct wl_resource *surface, Fn fn)
+{
+    if (!surface) return;
+    wl_client   *client = wl_resource_get_client(surface);
+    wl_resource *res;
+    wl_resource_for_each(res, list)
+    {
+        if (wl_resource_get_client(res) == client) fn(res);
+    }
+}
+
+static void pointer_frame(wl_resource *ptr)
+{
+    if (wl_resource_get_version(ptr) >= WL_POINTER_FRAME_SINCE_VERSION) wl_pointer_send_frame(ptr);
+}
+
+// ---- keyboard focus ------------------------------------------------------
+
+static void on_keyboard_focus_destroy(struct wl_listener *listener, void *)
+{
+    struct xwm_state *state = wl_container_of(listener, state, keyboard_focus_listener);
+    state->keyboard_focus   = nullptr; // the surface is gone: no leave to send
+    wl_list_remove(&state->keyboard_focus_listener.link);
+    wl_list_init(&state->keyboard_focus_listener.link);
+}
+
+void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface)
+{
+    if (surface == state->keyboard_focus) return;
+    if (state->keyboard_focus) {
+        for_client_resources(
+            &state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
+                wl_keyboard_send_leave(k, xwm_next_serial(state), state->keyboard_focus);
+            });
+        wl_list_remove(&state->keyboard_focus_listener.link);
+        wl_list_init(&state->keyboard_focus_listener.link);
+    }
+    state->keyboard_focus = surface;
+    if (!surface) return;
+    state->keyboard_focus_listener.notify = on_keyboard_focus_destroy;
+    wl_resource_add_destroy_listener(surface, &state->keyboard_focus_listener);
+    for_client_resources(&state->keyboard_resources, surface,
+                         [&](wl_resource *k) { send_keyboard_enter(state, k); });
+}
+
+void seat_send_key(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms, uint32_t key,
+                   uint32_t key_state)
+{
+    // The viewer says which surface the key is for: focus follows it.
+    if (surface_id) {
+        if (wl_resource *target = find_surface_by_id(state, surface_id))
+            seat_set_keyboard_focus(state, target);
+    }
+    for_client_resources(&state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
+        wl_keyboard_send_key(k, xwm_next_serial(state), time_ms, key, key_state);
+    });
+}
+
+void seat_send_modifiers(struct xwm_state *state, uint32_t depressed, uint32_t latched,
+                         uint32_t locked, uint32_t group)
+{
+    state->mods_depressed = depressed;
+    state->mods_latched   = latched;
+    state->mods_locked    = locked;
+    state->mods_group     = group;
+    for_client_resources(&state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
+        wl_keyboard_send_modifiers(k, xwm_next_serial(state), depressed, latched, locked, group);
+    });
+}
+
+// ---- pointer focus -------------------------------------------------------
+
+static void on_pointer_focus_destroy(struct wl_listener *listener, void *)
+{
+    struct xwm_state *state = wl_container_of(listener, state, pointer_focus_listener);
+    state->pointer_focus    = nullptr;
+    wl_list_remove(&state->pointer_focus_listener.link);
+    wl_list_init(&state->pointer_focus_listener.link);
+}
+
+static void pointer_leave_focus(struct xwm_state *state)
+{
+    if (!state->pointer_focus) return;
+    for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
+        wl_pointer_send_leave(p, xwm_next_serial(state), state->pointer_focus);
+        pointer_frame(p);
+    });
+    wl_list_remove(&state->pointer_focus_listener.link);
+    wl_list_init(&state->pointer_focus_listener.link);
+    state->pointer_focus = nullptr;
+}
+
 void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id, wl_fixed_t sx,
                              wl_fixed_t sy)
 {
-    if (!state->pointer_resource) return;
     struct wl_resource *surface = find_surface_by_id(state, surface_id);
     if (!surface) return;
-    uint32_t serial = xwm_next_serial(state);
-    wl_pointer_send_enter(state->pointer_resource, serial, surface, sx, sy);
-    if (wl_resource_get_version(state->pointer_resource) >= 5)
-        wl_pointer_send_frame(state->pointer_resource);
+    if (surface != state->pointer_focus) {
+        pointer_leave_focus(state);
+        state->pointer_focus                 = surface;
+        state->pointer_focus_listener.notify = on_pointer_focus_destroy;
+        wl_resource_add_destroy_listener(surface, &state->pointer_focus_listener);
+    }
+    for_client_resources(&state->pointer_resources, surface, [&](wl_resource *p) {
+        wl_pointer_send_enter(p, xwm_next_serial(state), surface, sx, sy);
+        pointer_frame(p);
+    });
 }
 
 void seat_send_pointer_leave(struct xwm_state *state, uint32_t surface_id)
 {
-    if (!state->pointer_resource) return;
     struct wl_resource *surface = find_surface_by_id(state, surface_id);
-    if (!surface) return;
-    uint32_t serial = xwm_next_serial(state);
-    wl_pointer_send_leave(state->pointer_resource, serial, surface);
-    if (wl_resource_get_version(state->pointer_resource) >= 5)
-        wl_pointer_send_frame(state->pointer_resource);
+    if (surface && surface == state->pointer_focus) pointer_leave_focus(state);
 }
 
 void seat_send_pointer_axis(struct xwm_state *state, uint32_t time_ms, uint32_t axis,
                             wl_fixed_t value)
 {
-    if (!state->pointer_resource) return;
-    wl_pointer_send_axis(state->pointer_resource, time_ms, axis, value);
-    if (wl_resource_get_version(state->pointer_resource) >= 5)
-        wl_pointer_send_frame(state->pointer_resource);
+    for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
+        wl_pointer_send_axis(p, time_ms, axis, value);
+        pointer_frame(p);
+    });
 }
 
 void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms, wl_fixed_t sx,
                               wl_fixed_t sy)
 {
-    if (!state->pointer_resource) return;
-    wl_pointer_send_motion(state->pointer_resource, time_ms, sx, sy);
-    if (wl_resource_get_version(state->pointer_resource) >= 5)
-        wl_pointer_send_frame(state->pointer_resource);
+    for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
+        wl_pointer_send_motion(p, time_ms, sx, sy);
+        pointer_frame(p);
+    });
 }
 
 void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms, uint32_t button,
                               uint32_t button_state)
 {
-    if (!state->pointer_resource) return;
-    uint32_t serial = xwm_next_serial(state);
-    wl_pointer_send_button(state->pointer_resource, serial, time_ms, button, button_state);
-    if (wl_resource_get_version(state->pointer_resource) >= 5)
-        wl_pointer_send_frame(state->pointer_resource);
+    for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
+        wl_pointer_send_button(p, xwm_next_serial(state), time_ms, button, button_state);
+        pointer_frame(p);
+    });
 }
 
-void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface)
-{
-    if (!state->keyboard_resource) return;
-    uint32_t        serial = xwm_next_serial(state);
-    struct wl_array empty;
-    wl_array_init(&empty);
-    wl_keyboard_send_enter(state->keyboard_resource, serial, surface, &empty);
-    wl_array_release(&empty);
-}
 std::string seat_normalize_keymap(const char *text)
 {
     // Compile it: never hand apps a keymap xkbcommon can't parse.  The

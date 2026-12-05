@@ -7,8 +7,11 @@ struct xwm_state;
 
 void seat_global_create(struct xwm_state *state);
 
-// Send keyboard/pointer events to the focused client
-void seat_send_key(struct xwm_state *state, uint32_t time_ms, uint32_t key, uint32_t key_state);
+// Keyboard and pointer events go to every wl_keyboard / wl_pointer of the
+// focused surface's client.  A key for `surface_id` (0 = current focus) moves
+// keyboard focus there first; pointer enter moves pointer focus.
+void seat_send_key(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms, uint32_t key,
+                   uint32_t key_state);
 void seat_send_modifiers(struct xwm_state *state, uint32_t depressed, uint32_t latched,
                          uint32_t locked, uint32_t group);
 void seat_send_pointer_enter(struct xwm_state *state, uint32_t surface_id, wl_fixed_t sx,
@@ -20,6 +23,8 @@ void seat_send_pointer_motion(struct xwm_state *state, uint32_t time_ms, wl_fixe
                               wl_fixed_t sy);
 void seat_send_pointer_button(struct xwm_state *state, uint32_t time_ms, uint32_t button,
                               uint32_t button_state);
+// Move keyboard focus (nullptr = none): leave to the old client's keyboards,
+// enter + current modifiers to the new one's.
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface);
 
 // Compile an XKB_V1 keymap and return it re-serialised, or "" if it doesn't
