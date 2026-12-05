@@ -103,6 +103,9 @@ Viewer options:
 The viewer also opens a small window listing the session's windows, where each one can be shown or
 hidden.
 
+Both programs log connections and similar events to stdout. Set `XWM_LOG=debug` for per-request
+detail when something misbehaves, or `XWM_LOG=warn` for problems only.
+
 ## Limitations
 
 - Software rendering only (`wl_shm`); apps that require GPU buffers (EGL/dmabuf) won't display.

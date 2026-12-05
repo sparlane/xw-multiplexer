@@ -1,4 +1,5 @@
 #include "output.hpp"
+#include "../common/log.hpp"
 #include "state.hpp"
 #include "compositor.hpp"
 #include <wayland-server.h>
@@ -44,7 +45,7 @@ static void output_bind(wl_client *client, void *data, uint32_t version, uint32_
     // Surfaces this client already shows are on this output.
     compositor_send_enter_for_output(state, res);
 
-    std::cout << "output: bound version=" << v << std::endl;
+    XWM_LOG_DEBUG << "output: bound version=" << v << std::endl;
 }
 
 void output_global_create(struct xwm_state *state)
@@ -60,8 +61,8 @@ bool output_update(struct xwm_state *state, const xwm_output_info &info)
     state->output = info;
     wl_resource *res;
     wl_resource_for_each(res, &state->output_resources) send_output_state(res, info, false);
-    std::cout << "output: now " << info.width << "x" << info.height << " @" << info.refresh_mhz
-              << "mHz scale " << info.scale << std::endl;
+    XWM_LOG_INFO << "output: now " << info.width << "x" << info.height << " @" << info.refresh_mhz
+                 << "mHz scale " << info.scale << std::endl;
     return true;
 }
 

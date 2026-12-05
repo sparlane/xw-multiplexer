@@ -1,4 +1,5 @@
 #include "display.hpp"
+#include "../common/log.hpp"
 #include "connection.hpp"
 #include "display_impl.hpp"
 #include "input.hpp"
@@ -128,8 +129,8 @@ void display_report_output(ViewerDisplayImpl *impl)
     impl->last_output_sent = msg;
     impl->output_sent      = true;
     xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_OUTPUT, &msg, sizeof(msg));
-    std::cout << "xw-view: reporting output " << msg.width << "x" << msg.height << " scale "
-              << msg.scale << "\n";
+    XWM_LOG_INFO << "xw-view: reporting output " << msg.width << "x" << msg.height << " scale "
+                 << msg.scale << "\n";
 }
 
 static void output_geometry(void *data, struct wl_output *, int32_t, int32_t, int32_t pw,
@@ -424,7 +425,7 @@ static void vs_start_move(ViewerDisplayImpl *impl, uint32_t surface_id)
     if (it == impl->surfaces.end()) return;
     if (it->second->hidden || !it->second->toplevel) return;
     if (!impl->seat || impl->last_button_serial == 0) return;
-    std::cout << "xw-view: starting move for surface " << surface_id << std::endl;
+    XWM_LOG_DEBUG << "xw-view: starting move for surface " << surface_id << std::endl;
     xdg_toplevel_move(it->second->toplevel, impl->seat, impl->last_button_serial);
 }
 
@@ -434,8 +435,8 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id, uint32
     if (it == impl->surfaces.end()) return;
     if (it->second->hidden || !it->second->toplevel) return;
     if (!impl->seat || impl->last_button_serial == 0) return;
-    std::cout << "xw-view: starting resize for surface " << surface_id << " edges=" << edges
-              << std::endl;
+    XWM_LOG_DEBUG << "xw-view: starting resize for surface " << surface_id << " edges=" << edges
+                  << std::endl;
     xdg_toplevel_resize(it->second->toplevel, impl->seat, impl->last_button_serial, edges);
 }
 
@@ -759,7 +760,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                 impl->running = false;
             break;
         }
-        std::cout << "xw-view: connected to session '" << h->session_name << "'\n";
+        XWM_LOG_INFO << "xw-view: connected to session '" << h->session_name << "'\n";
         break;
     }
     case XWM_MSG_SURFACE_NEW: {
@@ -781,12 +782,13 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             pop.width                    = sn->width;
             pop.height                   = sn->height;
             impl->popups[sn->surface_id] = pop;
-            std::cout << "xw-view: new popup id=" << sn->surface_id << " parent=" << sn->parent_id
-                      << " at " << sn->popup_x << "," << sn->popup_y << "\n";
+            XWM_LOG_DEBUG << "xw-view: new popup id=" << sn->surface_id
+                          << " parent=" << sn->parent_id << " at " << sn->popup_x << ","
+                          << sn->popup_y << "\n";
         } else if (!impl->filter_ids.empty()) {
             if (impl->filter_ids.count(sn->surface_id)) {
-                std::cout << "xw-view: new surface id=" << sn->surface_id << " " << sn->width << "x"
-                          << sn->height << "\n";
+                XWM_LOG_DEBUG << "xw-view: new surface id=" << sn->surface_id << " " << sn->width
+                              << "x" << sn->height << "\n";
                 auto *vs = vs_create(impl, *sn);
                 if (vs) {
                     impl->surfaces[sn->surface_id] = vs;
@@ -794,20 +796,20 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                     picker_refresh(impl->picker);
                 }
             } else {
-                std::cout << "xw-view: ignoring surface id=" << sn->surface_id
-                          << " (not in --surface filter)\n";
+                XWM_LOG_DEBUG << "xw-view: ignoring surface id=" << sn->surface_id
+                              << " (not in --surface filter)\n";
                 impl->ignored_surfaces.insert(sn->surface_id);
             }
         } else if (!impl->filter_pattern.empty()) {
-            std::cout << "xw-view: pending surface id=" << sn->surface_id
-                      << " (waiting for title match)\n";
+            XWM_LOG_DEBUG << "xw-view: pending surface id=" << sn->surface_id
+                          << " (waiting for title match)\n";
             PendingSurface ps{};
             ps.info                                = *sn;
             impl->pending_surfaces[sn->surface_id] = std::move(ps);
             picker_refresh(impl->picker);
         } else {
-            std::cout << "xw-view: new surface id=" << sn->surface_id << " " << sn->width << "x"
-                      << sn->height << "\n";
+            XWM_LOG_DEBUG << "xw-view: new surface id=" << sn->surface_id << " " << sn->width << "x"
+                          << sn->height << "\n";
             auto *vs = vs_create(impl, *sn);
             if (vs) {
                 impl->surfaces[sn->surface_id] = vs;
@@ -1021,8 +1023,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             pend_it->second.title = st->title;
             picker_refresh(impl->picker);
             if (pending_should_show(impl, pend_it->second)) {
-                std::cout << "xw-view: promoting surface id=" << st->surface_id << " title='"
-                          << st->title << "'\n";
+                XWM_LOG_DEBUG << "xw-view: promoting surface id=" << st->surface_id << " title='"
+                              << st->title << "'\n";
                 vs_promote_pending(impl, pend_it->second);
                 impl->pending_surfaces.erase(pend_it);
                 picker_refresh(impl->picker);
@@ -1046,8 +1048,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             pend_it->second.app_id = sa->app_id;
             picker_refresh(impl->picker);
             if (pending_should_show(impl, pend_it->second)) {
-                std::cout << "xw-view: promoting surface id=" << sa->surface_id << " app-id='"
-                          << sa->app_id << "'\n";
+                XWM_LOG_DEBUG << "xw-view: promoting surface id=" << sa->surface_id << " app-id='"
+                              << sa->app_id << "'\n";
                 vs_promote_pending(impl, pend_it->second);
                 impl->pending_surfaces.erase(pend_it);
                 picker_refresh(impl->picker);
@@ -1083,7 +1085,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     // --- Clipboard: outgoing (app clipboard → real compositor) ---
     case XWM_MSG_SEL_OFFER: {
         auto mimes = parse_mimes(payload.data(), payload.size());
-        std::cout << "xw-view: incoming selection offer (" << mimes.size() << " MIME types)\n";
+        XWM_LOG_DEBUG << "xw-view: incoming selection offer (" << mimes.size() << " MIME types)\n";
         vs_set_selection(impl, mimes);
         break;
     }
@@ -1157,7 +1159,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             p += l + 1;
             rem -= std::min(rem, l + 1);
         }
-        std::cout << "xw-view: DnD start (" << mimes.size() << " MIME types)\n";
+        XWM_LOG_DEBUG << "xw-view: DnD start (" << mimes.size() << " MIME types)\n";
         vs_start_dnd(impl, mimes, dhdr->actions);
         break;
     }

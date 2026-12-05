@@ -1,4 +1,5 @@
 #include "seat.hpp"
+#include "../common/log.hpp"
 #include "state.hpp"
 #include "compositor.hpp"
 #include "session.hpp"
@@ -337,7 +338,7 @@ static void seat_bind(wl_client *client, void *data, uint32_t version, uint32_t 
 
     if (v >= 2) wl_seat_send_name(res, "xwm-seat");
 
-    std::cout << "seat: bound version=" << v << std::endl;
+    XWM_LOG_DEBUG << "seat: bound version=" << v << std::endl;
 }
 
 void seat_global_create(struct xwm_state *state)
@@ -684,6 +685,6 @@ void seat_set_keymap(struct xwm_state *state, const std::string &keymap, int32_t
 
     wl_resource *kbd;
     wl_resource_for_each(kbd, &state->keyboard_resources) send_keymap(state, kbd);
-    std::cout << "seat: keymap updated (" << state->keymap.size() << " bytes, repeat "
-              << repeat_rate << "/s after " << repeat_delay << "ms)\n";
+    XWM_LOG_INFO << "seat: keymap updated (" << state->keymap.size() << " bytes, repeat "
+                 << repeat_rate << "/s after " << repeat_delay << "ms)\n";
 }
