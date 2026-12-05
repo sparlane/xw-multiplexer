@@ -752,6 +752,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         memcpy(&p, data, sizeof(p));
 
         const auto type = (xwm_ptr_event)p.event_type;
+        if (type == XWM_PTR_SCROLL && size < sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)) break;
 
         // Window-geometry offset of a surface (pixels → wl_fixed).  The
         // viewer renders the cropped snapshot, so pointer coords arriving
@@ -790,7 +791,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
             type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_PRESSED;
         if (type == XWM_PTR_ENTER) {
             claim_primary();
-        } else if ((press || type == XWM_PTR_AXIS) && !v->is_primary) {
+        } else if ((press || type == XWM_PTR_AXIS || type == XWM_PTR_SCROLL) && !v->is_primary) {
             claim_primary();
             // The switch dropped pointer focus: enter where this viewer's
             // pointer is before the button/scroll goes there.
@@ -830,6 +831,12 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         case XWM_PTR_AXIS:
             seat_send_pointer_axis(sess->state, p.surface_id, p.time_ms, p.button, (wl_fixed_t)p.x);
             break;
+        case XWM_PTR_SCROLL: {
+            xwm_ptr_scroll s;
+            memcpy(&s, data + sizeof(xwm_input_ptr), sizeof(s));
+            seat_send_pointer_scroll(sess->state, p.surface_id, p.time_ms, s);
+            break;
+        }
         default:
             break;
         }

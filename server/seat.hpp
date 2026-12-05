@@ -3,6 +3,8 @@
 
 #include <wayland-server.h>
 
+#include "../common/wire.hpp"
+
 struct xwm_state;
 
 void seat_global_create(struct xwm_state *state);
@@ -24,6 +26,10 @@ void seat_send_pointer_axis(struct xwm_state *state, uint32_t surface_id, uint32
                             uint32_t axis, wl_fixed_t value);
 void seat_send_pointer_motion(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
                               wl_fixed_t sx, wl_fixed_t sy);
+// One scroll frame (XWM_PTR_SCROLL): each wl_pointer gets the events its
+// version has (axis_discrete instead of axis_value120 before v8), then frame.
+void seat_send_pointer_scroll(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              const xwm_ptr_scroll &scroll);
 void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
                               uint32_t button, uint32_t button_state);
 

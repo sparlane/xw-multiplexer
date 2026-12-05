@@ -95,7 +95,9 @@ enum xwm_encoding : uint32_t {
 //   9: SURFACE_RESPONSIVE
 //  10: version negotiation: HELLO.min_version, ATTACH_ACK carries the
 //      viewer's version
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 10;
+//  11: INPUT_PTR XWM_PTR_SCROLL (a whole wl_pointer scroll frame: source,
+//      value120, stop, direction)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 11;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -357,7 +359,8 @@ enum xwm_ptr_event : uint32_t {
     XWM_PTR_LEAVE  = 1,
     XWM_PTR_MOTION = 2,
     XWM_PTR_BUTTON = 3,
-    XWM_PTR_AXIS   = 4,
+    XWM_PTR_AXIS   = 4, // button = axis, x = value (wl_fixed); one axis event
+    XWM_PTR_SCROLL = 5, // v11: followed by xwm_ptr_scroll; one frame of axis events
 };
 
 struct __attribute__((packed)) xwm_input_ptr {
@@ -368,6 +371,26 @@ struct __attribute__((packed)) xwm_input_ptr {
     int32_t  y;
     uint32_t button;       // for BUTTON events (Linux BTN_*)
     uint32_t button_state; // WL_POINTER_BUTTON_STATE_*
+};
+
+// XWM_PTR_SCROLL: the axis events of one wl_pointer.frame, for both axes
+// (index: WL_POINTER_AXIS_VERTICAL_SCROLL = 0, HORIZONTAL = 1), sent after
+// xwm_input_ptr in the same INPUT_PTR message.  The server replays them to
+// the app as far as its wl_pointer version allows, then sends frame.
+enum xwm_scroll_flags : uint32_t {
+    XWM_SCROLL_HAS_SOURCE = 1u << 0,
+    XWM_SCROLL_VALUE      = 1u << 1, // << axis: value[axis] is set (axis)
+    XWM_SCROLL_VALUE120   = 1u << 3, // << axis: value120[axis] is set
+    XWM_SCROLL_STOP       = 1u << 5, // << axis: axis_stop
+    XWM_SCROLL_DIRECTION  = 1u << 7, // << axis: direction[axis] is set
+};
+
+struct __attribute__((packed)) xwm_ptr_scroll {
+    uint32_t flags;        // xwm_scroll_flags
+    uint32_t source;       // WL_POINTER_AXIS_SOURCE_*
+    int32_t  value[2];     // wl_fixed
+    int32_t  value120[2];  // high-resolution wheel steps (120 = one click)
+    uint32_t direction[2]; // WL_POINTER_AXIS_RELATIVE_DIRECTION_*
 };
 
 // ---------------------------------------------------------------------------
