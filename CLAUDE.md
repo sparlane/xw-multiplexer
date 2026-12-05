@@ -20,7 +20,7 @@ make scan          # clang static analyzer (scan-build) over a rebuild; reports 
 
 **Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
-Build flags: `-O2 -g -ggdb -Wall -Wshadow -Werror -fsanitize=undefined`. Tests are built with `-Wall -Wshadow` (warnings, not errors) and `make tidy` turns compiler warnings in them into errors.
+Build flags: `-O2 -g -ggdb -Wall -Wshadow -Werror`; the shipped `xw-server`/`xw-view` have no sanitizers. The checking builds add them: `xw-server-lsan`/`xw-view-lsan` (LSan + UBSan, `leak-check`) and `xw-server-asan` (ASan + UBSan, errors fatal, `asan-check`); `make check` tests the release binary. Tests are built with `-Wall -Wshadow` (warnings, not errors) and `make tidy` turns compiler warnings in them into errors.
 Dependencies resolved via `pkg-config`: `wayland-server xkbcommon pixman-1 zlib` (server), `wayland-client zlib` (viewer).
 
 **Generated files** (`xdg-shell-server.{c,h}` and `xdg-shell-client.{c,h}`) are produced by `wayland-scanner` from `/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml` and are gitignored. Make regenerates them automatically.
@@ -110,7 +110,7 @@ Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-fil
 14. **Frame codec** (`test_frame_codec`) — encode/apply round trips and rejection of malformed FRAMEs.
 15. **Positioner** (`test_positioner`) — anchors, gravities, offset, flip/slide/resize per the xdg-shell rules (a flip inverts the offset), constraint areas off the origin, extreme values without overflow (built with UBSan).
 
-The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp`, `test_frame_codec.cpp`, `test_frame_damage.cpp`, `test_primary_env.cpp`, `test_seat_clients.cpp`, `test_popup.cpp` and `test_positioner.cpp` (C++, linking the code they test); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check`. `leak-check`'s xw-view step needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
+The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in a checking build of the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp`, `test_frame_codec.cpp`, `test_frame_damage.cpp`, `test_primary_env.cpp`, `test_seat_clients.cpp`, `test_popup.cpp` and `test_positioner.cpp` (C++, linking the code they test); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check` and `test_positioner` (UBSan). `leak-check`'s xw-view step needs a real compositor (`WAYLAND_DISPLAY`) and is skipped otherwise.
 
 ## Known gaps
 
