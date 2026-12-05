@@ -129,7 +129,8 @@ wait $spid; check xw-server $?
 # compressed on the worker thread.  The frame tests must hold there too.
 sock2=xwm-$label-worker-$$
 vsock2=$XDG_RUNTIME_DIR/xwm-$sock2.viewer.sock
-XWM_FRAME_COMPRESS_MAX=4096 "$server" --socket "$sock2" &
+# (XWM_FRAME_WORKER=1: whatever the environment says, this run is about it.)
+XWM_FRAME_WORKER=1 XWM_FRAME_COMPRESS_MAX=4096 "$server" --socket "$sock2" &
 spid2=$!
 i=0
 while [ ! -S "$vsock2" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done

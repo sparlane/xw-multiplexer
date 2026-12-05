@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <iostream>
 #include <thread>
+#include <system_error>
 #include <mutex>
 #include <condition_variable>
 #include <sys/eventfd.h>
@@ -418,7 +419,12 @@ static void viewer_flush(viewer_conn *v)
                 std::shared_ptr<const std::vector<uint8_t>> done = m.job->msg;
                 m.job.reset();
                 if (!done) {
-                    v->outq.pop_front(); // too big for the wire: dropped
+                    // Too big for the wire: dropped.  Its damage was taken
+                    // from the viewer's dirty region, so the next frame for
+                    // this surface must be a full one.
+                    auto vs = v->surfaces.find(m.frame_surface);
+                    if (vs != v->surfaces.end()) vs->second.full = true;
+                    v->outq.pop_front();
                     continue;
                 }
                 m.buf = std::move(done);
@@ -1471,8 +1477,10 @@ static void frame_worker_run(frame_worker *w)
             w->done.push_back(std::move(j));
         }
         uint64_t one = 1;
-        ssize_t  n   = write(w->efd, &one, sizeof(one));
-        (void)n; // a full counter still wakes the loop
+        ssize_t  n;
+        do n = write(w->efd, &one, sizeof(one));
+        while (n < 0 && errno == EINTR);
+        // (EAGAIN: the counter is full, so the loop is woken anyway)
     }
 }
 
@@ -1495,8 +1503,9 @@ static int on_frame_worker_done(int fd, uint32_t, void *data)
         if (!j->msg) {
             fprintf(stderr, "session: FRAME for surface %u exceeds wire limit, dropped\n",
                     j->surface_id);
-        } else {
-            // Later viewers needing this update can reuse it.
+        } else if (find_surface(sess->state, j->surface_id)) {
+            // Later viewers needing this update can reuse it (unless the
+            // surface went meanwhile: its cache entry is gone for good).
             frame_cache &cache = sess->frame_cache_by_surface[j->surface_id];
             if (cache.snapshot_gen <= j->snapshot_gen) {
                 cache.snapshot_gen = j->snapshot_gen;
@@ -1520,9 +1529,25 @@ static void frame_worker_start(xwm_session *sess)
         delete w;
         return;
     }
-    w->source    = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), w->efd,
-                                        WL_EVENT_READABLE, on_frame_worker_done, sess);
-    w->thread    = std::thread(frame_worker_run, w);
+    w->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), w->efd,
+                                     WL_EVENT_READABLE, on_frame_worker_done, sess);
+    // Without its wakeup or its thread, the worker can't deliver: big
+    // FRAMEs are then sent raw, as with XWM_FRAME_WORKER=0.
+    if (!w->source) {
+        fprintf(stderr, "session: can't watch the eventfd (frame compression worker disabled)\n");
+        close(w->efd);
+        delete w;
+        return;
+    }
+    try {
+        w->thread = std::thread(frame_worker_run, w);
+    } catch (const std::system_error &e) {
+        fprintf(stderr, "session: can't start the frame compression worker: %s\n", e.what());
+        wl_event_source_remove(w->source);
+        close(w->efd);
+        delete w;
+        return;
+    }
     sess->worker = w;
 }
 
