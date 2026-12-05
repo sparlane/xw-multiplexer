@@ -1,0 +1,107 @@
+# xw-multiplexer
+
+**A terminal multiplexer (like tmux or screen) for Wayland GUI apps.** Run graphical apps inside a
+headless Wayland compositor that keeps them alive, then attach to them from one or more viewers,
+detach, and reattach later. Closing the viewer doesn't close the apps.
+
+It may help you if you want to:
+
+- keep a GUI app running when its window is closed, and pick it back up later (detach/reattach);
+- show the same app in several viewers at once, with the active viewer driving input;
+- pull one window, or a group of windows, out of a session into your desktop;
+- keep long-running graphical tools in a session that outlives your desktop session.
+
+Related tools you may also be looking at: [waypipe](https://gitlab.freedesktop.org/mstoeckl/waypipe)
+(forwards Wayland apps over a connection, but they die with it), [xpra](https://xpra.org/)
+(persistent remote sessions for X11 and more), and VNC/RDP servers such as wayvnc (which share a
+whole desktop, not individual windows). xw-multiplexer is aimed at **per-window, persistent,
+multi-viewer** sessions for native Wayland apps.
+
+> **Status: experimental.** It works with common GTK and other xdg-shell apps, but see
+> [limitations](#limitations) before relying on it.
+
+## How it works
+
+```
+ Wayland apps ──(Wayland)──▶ xw-server ──(XWM protocol, Unix socket)──▶ xw-view ──▶ your compositor
+ (GTK, Qt, ...)               headless                                   one or more
+                              compositor                                 viewers
+```
+
+- **`xw-server`** is a headless Wayland compositor. Apps connect to it as if it were their
+  desktop (`WAYLAND_DISPLAY`). It keeps each window's pixels and state, and serves them to viewers
+  over a separate Unix socket.
+- **`xw-view`** connects to that socket and shows each app window as a real window in your
+  compositor, forwarding keyboard and pointer input back. Several viewers can attach to one session.
+  The most recently active viewer is the primary one: its input reaches the apps, and the session
+  follows its screen size, scale and keyboard layout.
+
+Updates are sent as damaged rectangles (zlib-compressed when worthwhile), and a slow viewer never
+stalls the apps or the other viewers.
+
+## Building
+
+Requirements: a C++17 compiler, `make`, `pkg-config`, and the development packages for
+libwayland (server and client), `wayland-protocols`, `wayland-scanner`, xkbcommon, pixman, zlib and
+GTK 4 (for the viewer). On Debian/Ubuntu:
+
+```sh
+sudo apt-get install build-essential pkg-config \
+    libwayland-dev libwayland-bin wayland-protocols \
+    libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev
+make            # builds xw-server and xw-view
+make check      # runs the test suite (needs XDG_RUNTIME_DIR)
+```
+
+## Usage
+
+Start a session (the name is the Wayland socket apps will use):
+
+```sh
+./xw-server --socket work &
+```
+
+Run apps in it:
+
+```sh
+WAYLAND_DISPLAY=work gnome-text-editor &
+WAYLAND_DISPLAY=work foot &
+```
+
+Attach a viewer from your desktop. The viewer socket is `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`:
+
+```sh
+./xw-view --list                                          # list running sessions
+./xw-view --server "$XDG_RUNTIME_DIR/xwm-work.viewer.sock"
+```
+
+Close the viewer to detach; the apps keep running. Run `xw-view` again to reattach.
+
+Viewer options:
+
+| Option | Meaning |
+|--------|---------|
+| `--server PATH` | Viewer socket to connect to (default `$XDG_RUNTIME_DIR/xwm-wayland-0.viewer.sock`) |
+| `--list` | Print the viewer sockets of running sessions and exit |
+| `--filter TEXT` | Only show windows whose title or app-id contains `TEXT` (case-insensitive) |
+| `--surface ID` | Only show the window with this surface id (repeatable) |
+
+The viewer also opens a small window listing the session's windows, where each one can be shown or
+hidden.
+
+## Limitations
+
+- Software rendering only (`wl_shm`); apps that require GPU buffers (EGL/dmabuf) won't display.
+- One output: the session follows the primary viewer's current screen; fractional scaling isn't
+  supported.
+- Popup menus are placed as if the window were at the top-left of the screen, since the server
+  can't know where the viewer's window really is.
+- Sessions live in memory; restarting `xw-server` ends them.
+- Viewer and server must be built from the same version (they check a protocol version).
+
+See [CLAUDE.md](CLAUDE.md) for the architecture, protocol and test details.
+
+## Contributing
+
+`make format` before committing; CI runs formatting, the tests, LSan/ASan/UBSan builds, clang-tidy
+and the clang static analyzer on every pull request (see CLAUDE.md for the targets).
