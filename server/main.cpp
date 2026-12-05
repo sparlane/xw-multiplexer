@@ -8,6 +8,7 @@
 #include "data_device.hpp"
 #include <signal.h>
 #include <wayland-server.h>
+#include <cstdio>
 #include <iostream>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +29,9 @@ static void               on_terminate(int)
 
 int main(int argc, char *argv[])
 {
+    // Log lines appear as they happen even when stdout is a file or pipe.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+
     const char *socket_name = nullptr;
     bool        allow_run   = true;
     // Options taking a value consume the following argument; unknown
