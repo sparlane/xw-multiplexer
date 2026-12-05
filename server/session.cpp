@@ -1463,3 +1463,11 @@ void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
                          has_px ? surf->snapshot.size() : 0),
               CURSOR_KEY);
 }
+
+void session_popup_moved(struct xwm_state *state, uint32_t surface_id, int32_t x, int32_t y)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_popup_position msg{surface_id, x, y};
+    broadcast(sess, build_msg(XWM_MSG_POPUP_POSITION, &msg, sizeof(msg)));
+}

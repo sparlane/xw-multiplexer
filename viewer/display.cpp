@@ -384,21 +384,60 @@ static void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop)
     }
 }
 
-// Create the Wayland subsurface for a popup once the parent surface is known.
+// The wl_surface a popup is placed on: its parent toplevel's, or its parent
+// popup's (nested menus).  nullptr if the parent isn't shown.
+static wl_surface *popup_parent_surface(ViewerDisplayImpl *impl, uint32_t parent_id)
+{
+    auto tl = impl->surfaces.find(parent_id);
+    if (tl != impl->surfaces.end()) return tl->second->wl_surf;
+    auto pp = impl->popups.find(parent_id);
+    if (pp != impl->popups.end()) return pp->second.wl_surf;
+    return nullptr;
+}
+
+// Positions are relative to the parent's window geometry, which is the
+// origin of the parent's (cropped) image here: they map 1:1 to subsurface
+// positions.  Created once the parent is shown.
 static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
 {
     if (!impl->subcompositor) return;
-    auto parent_it = impl->surfaces.find(pop.parent_id);
-    if (parent_it == impl->surfaces.end()) return;
+    wl_surface *parent = popup_parent_surface(impl, pop.parent_id);
+    if (!parent) return;
 
     pop.wl_surf    = wl_compositor_create_surface(impl->compositor);
-    pop.subsurface = wl_subcompositor_get_subsurface(impl->subcompositor, pop.wl_surf,
-                                                     parent_it->second->wl_surf);
+    pop.subsurface = wl_subcompositor_get_subsurface(impl->subcompositor, pop.wl_surf, parent);
     wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
     wl_subsurface_set_desync(pop.subsurface);
 
     // Register so ptr_enter can map this wl_surface* → XWM surface ID
     impl->wl_to_xwm_id[pop.wl_surf] = pop.id;
+}
+
+// Tear down the Wayland objects of the popups placed on `parent_id` (and
+// theirs): their parent surface is going away.  The entries stay, so they
+// can't outlive it on screen.
+static void popup_destroy_children(ViewerDisplayImpl *impl, uint32_t parent_id)
+{
+    for (auto &[id, child] : impl->popups) {
+        if (child.parent_id != parent_id || !child.wl_surf) continue;
+        popup_destroy_children(impl, id);
+        popup_destroy_wayland(impl, child);
+    }
+}
+
+// XWM_MSG_POPUP_POSITION: the app repositioned a popup.  A subsurface's
+// position is applied on its parent's next commit.
+static void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y)
+{
+    auto it = impl->popups.find(id);
+    if (it == impl->popups.end()) return;
+    ViewerPopup &pop = it->second;
+    pop.x            = x;
+    pop.y            = y;
+    if (!pop.subsurface) return; // applied when it's created
+    wl_subsurface_set_position(pop.subsurface, x, y);
+    if (wl_surface *parent = popup_parent_surface(impl, pop.parent_id)) wl_surface_commit(parent);
+    wl_display_flush(impl->display);
 }
 
 // Upload new pixel data to the popup subsurface.
@@ -1118,6 +1157,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto *sd = (const xwm_surface_del *)payload.data();
         impl->framebuffers.erase(sd->surface_id);
         impl->ignored_surfaces.erase(sd->surface_id);
+        popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
             popup_destroy_wayland(impl, pop_it->second);
@@ -1138,6 +1178,13 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             impl->surfaces.erase(it);
             picker_refresh(impl->picker);
         }
+        break;
+    }
+    case XWM_MSG_POPUP_POSITION: {
+        if (payload.size() < sizeof(xwm_popup_position)) break;
+        xwm_popup_position pp;
+        memcpy(&pp, payload.data(), sizeof(pp));
+        popup_move(impl, pp.surface_id, pp.x, pp.y);
         break;
     }
     case XWM_MSG_SURFACE_MOVE: {

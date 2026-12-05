@@ -25,3 +25,5 @@ tests/test_frame_codec
 tests/test_frame_damage
 tests/test_primary_env
 tests/test_seat_clients
+tests/test_popup
+tests/test_positioner

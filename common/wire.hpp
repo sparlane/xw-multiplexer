@@ -30,6 +30,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_CURSOR             = 0x13, // server→viewer: cursor image + hotspot
     XWM_MSG_SURFACE_TITLE      = 0x14, // server→viewer: surface title changed
     XWM_MSG_SURFACE_APP_ID     = 0x1B, // server→viewer: surface app-id changed
+    XWM_MSG_POPUP_POSITION     = 0x1C, // server→viewer: popup moved (xdg_popup.reposition)
     XWM_MSG_INPUT_KEY          = 0x20, // viewer→server: key event
     XWM_MSG_INPUT_PTR          = 0x21, // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK         = 0x30, // viewer→server: viewer is ready
@@ -67,7 +68,10 @@ enum xwm_encoding : uint32_t {
 //   2: FRAME may carry damage rects (num_rects > 0), RAW or ZLIB
 //   3: FRAME carries the buffer scale; VIEWER_OUTPUT / VIEWER_KEYMAP; a
 //      modifiers-only INPUT_KEY (key == XWM_KEY_MODIFIERS_ONLY) is not a key
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 3;
+//   4: POPUP_POSITION; popup_x/y are relative to the parent's window
+//      geometry (= the origin of its cropped image), and may name a parent
+//      that is itself a popup
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 4;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -106,6 +110,16 @@ struct __attribute__((packed)) xwm_surface_new {
     uint32_t parent_id; // popup: parent surface_id (0 otherwise)
     int32_t  popup_x;   // popup: x position relative to parent
     int32_t  popup_y;   // popup: y position relative to parent
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_POPUP_POSITION payload: new position of a popup relative to its
+// parent's window geometry (the parent image's origin in the viewer)
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_popup_position {
+    uint32_t surface_id;
+    int32_t  x;
+    int32_t  y;
 };
 
 // ---------------------------------------------------------------------------
