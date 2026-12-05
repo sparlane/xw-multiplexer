@@ -1,4 +1,5 @@
 #include "compositor.hpp"
+#include "../common/log.hpp"
 #include "state.hpp"
 #include "session.hpp"
 #include "output.hpp"
@@ -476,7 +477,7 @@ void surface_resource_destroy(wl_resource *res)
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
     if (!d) return;
 
-    std::cout << "compositor: surface_destroy role=" << d->role << " id=" << d->id << std::endl;
+    XWM_LOG_DEBUG << "compositor: surface_destroy role=" << d->role << " id=" << d->id << std::endl;
     if (d->xdg_surface_res) xdg_shell_surface_destroyed(d->xdg_surface_res);
 
     if (d->state) {
@@ -569,7 +570,7 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
                                    surface_resource_destroy);
     d->self = surface_res;
 
-    std::cout << "compositor: create_surface" << std::endl;
+    XWM_LOG_DEBUG << "compositor: create_surface" << std::endl;
 }
 
 static void compositor_create_region(wl_client *client, wl_resource * /*res*/, uint32_t id)
@@ -706,7 +707,7 @@ struct client_destroy_listener {
 static void on_client_destroy(struct wl_listener *listener, void * /*data*/)
 {
     client_destroy_listener *cdl = wl_container_of(listener, cdl, listener);
-    std::cout << "compositor: client disconnected\n";
+    XWM_LOG_DEBUG << "compositor: client disconnected\n";
     // Surfaces owned by this client are destroyed by libwayland automatically;
     // their surface_resource_destroy callbacks will fire and clean up.
     delete cdl;
@@ -726,7 +727,7 @@ static void compositor_bind(wl_client *client, void *data, uint32_t version, uin
     cdl->listener.notify = on_client_destroy;
     wl_client_add_destroy_listener(client, &cdl->listener);
 
-    std::cout << "compositor: bind version=" << v << std::endl;
+    XWM_LOG_DEBUG << "compositor: bind version=" << v << std::endl;
 }
 
 void compositor_global_create(struct xwm_state *state)
