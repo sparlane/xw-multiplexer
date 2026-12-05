@@ -84,6 +84,11 @@ int main(int argc, char *argv[])
     const char *sess_name = socket_name ? socket_name : socket;
     if (!session_init(state, sess_name)) {
         std::cerr << "xw-server: failed to create viewer socket\n";
+        session_destroy(state);
+        data_device_destroy(state);
+        wl_display_destroy(display);
+        delete state;
+        return 1;
     }
     // 60Hz frame pacing timer — fires compositor_tick every ~16ms
     state->frame_timer = wl_event_loop_add_timer(
