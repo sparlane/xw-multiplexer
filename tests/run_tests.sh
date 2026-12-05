@@ -88,10 +88,14 @@ WAYLAND_DISPLAY=$sock ./tests/test_primary_env "$vsock"
 check test_primary_env $?
 WAYLAND_DISPLAY=$sock ./tests/test_seat_clients "$vsock"
 check test_seat_clients $?
+WAYLAND_DISPLAY=$sock ./tests/test_popup "$vsock"
+check test_popup $?
 "$conn_test"
 check test_viewer_conn $?
 ./tests/test_frame_codec
 check test_frame_codec $?
+./tests/test_positioner
+check test_positioner $?
 
 if [ -n "$viewer" ]; then
     if [ -n "$real_display" ]; then
