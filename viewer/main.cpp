@@ -78,9 +78,12 @@ static int run_in_session(const char *server_path, char **cmd)
             if (hdr.msg_type == XWM_MSG_HELLO && !sent) {
                 xwm_hello hello{};
                 memcpy(&hello, msg.data(), std::min(msg.size(), sizeof(hello)));
-                if (msg.size() < sizeof(hello) || hello.version != XWM_PROTOCOL_VERSION) {
-                    fprintf(stderr, "xw-view: server protocol version %u, expected %u\n",
-                            hello.version, XWM_PROTOCOL_VERSION);
+                if (msg.size() < sizeof(hello) ||
+                    !xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION,
+                                       hello.min_version, hello.version)) {
+                    fprintf(stderr, "xw-view: the server speaks protocol %u..%u, we speak %u..%u\n",
+                            hello.min_version, hello.version, XWM_PROTOCOL_MIN_VERSION,
+                            XWM_PROTOCOL_VERSION);
                     return 1;
                 }
                 if (!xwm_send(conn.fd(), XWM_MSG_RUN, payload.data(), (uint32_t)payload.size())) {
@@ -236,8 +239,8 @@ int main(int argc, char *argv[])
 
     // Send ATTACH_ACK.  Our real output is reported once the event loop
     // starts (picker_run), when the display state is given the connection.
-    xwm_msg_header ack{XWM_MSG_ATTACH_ACK, 0};
-    conn.send_raw(&ack, sizeof(ack));
+    xwm_attach_ack ack{XWM_PROTOCOL_VERSION};
+    xwm_send(conn.fd(), XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
 
     // Attach input capture (non-fatal if no seat available)
     input_init(disp.impl_, &conn);

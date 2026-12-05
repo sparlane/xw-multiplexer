@@ -264,7 +264,8 @@ static inline bool viewer_connect(Viewer *v, const char *path)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
     if (connect(v->fd, (sockaddr *)&addr, sizeof(addr)) < 0) return false;
     if (!viewer_wait_type(v, nullptr, XWM_MSG_HELLO, 2000)) return false;
-    return viewer_send(v, XWM_MSG_ATTACH_ACK, nullptr, 0);
+    xwm_attach_ack ack{XWM_PROTOCOL_VERSION};
+    return viewer_send(v, XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
 }
 
 static inline void viewer_close(Viewer *v)
