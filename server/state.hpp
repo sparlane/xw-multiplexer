@@ -51,6 +51,7 @@ struct xwm_state {
     xwm_output_info         output;                  // what they advertise
     struct wl_list          keyboard_resources;      // every wl_keyboard (resource links)
     std::string             keymap;                  // XKB_V1 text sent to keyboards (no NUL)
+    std::string             default_keymap;          // built-in keymap (us)
     int32_t                 repeat_rate  = 25;       // keys/s
     int32_t                 repeat_delay = 600;      // ms
     struct xwm_session     *session;                 // session manager (viewer socket)

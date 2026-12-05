@@ -21,7 +21,8 @@
 #include <stdint.h>
 #include <vector>
 
-static constexpr uint32_t XWM_MAX_BUFFER_SCALE = 8;
+// Wayland sets no upper bound on scales; this only rejects nonsense values.
+static constexpr uint32_t XWM_MAX_BUFFER_SCALE = 256;
 
 struct xwm_framebuffer {
     uint32_t             width  = 0;

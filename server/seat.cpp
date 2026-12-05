@@ -205,7 +205,8 @@ void seat_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->cursor_surface_listener.link);
     wl_list_init(&state->keyboard_resources);
-    state->keymap      = default_keymap();
+    state->default_keymap = default_keymap();
+    state->keymap         = state->default_keymap;
     state->seat_global = wl_global_create(state->display, &wl_seat_interface, 9, state, seat_bind);
 }
 
@@ -321,8 +322,10 @@ std::string seat_normalize_keymap(const char *text)
 void seat_set_keymap(struct xwm_state *state, const std::string &keymap, int32_t repeat_rate,
                      int32_t repeat_delay)
 {
-    repeat_rate  = std::max(repeat_rate, 0);
-    repeat_delay = std::max(repeat_delay, 0);
+    // Keep repeat settings within what any real keyboard would use, so a
+    // misbehaving viewer can't make apps flood themselves with repeats.
+    repeat_rate  = std::clamp(repeat_rate, 0, 1000);   // keys per second
+    repeat_delay = std::clamp(repeat_delay, 0, 10000); // ms
     if (keymap.empty() || (keymap == state->keymap && repeat_rate == state->repeat_rate &&
                            repeat_delay == state->repeat_delay))
         return;
