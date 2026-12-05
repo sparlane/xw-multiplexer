@@ -26,7 +26,8 @@
  *     one, after far fewer than 20 keymap events.
  * 14. NO_KEYMAP from the primary viewer: apps fall back to the built-in (us).
  * 15. A scale-2 cursor surface: CURSOR carries buffer scale 2 and the
- *     logical hotspot.
+ *     logical hotspot; committing scale 1 without a new buffer resends it
+ *     at scale 1.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_env <viewer-socket-path>
  */
@@ -574,6 +575,19 @@ int main(int argc, char **argv)
               "step 15: CURSOR %ux%u scale %u hotspot %d,%d, want 32x32 scale 2 hotspot 4,6",
               a.cursor.width, a.cursor.height, a.cursor.scale, a.cursor.hotspot_x,
               a.cursor.hotspot_y);
+        // A scale change committed without a new buffer: the same pixels,
+        // now at scale 1, are sent again.
+        before = a.cursors;
+        wl_surface_set_buffer_scale(csurf, 1);
+        wl_surface_commit(csurf);
+        wl_display_roundtrip(dpy);
+        cuntil = now_ms() + 2000;
+        while (now_ms() < cuntil && !(a.cursors > before && a.cursor.scale == 1)) {
+            usleep(20 * 1000);
+            viewer_drain(a);
+        }
+        CHECK(a.cursors > before && a.cursor.scale == 1 && a.cursor.width == 32,
+              "step 15: scale change without a buffer not sent (CURSOR scale %u)", a.cursor.scale);
         wl_pointer_set_cursor(ptr, 0, nullptr, 0, 0);
         wl_surface_destroy(csurf);
         wl_buffer_destroy(cbuf);
