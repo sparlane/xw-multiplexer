@@ -99,12 +99,16 @@ struct xwm_state {
     int32_t                         repeat_rate  = 25;  // keys/s
     int32_t                         repeat_delay = 600; // ms
     struct xwm_session             *session;            // session manager (viewer socket)
-    struct wl_event_source         *frame_timer;        // 60Hz frame pacing
-    struct wl_resource             *cursor_surface;     // current cursor wl_surface (or nullptr)
-    struct wl_listener cursor_surface_listener;         // fires when cursor surface is destroyed
-    int32_t            cursor_hotspot_x;
-    int32_t            cursor_hotspot_y;
-    uint32_t           next_surface_id = 1; // monotonic counter for surface IDs
+    struct wl_event_source         *frame_timer;        // frame pacing (compositor_tick)
+    // Frame callback interval while no viewer is attached
+    // (XWM_IDLE_FRAME_INTERVAL_MS; 16 means no throttling)
+    int                 idle_frame_interval_ms = 1000;
+    bool                frame_timer_idle       = false; // the timer is waiting the idle interval
+    struct wl_resource *cursor_surface;                 // current cursor wl_surface (or nullptr)
+    struct wl_listener  cursor_surface_listener;        // fires when cursor surface is destroyed
+    int32_t             cursor_hotspot_x;
+    int32_t             cursor_hotspot_y;
+    uint32_t            next_surface_id = 1; // monotonic counter for surface IDs
 
     // Clipboard (selection)
     struct wl_resource *sel_source = nullptr; // current app clipboard source (wl_data_source)

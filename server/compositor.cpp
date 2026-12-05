@@ -761,6 +761,48 @@ void compositor_tick(struct xwm_state *state)
         fire_frame_callbacks(&surf->current.frame_callbacks, ms);
 }
 
+static constexpr int FRAME_INTERVAL_MS = 16; // ~60Hz
+
+// While nobody watches, apps drawing for frame callbacks needn't run at
+// 60Hz: they are paced at the idle interval until a viewer attaches.
+static int frame_interval(struct xwm_state *state)
+{
+    state->frame_timer_idle =
+        state->idle_frame_interval_ms > FRAME_INTERVAL_MS && !session_has_viewers(state);
+    return state->frame_timer_idle ? state->idle_frame_interval_ms : FRAME_INTERVAL_MS;
+}
+
+static int on_frame_timer(void *data)
+{
+    auto *state = (xwm_state *)data;
+    compositor_tick(state);
+    wl_event_source_timer_update(state->frame_timer, frame_interval(state));
+    return 0;
+}
+
+void compositor_start_frame_timer(struct xwm_state *state)
+{
+    if (const char *iv = getenv("XWM_IDLE_FRAME_INTERVAL_MS")) {
+        char *end = nullptr;
+        long  ms  = strtol(iv, &end, 10);
+        if (end != iv && *end == '\0' && ms >= FRAME_INTERVAL_MS && ms <= 60000)
+            state->idle_frame_interval_ms = (int)ms;
+        else
+            fprintf(stderr, "compositor: ignoring invalid XWM_IDLE_FRAME_INTERVAL_MS=%s\n", iv);
+    }
+    state->frame_timer =
+        wl_event_loop_add_timer(wl_display_get_event_loop(state->display), on_frame_timer, state);
+    if (state->frame_timer) wl_event_source_timer_update(state->frame_timer, frame_interval(state));
+}
+
+void compositor_viewer_attached(struct xwm_state *state)
+{
+    if (state->frame_timer && state->frame_timer_idle) {
+        state->frame_timer_idle = false;
+        wl_event_source_timer_update(state->frame_timer, 1);
+    }
+}
+
 void compositor_send_enter_for_output(struct xwm_state *state, struct wl_resource *output_res)
 {
     wl_client        *client = wl_resource_get_client(output_res);

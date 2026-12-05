@@ -106,6 +106,10 @@ hidden.
 Both programs log connections and similar events to stdout. Set `XWM_LOG=debug` for per-request
 detail when something misbehaves, or `XWM_LOG=warn` for problems only.
 
+While no viewer is attached the server answers apps' frame requests only once a second, so
+animating apps left running in a detached session use little CPU; set
+`XWM_IDLE_FRAME_INTERVAL_MS` to change that (16 keeps them at 60Hz).
+
 ## Limitations
 
 - Software rendering only (`wl_shm`); apps that require GPU buffers (EGL/dmabuf) won't display.
