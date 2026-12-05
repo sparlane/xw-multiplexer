@@ -6,6 +6,7 @@
 #include "data_device.hpp"
 
 #include <algorithm>
+#include <stdio.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -21,8 +22,26 @@ struct pending_read {
     bool                    is_dnd;    // XWM_MSG_DND_DATA vs XWM_MSG_SEL_DATA
     char                    mime[128];
     std::vector<uint8_t>    data;
+    bool                    too_big = false; // more than XWM_MAX_SEL_DATA_BYTES: send nothing
     struct wl_event_source *source;
 };
+
+// Reads in progress at once (each holds a pipe and up to
+// XWM_MAX_SEL_DATA_BYTES); further requests are answered with no data.
+static constexpr size_t MAX_PENDING_READS = 16;
+
+// Answer a viewer's request for app data (empty: none available).
+static void send_source_data(xwm_session *sess, uint64_t viewer_id, bool is_dnd, const char *mime,
+                             const std::vector<uint8_t> &data)
+{
+    viewer_conn *v = viewer_by_id(sess, viewer_id);
+    if (!v) return;
+    xwm_sel_data_hdr hdr{};
+    strncpy(hdr.mime, mime, sizeof(hdr.mime) - 1);
+    hdr.nbytes    = (uint32_t)data.size();
+    auto msg_type = is_dnd ? XWM_MSG_DND_DATA : XWM_MSG_SEL_DATA;
+    viewer_enqueue(v, build_msg2(msg_type, &hdr, sizeof(hdr), data.data(), data.size()));
+}
 
 // ---------------------------------------------------------------------------
 // Async pipe-read callback (for outgoing clipboard / DnD data from the app)
@@ -37,6 +56,11 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
         for (;;) {
             n = read(pr->read_fd, buf, sizeof(buf));
             if (n > 0) {
+                if (pr->data.size() + (size_t)n > XWM_MAX_SEL_DATA_BYTES) {
+                    // An app can write without end: stop here, send nothing.
+                    pr->too_big = true;
+                    break;
+                }
                 pr->data.insert(pr->data.end(), buf, buf + (size_t)n);
                 continue;
             }
@@ -44,7 +68,7 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
             break;
         }
         // Not at EOF yet (EAGAIN): keep waiting for more data or the hangup.
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (!pr->too_big && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     }
 
     // Pipe closed by app (or error) — send whatever we read to the viewer
@@ -53,16 +77,12 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
     close(pr->read_fd);
     pr->read_fd = -1;
 
-    if (viewer_conn *v = viewer_by_id(pr->sess, pr->viewer_id)) {
-        xwm_sel_data_hdr hdr{};
-        memcpy(hdr.mime, pr->mime, sizeof(hdr.mime));
-        hdr.mime[sizeof(hdr.mime) - 1] = '\0';
-        hdr.nbytes                     = (uint32_t)pr->data.size();
-
-        auto msg_type = pr->is_dnd ? XWM_MSG_DND_DATA : XWM_MSG_SEL_DATA;
-        viewer_enqueue(v,
-                       build_msg2(msg_type, &hdr, sizeof(hdr), pr->data.data(), pr->data.size()));
+    if (pr->too_big) {
+        fprintf(stderr, "session: %s data for '%s' exceeds %u bytes, not sent\n",
+                pr->is_dnd ? "drag" : "clipboard", pr->mime, XWM_MAX_SEL_DATA_BYTES);
+        std::vector<uint8_t>().swap(pr->data);
     }
+    send_source_data(pr->sess, pr->viewer_id, pr->is_dnd, pr->mime, pr->data);
 
     // Remove from session's list
     auto &vec = pr->sess->pending_reads;
@@ -79,7 +99,20 @@ void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const 
                        uint64_t viewer_id, bool is_dnd)
 {
     int pipefd[2];
-    if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) return;
+    if (!source_res) { // no selection / drag (any more): nothing to read
+        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        return;
+    }
+    if (sess->pending_reads.size() >= MAX_PENDING_READS) {
+        fprintf(stderr, "session: %zu data reads in progress, request for '%s' refused\n",
+                sess->pending_reads.size(), mime);
+        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        return;
+    }
+    if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) {
+        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        return;
+    }
     // Only the read end needs to be non-blocking; write end is for the app
     int flags = fcntl(pipefd[1], F_GETFL, 0);
     if (flags >= 0) fcntl(pipefd[1], F_SETFL, flags & ~O_NONBLOCK);
@@ -95,6 +128,12 @@ void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const 
     strncpy(pr->mime, mime, sizeof(pr->mime) - 1);
     pr->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), pipefd[0],
                                       WL_EVENT_READABLE | WL_EVENT_HANGUP, on_pipe_readable, pr);
+    if (!pr->source) {
+        close(pipefd[0]);
+        delete pr;
+        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        return;
+    }
     sess->pending_reads.push_back(pr);
 }
 

@@ -432,6 +432,13 @@ struct __attribute__((packed)) xwm_sel_data_hdr {
     // followed by nbytes data bytes
 };
 
+// Largest clipboard / DnD transfer (nbytes) either side sends; with its
+// header it is the server's largest inbound message (16 MiB).  Data that
+// doesn't fit isn't transferred: the reader gets an empty transfer.  Every
+// SEL_REQ / DND_DATA_REQ / SEL_FETCH gets exactly one answer.
+static constexpr uint32_t XWM_MAX_SEL_DATA_BYTES =
+    16 * 1024 * 1024 - (uint32_t)sizeof(xwm_sel_data_hdr);
+
 // ---------------------------------------------------------------------------
 // Helper: write an XWM message header + payload to a fd (best-effort)
 // ---------------------------------------------------------------------------

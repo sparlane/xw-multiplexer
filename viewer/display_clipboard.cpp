@@ -71,13 +71,26 @@ static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_da
 {
     auto *pf = (PendingFetch *)user_data;
 
+    bool too_big = false;
     if (cond & G_IO_IN) {
         uint8_t buf[4096];
         ssize_t n;
-        while ((n = read(pf->read_fd, buf, sizeof(buf))) > 0)
+        while ((n = read(pf->read_fd, buf, sizeof(buf))) > 0) {
+            // The server takes at most XWM_MAX_SEL_DATA_BYTES (more would
+            // get this viewer disconnected): send nothing instead.
+            if (pf->data.size() + (size_t)n > XWM_MAX_SEL_DATA_BYTES) {
+                too_big = true;
+                break;
+            }
             pf->data.insert(pf->data.end(), buf, buf + (size_t)n);
-        if (!(cond & G_IO_HUP) && (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
+        }
+        if (!too_big && !(cond & G_IO_HUP) && (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
             return G_SOURCE_CONTINUE; // not done yet
+    }
+    if (too_big) {
+        fprintf(stderr, "xw-view: clipboard data for '%s' exceeds %u bytes, not sent\n",
+                pf->mime.c_str(), XWM_MAX_SEL_DATA_BYTES);
+        std::vector<uint8_t>().swap(pf->data);
     }
 
     // EOF / HUP: send SEL_FETCHED to server
