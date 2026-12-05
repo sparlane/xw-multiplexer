@@ -461,6 +461,13 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
     }
 
+    // Not answering pings (the default is responsive)
+    if (surf->role == XWM_SURFACE_ROLE_TOPLEVEL &&
+        !xdg_shell_client_responsive(v->sess->state, wl_resource_get_client(surf->self))) {
+        xwm_surface_responsive r{surf->id, 0};
+        viewer_send(v, XWM_MSG_SURFACE_RESPONSIVE, &r, sizeof(r));
+    }
+
     // Input region, unless it's the default (the whole surface); before the
     // frame, so its content is never shown with the default region
     if (surf->viewer_input_valid && !surf->viewer_input_infinite) {
@@ -1160,6 +1167,14 @@ void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, co
     xwm_surface_app_id sa{surface_id};
     strncpy(sa.app_id, app_id, sizeof(sa.app_id) - 1);
     viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)));
+}
+
+void session_surface_responsive(struct xwm_state *state, uint32_t surface_id, bool responsive)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_surface_responsive m{surface_id, responsive ? 1u : 0u};
+    viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_RESPONSIVE, &m, sizeof(m)));
 }
 
 const char *session_socket_path(struct xwm_state *state)

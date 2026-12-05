@@ -43,6 +43,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_POPUP_DONE           = 0x34, // viewer→server: the real compositor dismissed a popup
     XWM_MSG_RUN                  = 0x35, // viewer→server: start a program in the session
     XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
+    XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -83,7 +84,8 @@ enum xwm_encoding : uint32_t {
 //   7: POPUP_PLACE / POPUP_PLACED / POPUP_DONE (popups placed by the
 //      primary viewer's real compositor)
 //   8: RUN / RUN_RESULT (the server starts a program in the session)
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 8;
+//   9: SURFACE_RESPONSIVE
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 9;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -220,6 +222,17 @@ struct __attribute__((packed)) xwm_run_result {
     uint32_t token;
     int32_t  pid;   // the program's pid, or 0 on failure
     int32_t  error; // 0, or an errno value (EINVAL: malformed request)
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_RESPONSIVE (server→viewers): whether the app owning
+// toplevel `surface_id` answers xdg_wm_base.ping.  Sent for each of its
+// toplevels when that changes, and after SURFACE_NEW while it is not
+// responding.  A toplevel is responsive until told otherwise.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_responsive {
+    uint32_t surface_id;
+    uint32_t responsive; // 0 or 1
 };
 
 // ---------------------------------------------------------------------------
