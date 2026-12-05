@@ -144,6 +144,51 @@ static void case_frame_callbacks()
     CHECK(server_alive(), "server alive after disconnect with pending callbacks");
 }
 
+// A wl_subsurface whose wl_surface (or parent) is gone becomes inert:
+// requests on it must not touch the destroyed surface.
+static void case_subsurface_orphaned()
+{
+    conn c;
+    CHECK(conn_open(&c), "connect");
+    wl_surface    *parent = wl_compositor_create_surface(c.comp);
+    wl_surface    *child  = wl_compositor_create_surface(c.comp);
+    wl_subsurface *ss     = wl_subcompositor_get_subsurface(c.sub, child, parent);
+    wl_surface_destroy(child);
+    wl_display_roundtrip(c.dpy);
+    // Reuse the freed memory with new surfaces, then poke the subsurface.
+    for (int i = 0; i < 32; ++i) wl_compositor_create_surface(c.comp);
+    wl_display_roundtrip(c.dpy);
+    wl_subsurface_set_position(ss, 123, 456);
+    wl_subsurface_place_above(ss, parent);
+    wl_subsurface_set_sync(ss);
+    wl_subsurface_set_desync(ss);
+    wl_surface_commit(parent);
+    CHECK(wl_display_roundtrip(c.dpy) >= 0, "requests on a subsurface whose surface is gone");
+    wl_subsurface_destroy(ss);
+    CHECK(wl_display_roundtrip(c.dpy) >= 0, "destroying it");
+
+    // Parent destroyed first.
+    parent = wl_compositor_create_surface(c.comp);
+    child  = wl_compositor_create_surface(c.comp);
+    ss     = wl_subcompositor_get_subsurface(c.sub, child, parent);
+    wl_surface_destroy(parent);
+    wl_display_roundtrip(c.dpy);
+    wl_subsurface_set_position(ss, 1, 2);
+    wl_surface_commit(child);
+    CHECK(wl_display_roundtrip(c.dpy) >= 0, "requests on a subsurface whose parent is gone");
+    wl_subsurface_destroy(ss);
+    wl_surface_destroy(child);
+    CHECK(wl_display_roundtrip(c.dpy) >= 0, "destroying them");
+
+    // Disconnecting with a live subsurface tree tears it down in id order.
+    parent = wl_compositor_create_surface(c.comp);
+    child  = wl_compositor_create_surface(c.comp);
+    wl_subcompositor_get_subsurface(c.sub, child, parent);
+    wl_display_flush(c.dpy);
+    conn_close(&c);
+    CHECK(server_alive(), "server alive after subsurface cases");
+}
+
 int main()
 {
     struct {
@@ -151,6 +196,7 @@ int main()
         void (*fn)();
     } cases[] = {
         {"frame_callbacks", case_frame_callbacks},
+        {"subsurface_orphaned", case_subsurface_orphaned},
     };
     for (auto &cs : cases) {
         int before = failures;

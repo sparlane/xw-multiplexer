@@ -8,6 +8,7 @@
 #include "../common/wire.hpp"
 
 struct xwm_state;
+struct xwm_subsurface_data;
 
 // Called by the 60Hz frame timer to fire pending frame callbacks
 void compositor_tick(struct xwm_state *state);
@@ -69,6 +70,12 @@ struct xwm_surface_data {
     uint64_t             snapshot_gen    = 0;     // bumped for each new snapshot sent to viewers
     int32_t              snapshot_scale  = 1;     // buffer scale of the snapshot
     bool                 entered         = false; // wl_surface.enter sent
+
+    // The wl_subsurface giving this surface its role, and those it is the
+    // parent of.  Each side clears the other's pointer when it goes, so a
+    // wl_subsurface outliving either surface is inert.
+    xwm_subsurface_data               *subsurface = nullptr;
+    std::vector<xwm_subsurface_data *> child_subsurfaces;
 
     // Linked xdg_surface resource for the top-level role, if any.
     wl_resource *xdg_surface_res = nullptr;
