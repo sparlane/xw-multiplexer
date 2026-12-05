@@ -17,7 +17,10 @@ struct xwm_surface_pending {
     wl_resource *buffer; // wl_buffer resource (nullptr = detach)
     bool         has_buffer;
     int32_t      attach_x, attach_y;
-    wl_resource *frame_callback; // wl_callback resource
+    // wl_callback resources (wl_resource_get_link), each unlinked by its
+    // destructor: all of them fire, and a callback destroyed first (client
+    // teardown) is never destroyed twice.  Initialised in create_surface.
+    struct wl_list frame_callbacks;
     // Damage accumulated since the last commit, kept in the coordinate space
     // the client used: wl_surface.damage (surface) or .damage_buffer (buffer).
     struct damage_rect {
