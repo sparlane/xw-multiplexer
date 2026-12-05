@@ -722,8 +722,10 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     sn.format     = surf->snapshot_format;
     sn.role       = surf->role;
     sn.parent_id  = surf->popup_parent;
-    sn.popup_x    = surf->popup_x;
-    sn.popup_y    = surf->popup_y;
+    int32_t px, py;
+    surface_popup_viewer_pos(v->sess->state, surf, &px, &py);
+    sn.popup_x = px;
+    sn.popup_y = py;
     viewer_forget_surface(v, surf->id);
     viewer_send(v, XWM_MSG_SURFACE_NEW, &sn, sizeof(sn));
 
@@ -1340,8 +1342,10 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         sn.format     = surf->snapshot_format;
         sn.role       = surf->role;
         sn.parent_id  = surf->popup_parent;
-        sn.popup_x    = surf->popup_x;
-        sn.popup_y    = surf->popup_y;
+        int32_t px, py;
+        surface_popup_viewer_pos(state, surf, &px, &py);
+        sn.popup_x = px;
+        sn.popup_y = py;
         for (auto *v : sess->viewers)
             if (!v->dead) viewer_forget_surface(v, surf->id);
         broadcast(sess, build_msg(XWM_MSG_SURFACE_NEW, &sn, sizeof(sn)));
@@ -1464,10 +1468,12 @@ void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
               CURSOR_KEY);
 }
 
-void session_popup_moved(struct xwm_state *state, uint32_t surface_id, int32_t x, int32_t y)
+void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)
 {
     auto *sess = state->session;
     if (!sess) return;
-    xwm_popup_position msg{surface_id, x, y};
+    int32_t x, y;
+    surface_popup_viewer_pos(state, surf, &x, &y);
+    xwm_popup_position msg{surf->id, x, y};
     broadcast(sess, build_msg(XWM_MSG_POPUP_POSITION, &msg, sizeof(msg)));
 }

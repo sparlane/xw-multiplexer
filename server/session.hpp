@@ -38,8 +38,9 @@ void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id
 // Notify the primary viewer that a surface requested an interactive resize.
 void session_surface_resize_requested(struct xwm_state *state, uint32_t surface_id, uint32_t edges);
 
-// A popup's position (relative to its parent's window geometry) changed.
-void session_popup_moved(struct xwm_state *state, uint32_t surface_id, int32_t x, int32_t y);
+// A popup's position changed, or its parent's image moved under it: send
+// its position relative to the parent's image (surface_popup_viewer_pos).
+void session_popup_moved(struct xwm_state *state, const struct xwm_surface_data *surf);
 
 // Notify the primary viewer that a surface requested maximize.
 void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id);

@@ -6,6 +6,7 @@
  */
 #include "../server/positioner.hpp"
 #include "../xdg-shell-server.h"
+#include <stdint.h>
 #include <stdio.h>
 
 static int failures = 0;
@@ -33,7 +34,7 @@ static xwm_positioner base(uint32_t anchor, uint32_t gravity)
 
 int main()
 {
-    const xwm_rect32 none{}; // no constraint
+    const xwm_rect64 none{}; // no constraint
 
     // ---- anchor points (gravity BOTTOM_RIGHT: popup's top-left at the point)
     const uint32_t BR = XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT;
@@ -89,7 +90,7 @@ int main()
         p.gravity     = XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT;
         return p;
     };
-    const xwm_rect32 area{0, 0, 400, 300};
+    const xwm_rect64 area{0, 0, 400, 300};
 
     // ---- already fits: no adjustment even with every adjustment enabled
     {
@@ -184,11 +185,47 @@ int main()
     // ---- constraint area not at the origin (a nested popup's parent offset)
     {
         auto       p = menu(160, 10);
-        xwm_rect32 shifted{-200, -50, 400, 300}; // parent at 200,50 in the area
+        xwm_rect64 shifted{-200, -50, 400, 300}; // parent at 200,50 in the area
         p.constraint_adjustment = XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X;
         // unconstrained 160..260 is past 200 (the area's right edge here);
         // flipped 90..190 fits
         expect("shifted area", xwm_positioner_place(p, shifted), 90, 30, 100, 80);
+    }
+
+    // ---- a flip inverts the offset too: 365..465 is off the right edge;
+    // flipped, the anchor point is 390 - 5 and the popup extends left: 285.
+    {
+        auto p                  = menu(360, 50);
+        p.offset_x              = 5;
+        p.constraint_adjustment = XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X;
+        expect("flip_x with offset", xwm_positioner_place(p, area), 285, 70, 100, 80);
+    }
+    // ---- extreme inputs: no overflow (this test is built with UBSan), the
+    // result is clamped to int32 / brought into the area.
+    {
+        xwm_positioner p;
+        p.width       = INT32_MAX;
+        p.height      = INT32_MAX;
+        p.anchor_rect = {INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX};
+        p.anchor      = XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT;
+        p.gravity     = XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT;
+        p.offset_x    = INT32_MAX;
+        p.offset_y    = INT32_MAX;
+        expect("extreme, unconstrained", xwm_positioner_place(p, none), INT32_MAX, INT32_MAX,
+               INT32_MAX, INT32_MAX);
+        p.constraint_adjustment = 0x3f; // everything
+        expect("extreme, constrained", xwm_positioner_place(p, area), 0, 0, 400, 300);
+        p.anchor_rect           = {INT32_MIN, INT32_MIN, 0, 0};
+        p.offset_x              = INT32_MIN;
+        p.offset_y              = INT32_MIN;
+        p.gravity               = XDG_POSITIONER_GRAVITY_TOP_LEFT;
+        p.constraint_adjustment = 0;
+        expect("extreme negative", xwm_positioner_place(p, none), INT32_MIN, INT32_MIN, INT32_MAX,
+               INT32_MAX);
+        const xwm_rect64 far{-(int64_t)INT32_MAX * 64, 0, 400, 300}; // deep nesting offset
+        p.constraint_adjustment = XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X;
+        expect("area beyond int32", xwm_positioner_place(p, far), INT32_MIN, INT32_MIN, INT32_MAX,
+               INT32_MAX);
     }
 
     if (failures) {

@@ -184,7 +184,7 @@ tests/test_primary_env: tests/test_primary_env.cpp common/frame_codec.cpp common
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon) tests/test_primary_env.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) $(shell pkg-config --libs xkbcommon) -lz
 
 tests/test_positioner: tests/test_positioner.cpp server/positioner.cpp server/positioner.hpp $(GEN_SERVER_H)
-	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -I. tests/test_positioner.cpp server/positioner.cpp -o $@
+	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all -I. tests/test_positioner.cpp server/positioner.cpp -o $@
 
 tests/test_popup: tests/test_popup.cpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_popup.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
