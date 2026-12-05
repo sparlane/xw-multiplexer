@@ -474,6 +474,8 @@ void surface_resource_destroy(wl_resource *res)
         if (d->state->cursor_surface == res) d->state->cursor_surface = nullptr;
         wl_list_remove(&d->link);
     }
+    if (d->subsurface) d->subsurface->surface_res = nullptr;
+    for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
     destroy_frame_callbacks(&d->pending.frame_callbacks);
     destroy_frame_callbacks(&d->current.frame_callbacks);
 
@@ -598,6 +600,11 @@ static void subsurface_set_desync(wl_client *, wl_resource *) {}
 static void subsurface_resource_destroy(wl_resource *res)
 {
     auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
+    if (d->surface_res) surface_data_from_resource(d->surface_res)->subsurface = nullptr;
+    if (d->parent_res) {
+        auto &kids = surface_data_from_resource(d->parent_res)->child_subsurfaces;
+        kids.erase(std::remove(kids.begin(), kids.end(), d), kids.end());
+    }
     delete d;
 }
 
@@ -638,9 +645,12 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
     wl_resource_set_implementation(sub->subsurface_res, &subsurface_implementation, sub,
                                    subsurface_resource_destroy);
 
+    auto *parent_d     = surface_data_from_resource(parent);
+    surf_d->subsurface = sub;
+    parent_d->child_subsurfaces.push_back(sub);
+
     surf_d->role                = XWM_SURFACE_ROLE_POPUP;
     surf_d->popup_geom_relative = false;
-    auto *parent_d              = surface_data_from_resource(parent);
     surf_d->popup_parent        = parent_d ? parent_d->id : 0;
     surf_d->popup_x             = 0;
     surf_d->popup_y             = 0;
