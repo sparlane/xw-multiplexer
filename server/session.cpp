@@ -5,6 +5,7 @@
 #include "xdg_shell.hpp"
 #include "data_device.hpp"
 #include "output.hpp"
+#include "runner.hpp"
 #include "../common/wire.hpp"
 #include "../common/frame_codec.hpp"
 #include "../xdg-shell-server.h"
@@ -966,6 +967,61 @@ static int on_viewer_accept(int /*fd*/, uint32_t /*mask*/, void *data)
 }
 
 // ---------------------------------------------------------------------------
+// XWM_MSG_RUN: start a program in the session for a viewer
+// ---------------------------------------------------------------------------
+// Parse `argc` NUL-terminated strings filling `size` bytes exactly.
+static bool parse_run_args(const uint8_t *p, size_t size, uint32_t argc,
+                           std::vector<std::string> *out)
+{
+    if (argc < 1 || argc > XWM_RUN_MAX_ARGC) return false;
+    size_t off = 0;
+    for (uint32_t i = 0; i < argc; ++i) {
+        const void *nul = memchr(p + off, '\0', size - off);
+        if (!nul) return false;
+        size_t len = (size_t)((const uint8_t *)nul - (p + off));
+        out->emplace_back((const char *)p + off, len);
+        off += len + 1;
+    }
+    return off == size && !(*out)[0].empty();
+}
+
+// Only a peer running as the server's user may start programs (the socket
+// is 0700, but its directory may not be private).
+static bool peer_is_us(int fd)
+{
+    struct ucred cred {
+    };
+    socklen_t len = sizeof(cred);
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && len == sizeof(cred) &&
+           cred.uid == geteuid();
+}
+
+static void handle_run(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    xwm_run_result           res{};
+    std::vector<std::string> argv;
+    xwm_run                  req{};
+    if (size >= sizeof(req)) memcpy(&req, data, sizeof(req));
+    res.token = req.token;
+
+    if (!v->sess->state->allow_run || !peer_is_us(v->fd)) {
+        res.error = EPERM;
+    } else if (size < sizeof(req) || size > XWM_RUN_MAX_BYTES ||
+               !parse_run_args(data + sizeof(req), size - sizeof(req), req.argc, &argv)) {
+        res.error = EINVAL;
+    } else {
+        pid_t pid = 0;
+        res.error = runner_spawn(v->sess->name, argv, &pid);
+        if (!res.error) res.pid = (int32_t)pid;
+    }
+
+    std::string what = argv.empty() ? std::string("(rejected)") : "'" + argv[0] + "'";
+    std::cout << "session: fd=" << v->fd << " run " << what << ": "
+              << (res.error ? strerror(res.error) : "pid " + std::to_string(res.pid)) << std::endl;
+    viewer_send(v, XWM_MSG_RUN_RESULT, &res, sizeof(res));
+}
+
+// ---------------------------------------------------------------------------
 // Inbound message dispatch (one complete message from a viewer)
 // ---------------------------------------------------------------------------
 static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, const uint8_t *data,
@@ -989,6 +1045,10 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_ATTACH_ACK:
         std::cout << "session: viewer ack fd=" << fd << std::endl;
+        break;
+
+    case XWM_MSG_RUN:
+        handle_run(v, data, size);
         break;
 
     case XWM_MSG_VIEWER_OUTPUT: {

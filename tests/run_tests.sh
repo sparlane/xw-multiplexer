@@ -44,7 +44,7 @@ sock=xwm-$label-$$
 vsock=$XDG_RUNTIME_DIR/xwm-$sock.viewer.sock
 failed=
 
-"$server" --socket "$sock" &
+XWM_TEST_ENV=server "$server" --socket "$sock" &
 spid=$!
 i=0
 while [ ! -S "$vsock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -93,6 +93,32 @@ WAYLAND_DISPLAY=$sock ./tests/test_popup "$vsock"
 check test_popup $?
 WAYLAND_DISPLAY=$sock ./tests/test_input_region "$vsock"
 check test_input_region $?
+# xw-view --run: the server starts the program, in its own environment
+# (XWM_TEST_ENV and the working directory are the server's), with the
+# session's display and never the real one.
+runout=$XDG_RUNTIME_DIR/xwm-$label-$$.run
+rm -f "$runout"
+XWM_TEST_ENV=viewer WAYLAND_DISPLAY=bogus DISPLAY=:99 \
+    ./xw-view --session "$sock" --run -- sh -c \
+    'printf "%s|%s|%s|%s|%s" "$WAYLAND_DISPLAY" "${DISPLAY-unset}" "${WAYLAND_SOCKET-unset}" "$XWM_TEST_ENV" "$PWD" > "$0.tmp" && mv "$0.tmp" "$0"' \
+    "$runout" >/dev/null
+check xw-view-run $?
+i=0
+while [ ! -f "$runout" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+out=$(cat "$runout" 2>/dev/null)
+rm -f "$runout"
+[ "$out" = "$sock|unset|unset|server|$PWD" ] || { echo "xw-view --run env: '$out'"; check xw-view-run-env 1; }
+# An app started that way reaches viewers.
+./tests/test_viewer_connect "$vsock" & vpid=$!
+sleep 0.1
+./xw-view --server "$vsock" --run ./tests/test_client >/dev/null
+check xw-view-run/test_client $?
+wait $vpid; check xw-view-run/test_viewer_connect $?
+# Failures are reported: no such program, no such session.
+if ./xw-view --session "$sock" --run ./tests/no-such-program 2>/dev/null; then
+    check xw-view-run-missing 1
+fi
+if ./xw-view --session "nosuch-$$" --run true 2>/dev/null; then check xw-view-run-dead 1; fi
 "$conn_test"
 check test_viewer_conn $?
 ./tests/test_frame_codec
@@ -130,7 +156,8 @@ wait $spid; check xw-server $?
 sock2=xwm-$label-worker-$$
 vsock2=$XDG_RUNTIME_DIR/xwm-$sock2.viewer.sock
 # (XWM_FRAME_WORKER=1: whatever the environment says, this run is about it.)
-XWM_FRAME_WORKER=1 XWM_FRAME_COMPRESS_MAX=4096 "$server" --socket "$sock2" &
+# It also runs with --no-run, which must refuse XWM_MSG_RUN.
+XWM_FRAME_WORKER=1 XWM_FRAME_COMPRESS_MAX=4096 "$server" --no-run --socket "$sock2" &
 spid2=$!
 i=0
 while [ ! -S "$vsock2" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -139,6 +166,7 @@ WAYLAND_DISPLAY=$sock2 ./tests/test_frame_damage "$vsock2"
 check worker/test_frame_damage $?
 WAYLAND_DISPLAY=$sock2 ./tests/test_slow_viewer "$vsock2"
 check worker/test_slow_viewer $?
+if ./xw-view --session "$sock2" --run true 2>/dev/null; then check no-run 1; fi
 kill -TERM $spid2 2>/dev/null
 wait $spid2; check worker/xw-server $?
 

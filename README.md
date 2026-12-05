@@ -64,12 +64,20 @@ session doesn't end it (a plain `&` job is killed with the terminal):
 systemd-run --user --unit=xw-work "$PWD/xw-server" --socket work   # or: setsid -f ./xw-server --socket work
 ```
 
-Run apps in it, detached the same way:
+Run apps in it (the server starts them, detached):
 
 ```sh
-WAYLAND_DISPLAY=work setsid -f gnome-text-editor
-WAYLAND_DISPLAY=work setsid -f foot
+./xw-view --session work --run gnome-text-editor
+./xw-view --session work --run foot
 ```
+
+`xw-view --run` asks `xw-server` to start the program, so it runs where the server runs: with the
+server's environment, working directory and namespaces (useful when the server lives in a
+container, on another login or under systemd), detached in its own session, with
+`WAYLAND_DISPLAY` set to the session and `DISPLAY` removed, and with GTK, Qt, SDL, Firefox and
+Electron asked for their Wayland backend so the app can't end up on your real desktop. `xw-view`
+prints the new pid and exits; the app's output goes to the server's. Start the server with
+`--no-run` to refuse such requests. Setting `WAYLAND_DISPLAY=work` yourself works too.
 
 Attach a viewer from your desktop. The viewer socket is `$XDG_RUNTIME_DIR/xwm-<name>.viewer.sock`:
 
@@ -85,7 +93,9 @@ Viewer options:
 | Option | Meaning |
 |--------|---------|
 | `--server PATH` | Viewer socket to connect to (default `$XDG_RUNTIME_DIR/xwm-wayland-0.viewer.sock`) |
+| `--session NAME` | Same as `--server $XDG_RUNTIME_DIR/xwm-NAME.viewer.sock` |
 | `--list` | Print the viewer sockets of running sessions and exit |
+| `--run PROG [ARGS...]` | Don't view: have the server start `PROG` as an app of the session (everything after `--run` is the command; `PROG` is looked up in the server's `PATH`) |
 | `--filter TEXT` | Show a window once its title or app-id contains `TEXT` (ASCII case-insensitive); a window that's already shown stays shown |
 | `--surface ID` | Only show the window with this surface id (repeatable) |
 | `--real-popups` | Show menus as real popups of your compositor, which places them using the window's real position (experimental) |

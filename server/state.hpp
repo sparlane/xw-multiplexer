@@ -69,6 +69,7 @@ struct xwm_output_info {
 
 struct xwm_state {
     struct wl_display *display;
+    bool               allow_run = true; // viewers may start programs (XWM_MSG_RUN)
     uint32_t           next_serial;
     struct wl_list     surfaces; // xwm_surface_data::link
     struct wl_global  *output_global;

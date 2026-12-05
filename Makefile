@@ -59,6 +59,7 @@ SERVER_SRCS := $(COMMON_SRCS) \
                server/xdg_shell.cpp \
                server/positioner.cpp \
                server/session.cpp \
+               server/runner.cpp \
                server/data_device.cpp
 
 # Viewer sources
@@ -242,18 +243,18 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_positioner      xdg_positioner placement unit test (no server)
 # The server must also exit 0 on SIGTERM.  `check` tests the release binary
 # (no sanitizers); leak-check and asan-check run the same tests under UBSan.
-check: xw-server $(TEST_BINS)
+check: xw-server xw-view $(TEST_BINS)
 	@tests/run_tests.sh ./xw-server
 
 # Leak-check: server (and, with a real compositor, viewer) built with LSan;
 # LSan exits 23 at shutdown if any heap leak is found.
-leak-check: xw-server-lsan xw-view-lsan $(TEST_BINS)
+leak-check: xw-server-lsan xw-view-lsan xw-view $(TEST_BINS)
 	@LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
 	  tests/run_tests.sh --label leak-check --viewer ./xw-view-lsan ./xw-server-lsan
 
 # ASan + UBSan: the server and the viewer reader under AddressSanitizer
 # (use-after-free, overflows, leaks) with UBSan errors fatal.
-asan-check: xw-server-asan tests/test_viewer_conn-asan $(TEST_BINS)
+asan-check: xw-server-asan xw-view tests/test_viewer_conn-asan $(TEST_BINS)
 	@ASAN_OPTIONS="detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1" \
 	  tests/run_tests.sh --label asan-check --conn-test ./tests/test_viewer_conn-asan ./xw-server-asan
 
