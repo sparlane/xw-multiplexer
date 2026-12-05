@@ -584,6 +584,11 @@ int main(int argc, char **argv)
         }
         CHECK(enter >= 0 && press > enter, "step 16: no enter before the reclaiming press");
     }
+    // The server handles a viewer's messages in order, so the motion sent
+    // before the click has been processed by now: it must not have been
+    // forwarded (or claimed primary) late either.
+    CHECK(b.ptr_count("motion") == 0, "step 16: non-primary motion forwarded (%d)",
+          b.ptr_count("motion"));
     // ... and viewer 2's pointer motion no longer reaches the apps.
     b.clear();
     {
