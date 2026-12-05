@@ -217,7 +217,7 @@ tests/test_input_region: tests/test_input_region.cpp common/wire.hpp tests/xdg-s
 tests/test_seat_clients: tests/test_seat_clients.cpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_seat_clients.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
-tests/test_subsurface: tests/test_subsurface.cpp common/wire.hpp tests/xdg-shell-client.o
+tests/test_subsurface: tests/test_subsurface.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_subsurface.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
 tests/test_hostile_client: tests/test_hostile_client.cpp

@@ -87,6 +87,7 @@ tests/
   test_popup.cpp      — popup configure/viewer positions, nested constraint, reposition, positioner errors
   test_positioner.cpp — unit test for server/positioner.cpp
   test_input_region.cpp — input regions reach viewers in image coordinates (holes, late viewer, extremes)
+  harness.hpp         — shared helpers for C++ tests playing app and viewer (App, Toplevel, Viewer, CHECK)
   test_subsurface.cpp — sub-surface position timing, unmapping and parent validation as a viewer sees them
   test_hostile_client.cpp — odd or abusive Wayland requests must not crash or corrupt the server
 ```
