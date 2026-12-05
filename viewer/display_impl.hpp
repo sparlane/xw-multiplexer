@@ -211,6 +211,9 @@ struct ViewerDisplayImpl {
     // Pending DnD send requests: same pattern for DnD_DATA_REQ / DND_DATA
     std::vector<std::pair<std::string, int>> dnd_pending_sends; // {mime, write_fd}
 
+    // Toplevels whose app isn't answering pings (SURFACE_RESPONSIVE)
+    std::unordered_set<uint32_t> unresponsive;
+
     // --- Drag-and-drop ---
 
     // Our DnD data source on the real compositor (set when DND_START arrives)
@@ -223,6 +226,8 @@ struct ViewerDisplayImpl {
 void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);
+// Set the window title: the app's, marked while it isn't responding.
+void vs_apply_title(ViewerDisplayImpl *impl, ViewerSurface *vs);
 
 // Send XWM_MSG_VIEWER_OUTPUT for the output our windows are on, if it changed.
 void display_report_output(ViewerDisplayImpl *impl);

@@ -59,12 +59,14 @@ struct App {
     wl_data_device_manager *ddm          = nullptr;
     bool                    answer_pings = true; // pong xdg_wm_base.ping
     int                     pings        = 0;    // pings received
+    uint32_t                last_ping    = 0;    // its serial
 };
 
 static void harness_ping(void *data, xdg_wm_base *b, uint32_t serial)
 {
     auto *a = (App *)data;
     a->pings++;
+    a->last_ping = serial;
     if (a->answer_pings) xdg_wm_base_pong(b, serial);
 }
 static const xdg_wm_base_listener harness_wm_listener = {harness_ping};

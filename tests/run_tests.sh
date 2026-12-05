@@ -178,6 +178,19 @@ if ./xw-view --session "$sock2" --run true 2>/dev/null; then check no-run 1; fi
 kill -TERM $spid2 2>/dev/null
 wait $spid2; check worker/xw-server $?
 
+# Third server pinging apps every 100 ms, for test_ping.
+sock3=xwm-$label-ping-$$
+vsock3=$XDG_RUNTIME_DIR/xwm-$sock3.viewer.sock
+XWM_PING_INTERVAL_MS=100 "$server" --socket "$sock3" &
+spid3=$!
+i=0
+while [ ! -S "$vsock3" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+sleep 0.1
+WAYLAND_DISPLAY=$sock3 ./tests/test_ping "$vsock3"
+check test_ping $?
+kill -TERM $spid3 2>/dev/null
+wait $spid3; check ping/xw-server $?
+
 if [ -n "$failed" ]; then
     echo "$label: FAIL:$failed"
     exit 1

@@ -85,6 +85,7 @@ int main(int argc, char *argv[])
     if (!session_init(state, sess_name)) {
         std::cerr << "xw-server: failed to create viewer socket\n";
         session_destroy(state);
+        xdg_shell_destroy(state);
         data_device_destroy(state);
         wl_display_destroy(display);
         delete state;
@@ -118,6 +119,7 @@ int main(int argc, char *argv[])
     wl_display_run(display);
 
     wl_event_source_remove(state->frame_timer);
+    xdg_shell_destroy(state);
     // Disconnect the apps first: their resources' destroy handlers still
     // use the session, and per-client state is freed with them.
     wl_display_destroy_clients(display);
