@@ -112,6 +112,13 @@ struct viewer_conn {
 
     std::map<uint32_t, viewer_surface> surfaces; // by surface id
 
+    // Where this viewer's pointer is (from its enter/motion/leave, tracked
+    // even while it isn't primary), so a click that claims primary can
+    // first enter the surface at the right spot: buttons carry no position.
+    bool       ptr_inside  = false;
+    uint32_t   ptr_surface = 0;
+    wl_fixed_t ptr_x = 0, ptr_y = 0;
+
     // What this viewer reported about its real display; applied to the
     // session while it is the primary viewer.
     bool            has_output = false;
@@ -933,33 +940,63 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         xwm_input_ptr p;
         memcpy(&p, data, sizeof(p));
 
-        // PTR_ENTER transfers primary to the viewer the pointer just entered.
-        // Other event types do not claim primary: a stale PTR_LEAVE from the
-        // viewer the pointer just left must not un-enter the surface by
-        // reclaiming primary and forwarding a spurious leave to the app.
-        if ((xwm_ptr_event)p.event_type == XWM_PTR_ENTER) claim_primary();
+        const auto type = (xwm_ptr_event)p.event_type;
+
+        // Window-geometry offset of a surface (pixels → wl_fixed).  The
+        // viewer renders the cropped snapshot, so pointer coords arriving
+        // here are relative to the cropped origin; add wgeom_x/y to get the
+        // position in the original client surface coordinate space.
+        auto geom_offset = [&](uint32_t surface_id, wl_fixed_t *ox, wl_fixed_t *oy) {
+            *ox = *oy = 0;
+            xwm_surface_data *s;
+            wl_list_for_each(s, &sess->state->surfaces, link)
+            {
+                if (s->id == surface_id && s->wgeom_w > 0) {
+                    *ox = wl_fixed_from_int(s->wgeom_x);
+                    *oy = wl_fixed_from_int(s->wgeom_y);
+                    return;
+                }
+            }
+        };
+
+        // Remember where this viewer's pointer is, primary or not.
+        if (type == XWM_PTR_ENTER || type == XWM_PTR_MOTION) {
+            v->ptr_inside  = true;
+            v->ptr_surface = p.surface_id;
+            v->ptr_x       = (wl_fixed_t)p.x;
+            v->ptr_y       = (wl_fixed_t)p.y;
+        } else if (type == XWM_PTR_LEAVE && p.surface_id == v->ptr_surface) {
+            v->ptr_inside = false;
+        }
+
+        // A pointer enter, a button press or a scroll claims primary for
+        // this viewer (the user is using it).  Motion alone doesn't (an idle
+        // pointer resting in a window shouldn't steal control), nor do a
+        // release or a leave, which may be stale after a switch: a stale
+        // PTR_LEAVE must not un-enter the surface by reclaiming primary and
+        // forwarding a spurious leave to the app.
+        const bool press =
+            type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_PRESSED;
+        if (type == XWM_PTR_ENTER) {
+            claim_primary();
+        } else if ((press || type == XWM_PTR_AXIS) && !v->is_primary) {
+            claim_primary();
+            // The switch dropped pointer focus: enter where this viewer's
+            // pointer is before the button/scroll goes there.
+            if (v->ptr_inside && v->ptr_surface == p.surface_id) {
+                wl_fixed_t ox, oy;
+                geom_offset(v->ptr_surface, &ox, &oy);
+                seat_send_pointer_enter(sess->state, v->ptr_surface, v->ptr_x + ox, v->ptr_y + oy);
+            }
+        }
 
         // Only forward events from the current primary viewer.
         if (!v->is_primary) break;
 
-        // Compute window-geometry offset for this surface (pixels → wl_fixed).
-        // The viewer renders the cropped snapshot, so pointer coords arriving
-        // here are relative to the cropped origin; add wgeom_x/y to get the
-        // position in the original client surface coordinate space.
-        wl_fixed_t geom_ox = 0, geom_oy = 0;
-        {
-            xwm_surface_data *s;
-            wl_list_for_each(s, &sess->state->surfaces, link)
-            {
-                if (s->id == p.surface_id && s->wgeom_w > 0) {
-                    geom_ox = wl_fixed_from_int(s->wgeom_x);
-                    geom_oy = wl_fixed_from_int(s->wgeom_y);
-                    break;
-                }
-            }
-        }
+        wl_fixed_t geom_ox, geom_oy;
+        geom_offset(p.surface_id, &geom_ox, &geom_oy);
 
-        switch ((xwm_ptr_event)p.event_type) {
+        switch (type) {
         case XWM_PTR_ENTER:
             seat_send_pointer_enter(sess->state, p.surface_id, (wl_fixed_t)p.x + geom_ox,
                                     (wl_fixed_t)p.y + geom_oy);

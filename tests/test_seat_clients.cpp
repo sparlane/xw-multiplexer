@@ -21,6 +21,9 @@
  * 12. Motion naming a surface without focus retargets pointer focus to it.
  * 13. Re-entering the focused surface is a motion, not a second enter.
  * 14. A pointer bound by the pointer-focused client gets enter.
+ * 16. The first viewer clicks to take primary back: its motion isn't
+ *     forwarded, the press enters the surface first, and viewer 2's
+ *     motion is then dropped.
  * 15. A second viewer taking over (primary) releases keys held through the
  *     first viewer before its own key arrives.
  *  7. (last) A destroys its focused surface: focus is dropped (no crash, no
@@ -558,6 +561,40 @@ int main(int argc, char **argv)
     }
     key(b.surface_id, KEY_W, 0, v2);
     settle(100);
+
+    // ---- 16. the old viewer takes primary back with a click: its motion
+    // alone isn't forwarded (and doesn't claim); a button press claims
+    // primary, enters B where viewer 1's pointer is, then presses.
+    a.clear(), b.clear();
+    ptr(b.surface_id, XWM_PTR_MOTION);
+    settle(150);
+    CHECK(b.ptr_count("motion") == 0 && b.ptr_count("enter") == 0,
+          "step 16: non-primary motion reached B (%d motion, %d enter)", b.ptr_count("motion"),
+          b.ptr_count("enter"));
+    ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+    ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    // (B has two wl_pointers since step 14: each event arrives twice.)
+    CHECK(wait_for([&] { return b.ptr_count("button") == 4; }),
+          "step 16: B got %d button events from the reclaiming click", b.ptr_count("button"));
+    {
+        int enter = -1, press = -1;
+        for (int i = 0; i < (int)b.ptr_evs.size(); ++i) {
+            if (b.ptr_evs[i].what == "enter" && enter < 0) enter = i;
+            if (b.ptr_evs[i].what == "button" && b.ptr_evs[i].b == 1 && press < 0) press = i;
+        }
+        CHECK(enter >= 0 && press > enter, "step 16: no enter before the reclaiming press");
+    }
+    // ... and viewer 2's pointer motion no longer reaches the apps.
+    b.clear();
+    {
+        xwm_input_ptr m{};
+        m.surface_id = b.surface_id;
+        m.event_type = XWM_PTR_MOTION;
+        m.x = m.y = wl_fixed_from_int(9);
+        xwm_send(v2, XWM_MSG_INPUT_PTR, &m, sizeof(m));
+    }
+    settle(150);
+    CHECK(b.ptr_count("motion") == 0, "step 16: old primary's motion still delivered");
     close(v2);
     settle(100);
 
