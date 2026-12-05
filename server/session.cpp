@@ -31,6 +31,10 @@
 #include <string>
 #include <algorithm>
 #include <iostream>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <sys/eventfd.h>
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -77,11 +81,30 @@ static constexpr size_t DEFAULT_OUTBOUND_LIMIT = (size_t)128 * 1024 * 1024; // 1
 // ---------------------------------------------------------------------------
 struct xwm_session;
 
+// A FRAME compressed on the worker thread (updates bigger than
+// XWM_FRAME_COMPRESS_MAX): the worker owns a copy of the pixels, so the
+// snapshot can change meanwhile.  Viewers whose queue is at this update
+// wait for it; viewers needing the same update share the job.
+struct frame_job {
+    // Input, written before the job is queued
+    uint32_t              surface_id = 0, w = 0, h = 0, fmt = 0, scale = 1;
+    uint64_t              snapshot_gen = 0;
+    std::vector<uint8_t>  pixels;
+    std::vector<xwm_rect> rects;
+    xwm_encode_options    opts;
+    // Output, written by the worker before it hands the job back
+    std::shared_ptr<std::vector<uint8_t>> msg; // header + payload; null if too big
+    // Main thread only
+    bool                  finished = false;
+    std::vector<uint64_t> waiters; // viewer ids to flush when it's done
+};
+
 struct out_msg {
     std::shared_ptr<const std::vector<uint8_t>> buf;              // header + payload
     size_t                                      off          = 0; // bytes already written
     uint64_t                                    coalesce_key = 0; // 0 = never coalesce
-    uint32_t frame_surface = 0; // !buf: FRAME for this surface, encoded when at the front
+    uint32_t frame_surface = 0;     // !buf: FRAME for this surface, encoded when at the front
+    std::shared_ptr<frame_job> job; // !buf: being compressed; the queue waits for it
 };
 
 // What one viewer has of one surface.
@@ -180,12 +203,31 @@ struct xwm_session {
 
     xwm_encode_options                        frame_opts;
     std::unordered_map<uint32_t, frame_cache> frame_cache_by_surface;
+
+    // Compression worker (null: disabled, big updates go raw)
+    struct frame_worker                    *worker = nullptr;
+    std::vector<std::shared_ptr<frame_job>> jobs_in_flight; // main thread
+};
+
+// One thread compressing big FRAMEs.  Finished jobs are handed back through
+// `done` and an eventfd that wakes the event loop.
+struct frame_worker {
+    std::thread                            thread;
+    std::mutex                             mu;
+    std::condition_variable                cv;
+    std::deque<std::shared_ptr<frame_job>> todo; // guarded by mu
+    std::deque<std::shared_ptr<frame_job>> done; // guarded by mu
+    bool                                   stop   = false;
+    int                                    efd    = -1;
+    struct wl_event_source                *source = nullptr;
 };
 
 // Forward declarations
-static int on_viewer_accept(int fd, uint32_t mask, void *data);
-static int on_viewer_event(int fd, uint32_t mask, void *data);
-static int on_ping_timer(void *data);
+static int  on_viewer_accept(int fd, uint32_t mask, void *data);
+static int  on_viewer_event(int fd, uint32_t mask, void *data);
+static int  on_ping_timer(void *data);
+static void frame_worker_start(xwm_session *sess);
+static void frame_worker_stop(xwm_session *sess);
 
 // ---------------------------------------------------------------------------
 // Viewer lookup helpers
@@ -348,8 +390,8 @@ static void viewer_set_want_write(viewer_conn *v, bool want)
     wl_event_source_fd_update(v->source, WL_EVENT_READABLE | (want ? WL_EVENT_WRITABLE : 0));
 }
 
-static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewer_conn *v,
-                                                                           uint32_t     surface_id);
+static std::shared_ptr<const std::vector<uint8_t>>
+encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<frame_job> *job);
 
 // Write as much of the queue as the socket accepts without blocking.
 static void viewer_flush(viewer_conn *v)
@@ -357,13 +399,30 @@ static void viewer_flush(viewer_conn *v)
     while (!v->dead && !v->outq.empty()) {
         out_msg &m = v->outq.front();
         if (!m.buf) {
-            // Placeholder FRAME: encode it now, from the latest snapshot.
-            auto buf = encode_frame_for_viewer(v, m.frame_surface);
-            if (!buf) {
-                v->outq.pop_front(); // nothing left to send for that surface
-                continue;
+            // Placeholder FRAME: encode it now, from the latest snapshot (or
+            // hand it to the worker and wait).
+            if (!m.job) {
+                auto buf = encode_frame_for_viewer(v, m.frame_surface, &m.job);
+                if (!buf && !m.job) {
+                    v->outq.pop_front(); // nothing left to send for that surface
+                    continue;
+                }
+                m.buf = std::move(buf);
             }
-            m.buf = std::move(buf);
+            if (!m.buf) {
+                if (!m.job->finished) {
+                    // on_frame_worker_done flushes this viewer again.
+                    viewer_set_want_write(v, false);
+                    return;
+                }
+                std::shared_ptr<const std::vector<uint8_t>> done = m.job->msg;
+                m.job.reset();
+                if (!done) {
+                    v->outq.pop_front(); // too big for the wire: dropped
+                    continue;
+                }
+                m.buf = std::move(done);
+            }
             v->out_bytes += m.buf->size();
             // Same rule as viewer_enqueue: one message may exceed the limit,
             // a backlog behind it may not.
@@ -532,8 +591,11 @@ static void viewer_forget_surface(viewer_conn *v, uint32_t surface_id)
     v->surfaces.erase(surface_id);
 }
 
-static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewer_conn *v,
-                                                                           uint32_t     surface_id)
+// Encode the FRAME `v` needs for `surface_id`.  Returns it, or null with
+// *job set when it goes to the worker (or is already being compressed
+// there), or null with no job when there's nothing to send.
+static std::shared_ptr<const std::vector<uint8_t>>
+encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<frame_job> *job)
 {
     auto vit = v->surfaces.find(surface_id);
     if (vit == v->surfaces.end()) return nullptr;
@@ -587,6 +649,46 @@ static std::shared_ptr<const std::vector<uint8_t>> encode_frame_for_viewer(viewe
         (rects.empty() ||
          memcmp(cache.rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0)) {
         if (auto shared = cache.buf.lock()) return shared;
+    }
+
+    // Too big to compress on the event loop: the worker does it.
+    xwm_session *sess = v->sess;
+    uint64_t     raw  = 0;
+    if (rects.empty())
+        raw = (uint64_t)w * h * 4;
+    else
+        for (const auto &r : rects) raw += (uint64_t)r.w * r.h * 4;
+    if (sess->worker && sess->frame_opts.compress && raw > sess->frame_opts.compress_max_bytes) {
+        for (const auto &j : sess->jobs_in_flight) {
+            if (j->surface_id == surface_id && j->snapshot_gen == surf->snapshot_gen &&
+                j->rects.size() == rects.size() &&
+                (rects.empty() ||
+                 memcmp(j->rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0)) {
+                j->waiters.push_back(v->id);
+                *job = j;
+                return nullptr;
+            }
+        }
+        auto j                     = std::make_shared<frame_job>();
+        j->surface_id              = surface_id;
+        j->w                       = w;
+        j->h                       = h;
+        j->fmt                     = fmt;
+        j->scale                   = sc;
+        j->snapshot_gen            = surf->snapshot_gen;
+        j->pixels                  = surf->snapshot; // a copy: the snapshot may change meanwhile
+        j->rects                   = rects;
+        j->opts                    = sess->frame_opts;
+        j->opts.compress_max_bytes = SIZE_MAX;
+        j->waiters.push_back(v->id);
+        sess->jobs_in_flight.push_back(j);
+        {
+            std::lock_guard<std::mutex> lock(sess->worker->mu);
+            sess->worker->todo.push_back(j);
+        }
+        sess->worker->cv.notify_one();
+        *job = std::move(j);
+        return nullptr;
     }
 
     auto msg = std::make_shared<std::vector<uint8_t>>();
@@ -1263,7 +1365,8 @@ bool session_init(struct xwm_state *state, const char *name)
     state->session = sess;
 
     // Frame compression: XWM_FRAME_COMPRESS=0 disables it; updates larger
-    // than XWM_FRAME_COMPRESS_MAX bytes (raw) are always sent uncompressed.
+    // than XWM_FRAME_COMPRESS_MAX bytes (raw) are compressed on a worker
+    // thread, or sent uncompressed with XWM_FRAME_WORKER=0.
     if (const char *c = getenv("XWM_FRAME_COMPRESS"))
         sess->frame_opts.compress = strcmp(c, "0") != 0;
     if (const char *m = getenv("XWM_FRAME_COMPRESS_MAX")) {
@@ -1274,6 +1377,11 @@ bool session_init(struct xwm_state *state, const char *name)
             sess->frame_opts.compress_max_bytes = (size_t)n;
         else
             fprintf(stderr, "session: ignoring invalid XWM_FRAME_COMPRESS_MAX=%s\n", m);
+    }
+
+    {
+        const char *wk = getenv("XWM_FRAME_WORKER");
+        if (!wk || strcmp(wk, "0") != 0) frame_worker_start(sess);
     }
 
     if (const char *lim = getenv("XWM_VIEWER_QUEUE_LIMIT")) {
@@ -1333,10 +1441,114 @@ bool session_init(struct xwm_state *state, const char *name)
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// FRAME compression worker
+// ---------------------------------------------------------------------------
+static void frame_worker_run(frame_worker *w)
+{
+    for (;;) {
+        std::shared_ptr<frame_job> j;
+        {
+            std::unique_lock<std::mutex> lock(w->mu);
+            w->cv.wait(lock, [w] { return w->stop || !w->todo.empty(); });
+            if (w->stop) return;
+            j = std::move(w->todo.front());
+            w->todo.pop_front();
+        }
+        auto msg = std::make_shared<std::vector<uint8_t>>();
+        xwm_encode_frame(*msg, sizeof(xwm_msg_header), j->surface_id, j->w, j->h, j->fmt, j->scale,
+                         j->pixels.data(), j->rects, j->opts);
+        const size_t payload = msg->size() - sizeof(xwm_msg_header);
+        if (payload <= UINT32_MAX) {
+            xwm_msg_header hdr{(uint32_t)XWM_MSG_FRAME, (uint32_t)payload};
+            memcpy(msg->data(), &hdr, sizeof(hdr));
+            j->msg = std::move(msg);
+        }
+        j->pixels.clear();
+        j->pixels.shrink_to_fit();
+        {
+            std::lock_guard<std::mutex> lock(w->mu);
+            w->done.push_back(std::move(j));
+        }
+        uint64_t one = 1;
+        ssize_t  n   = write(w->efd, &one, sizeof(one));
+        (void)n; // a full counter still wakes the loop
+    }
+}
+
+// The worker finished jobs: deliver them and flush the viewers waiting.
+static int on_frame_worker_done(int fd, uint32_t, void *data)
+{
+    auto    *sess = (xwm_session *)data;
+    uint64_t count;
+    ssize_t  n = read(fd, &count, sizeof(count));
+    (void)n;
+    std::deque<std::shared_ptr<frame_job>> done;
+    {
+        std::lock_guard<std::mutex> lock(sess->worker->mu);
+        done.swap(sess->worker->done);
+    }
+    for (auto &j : done) {
+        j->finished = true;
+        auto &jf    = sess->jobs_in_flight;
+        jf.erase(std::remove(jf.begin(), jf.end(), j), jf.end());
+        if (!j->msg) {
+            fprintf(stderr, "session: FRAME for surface %u exceeds wire limit, dropped\n",
+                    j->surface_id);
+        } else {
+            // Later viewers needing this update can reuse it.
+            frame_cache &cache = sess->frame_cache_by_surface[j->surface_id];
+            if (cache.snapshot_gen <= j->snapshot_gen) {
+                cache.snapshot_gen = j->snapshot_gen;
+                cache.rects        = j->rects;
+                cache.buf          = j->msg;
+            }
+        }
+        for (uint64_t id : j->waiters)
+            if (viewer_conn *v = viewer_by_id(sess, id)) viewer_flush(v);
+    }
+    reap_dead_viewers(sess);
+    return 0;
+}
+
+static void frame_worker_start(xwm_session *sess)
+{
+    auto *w = new frame_worker;
+    w->efd  = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (w->efd < 0) {
+        perror("session: eventfd (frame compression worker disabled)");
+        delete w;
+        return;
+    }
+    w->source    = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), w->efd,
+                                        WL_EVENT_READABLE, on_frame_worker_done, sess);
+    w->thread    = std::thread(frame_worker_run, w);
+    sess->worker = w;
+}
+
+static void frame_worker_stop(xwm_session *sess)
+{
+    frame_worker *w = sess->worker;
+    if (!w) return;
+    {
+        std::lock_guard<std::mutex> lock(w->mu);
+        w->stop = true;
+    }
+    w->cv.notify_one();
+    w->thread.join();
+    if (w->source) wl_event_source_remove(w->source);
+    close(w->efd);
+    delete w;
+    sess->worker = nullptr;
+    sess->jobs_in_flight.clear();
+}
+
 void session_destroy(struct xwm_state *state)
 {
     auto *sess = state->session;
     if (!sess) return;
+
+    frame_worker_stop(sess);
 
     // Close viewer connections (removes their event sources first)
     for (auto *v : sess->viewers) viewer_disconnect(v);
