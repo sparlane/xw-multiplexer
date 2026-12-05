@@ -88,6 +88,7 @@ Viewer options:
 | `--list` | Print the viewer sockets of running sessions and exit |
 | `--filter TEXT` | Show a window once its title or app-id contains `TEXT` (ASCII case-insensitive); a window that's already shown stays shown |
 | `--surface ID` | Only show the window with this surface id (repeatable) |
+| `--real-popups` | Show menus as real popups of your compositor, which places them using the window's real position (experimental) |
 
 The viewer also opens a small window listing the session's windows, where each one can be shown or
 hidden.
@@ -98,7 +99,8 @@ hidden.
 - One output: the session follows the primary viewer's current screen; fractional scaling isn't
   supported.
 - Popup menus are placed as if the window were at the top-left of the screen, since the server
-  can't know where the viewer's window really is.
+  can't know where the viewer's window really is, unless the viewer runs with `--real-popups`
+  (experimental), which lets your compositor place them.
 - Sessions live in memory; restarting `xw-server` ends them.
 - Viewer and server must be built from the same version (they check a protocol version).
 

@@ -196,11 +196,12 @@ static void kbd_leave(void *data, struct wl_keyboard *, uint32_t, struct wl_surf
     in->focused_surface_id = 0;
 }
 
-static void kbd_key(void *data, struct wl_keyboard *, uint32_t, uint32_t time, uint32_t key,
+static void kbd_key(void *data, struct wl_keyboard *, uint32_t serial, uint32_t time, uint32_t key,
                     uint32_t state)
 {
     auto *in = (InputState *)data;
-    auto  it = std::find(in->keys_down.begin(), in->keys_down.end(), key);
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED) in->impl->last_input_serial = serial;
+    auto it = std::find(in->keys_down.begin(), in->keys_down.end(), key);
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED && it == in->keys_down.end())
         in->keys_down.push_back(key);
     else if (state == WL_KEYBOARD_KEY_STATE_RELEASED && it != in->keys_down.end())
@@ -299,7 +300,10 @@ static void ptr_button(void *data, struct wl_pointer *, uint32_t serial, uint32_
                        uint32_t button, uint32_t state)
 {
     auto *ps = (PointerState *)data;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) ps->in->impl->last_button_serial = serial;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        ps->in->impl->last_button_serial = serial;
+        ps->in->impl->last_input_serial  = serial;
+    }
     xwm_input_ptr msg{};
     msg.surface_id   = ps->focused_surface_id;
     msg.event_type   = XWM_PTR_BUTTON;

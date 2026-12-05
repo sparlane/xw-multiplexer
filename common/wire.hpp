@@ -32,11 +32,14 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_APP_ID       = 0x1B, // server→viewer: surface app-id changed
     XWM_MSG_POPUP_POSITION       = 0x1C, // server→viewer: popup moved (xdg_popup.reposition)
     XWM_MSG_SURFACE_INPUT_REGION = 0x1D, // server→viewer: where a surface accepts pointer input
+    XWM_MSG_POPUP_PLACE          = 0x1E, // server→viewer: place a popup with the real compositor
     XWM_MSG_INPUT_KEY            = 0x20, // viewer→server: key event
     XWM_MSG_INPUT_PTR            = 0x21, // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK           = 0x30, // viewer→server: viewer is ready
     XWM_MSG_VIEWER_OUTPUT        = 0x31, // viewer→server: the real output its windows are on
     XWM_MSG_VIEWER_KEYMAP        = 0x32, // viewer→server: the real keyboard's keymap + repeat
+    XWM_MSG_POPUP_PLACED         = 0x33, // viewer→server: where the real compositor put a popup
+    XWM_MSG_POPUP_DONE           = 0x34, // viewer→server: the real compositor dismissed a popup
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -74,7 +77,9 @@ enum xwm_encoding : uint32_t {
 //      that is itself a popup
 //   5: CURSOR carries the cursor surface's buffer scale
 //   6: SURFACE_INPUT_REGION
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 6;
+//   7: POPUP_PLACE / POPUP_PLACED / POPUP_DONE (popups placed by the
+//      primary viewer's real compositor)
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 7;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -133,6 +138,48 @@ struct __attribute__((packed)) xwm_surface_input_region {
 };
 struct __attribute__((packed)) xwm_region_rect {
     int32_t x, y, w, h;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_POPUP_PLACE (server→primary viewer): place popup `surface_id` on
+// its parent with the real compositor, so it is constrained by the real
+// output and window position.  The rules are the app's xdg_positioner, with
+// the anchor rect translated into the parent's image coordinates (what the
+// viewer shows; the same space the answer is in).  The viewer answers
+// POPUP_PLACED with the same token, or declines (status 1) if it can't, e.g.
+// the parent isn't shown as a real xdg surface.  An unanswered request falls
+// back to the server's own placement after a short timeout.  Later
+// geometry changes from the real compositor (reactive popups) are sent as
+// POPUP_PLACED with token 0.
+// ---------------------------------------------------------------------------
+static constexpr uint32_t XWM_POPUP_PLACE_GRAB       = 1u << 0; // the app asked for a grab
+static constexpr uint32_t XWM_POPUP_PLACE_REPOSITION = 1u << 1; // reposition an existing popup
+static constexpr uint32_t XWM_POPUP_PLACE_REACTIVE   = 1u << 2; // xdg_positioner.set_reactive
+
+struct __attribute__((packed)) xwm_popup_place {
+    uint32_t surface_id;
+    uint32_t parent_id;
+    uint32_t token;
+    uint32_t flags; // XWM_POPUP_PLACE_*
+    int32_t  width, height;
+    int32_t  anchor_x, anchor_y, anchor_w, anchor_h;
+    uint32_t anchor, gravity, constraint_adjustment; // xdg_positioner enums
+    int32_t  offset_x, offset_y;
+};
+
+static constexpr uint32_t XWM_POPUP_PLACED_OK       = 0;
+static constexpr uint32_t XWM_POPUP_PLACED_DECLINED = 1;
+
+struct __attribute__((packed)) xwm_popup_placed {
+    uint32_t surface_id;
+    uint32_t token;  // from POPUP_PLACE, or 0 for an unsolicited update
+    uint32_t status; // XWM_POPUP_PLACED_*
+    int32_t  x, y;   // relative to the parent's image
+    int32_t  width, height;
+};
+
+struct __attribute__((packed)) xwm_popup_done {
+    uint32_t surface_id;
 };
 
 // ---------------------------------------------------------------------------

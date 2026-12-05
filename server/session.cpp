@@ -1041,6 +1041,23 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         break;
     }
 
+    case XWM_MSG_POPUP_PLACED: {
+        // Only the primary viewer places popups (it was asked).
+        if (!v->is_primary || size < sizeof(xwm_popup_placed)) break;
+        xwm_popup_placed m;
+        memcpy(&m, data, sizeof(m));
+        xdg_shell_popup_placed(sess->state, &m);
+        break;
+    }
+
+    case XWM_MSG_POPUP_DONE: {
+        if (!v->is_primary || size < sizeof(xwm_popup_done)) break;
+        xwm_popup_done m;
+        memcpy(&m, data, sizeof(m));
+        xdg_shell_popup_done(sess->state, m.surface_id);
+        break;
+    }
+
     case XWM_MSG_SURFACE_CONFIGURE: {
         if (!v->is_primary) break;
         if (size < sizeof(xwm_surface_configure)) break;
@@ -1785,4 +1802,14 @@ void session_surface_input_region(struct xwm_state *state, const xwm_surface_dat
     if (!sess) return;
     auto p = input_region_payload(surf);
     broadcast(sess, build_msg(XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size()));
+}
+
+bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg)
+{
+    auto *sess = state->session;
+    if (!sess) return false;
+    viewer_conn *v = primary_viewer(sess);
+    if (!v) return false;
+    viewer_send(v, XWM_MSG_POPUP_PLACE, &msg, sizeof(msg));
+    return true;
 }

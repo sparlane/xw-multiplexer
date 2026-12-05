@@ -384,6 +384,8 @@ static void surface_commit(wl_client *, wl_resource *res)
             session_broadcast_frame(d->state, d, &damage);
     }
     pixman_region32_fini(&damage);
+    // A popup's initial configure follows its initial commit.
+    if (d->xdg_surface_res) xdg_shell_surface_committed(d->xdg_surface_res);
 
     // Store the frame callback for the 60Hz timer to fire.
     // If there's no frame timer yet (e.g. early startup), fire immediately.
@@ -469,10 +471,10 @@ static const struct wl_surface_interface surface_implementation = {
     .offset               = surface_offset,
 };
 
-void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, int32_t *x,
-                              int32_t *y)
+void surface_popup_image_offset(xwm_state *state, const xwm_surface_data *surf, int64_t *dx,
+                                int64_t *dy)
 {
-    int64_t           px = surf->popup_x, py = surf->popup_y;
+    *dx = *dy                = 0;
     xwm_surface_data *parent = nullptr, *it;
     wl_list_for_each(it, &state->surfaces, link)
     {
@@ -481,20 +483,26 @@ void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, in
             break;
         }
     }
-    if (parent) {
-        // To the parent's surface coordinates, then to its image's origin
-        // (the crop, in buffer pixels).  The crop isn't always the geometry
-        // origin: it is clamped into the buffer.
-        if (surf->popup_geom_relative && parent->wgeom_w > 0 && parent->wgeom_h > 0) {
-            px += parent->wgeom_x;
-            py += parent->wgeom_y;
-        }
-        const int32_t scale = std::max(parent->snapshot_scale, 1);
-        px -= parent->snapshot_crop_x / scale;
-        py -= parent->snapshot_crop_y / scale;
+    if (!parent) return;
+    // To the parent's surface coordinates, then to its image's origin (the
+    // crop, in buffer pixels).  The crop isn't always the geometry origin:
+    // it is clamped into the buffer.
+    if (surf->popup_geom_relative && parent->wgeom_w > 0 && parent->wgeom_h > 0) {
+        *dx += parent->wgeom_x;
+        *dy += parent->wgeom_y;
     }
-    *x = (int32_t)std::clamp<int64_t>(px, INT32_MIN, INT32_MAX);
-    *y = (int32_t)std::clamp<int64_t>(py, INT32_MIN, INT32_MAX);
+    const int32_t scale = std::max(parent->snapshot_scale, 1);
+    *dx -= parent->snapshot_crop_x / scale;
+    *dy -= parent->snapshot_crop_y / scale;
+}
+
+void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, int32_t *x,
+                              int32_t *y)
+{
+    int64_t dx, dy;
+    surface_popup_image_offset(state, surf, &dx, &dy);
+    *x = (int32_t)std::clamp<int64_t>((int64_t)surf->popup_x + dx, INT32_MIN, INT32_MAX);
+    *y = (int32_t)std::clamp<int64_t>((int64_t)surf->popup_y + dy, INT32_MIN, INT32_MAX);
 }
 
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res)

@@ -109,6 +109,15 @@ void subcompositor_global_create(struct xwm_state *state);
 void surface_popup_viewer_pos(struct xwm_state *state, const xwm_surface_data *surf, int32_t *x,
                               int32_t *y);
 
+// The offset from a popup's own coordinates (relative to its parent's window
+// geometry, or surface for a subsurface) to its parent's image in viewers:
+// image = popup + offset.
+void surface_popup_image_offset(struct xwm_state *state, const xwm_surface_data *surf, int64_t *dx,
+                                int64_t *dy);
+
+// Called on every wl_surface.commit of a surface with an xdg_surface.
+void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res);
+
 // The surface's input region in its viewer image's logical coordinates
 // (translated by the crop and clipped to the image).  Returns false for "the
 // whole surface".

@@ -23,6 +23,14 @@
  *  6. A reactive popup is re-placed (and reconfigured) when the output
  *     shrinks; a non-reactive one isn't.
  *  6b. xdg_popup.grab with a serial the app was never sent: popup_done.
+ *  8. With a placing viewer (the primary viewer's real compositor): the
+ *     POPUP_PLACE request comes after the initial commit, with the grab
+ *     flag and the anchor rect in the parent image's coordinates; there's
+ *     no configure until the viewer answers (a non-primary viewer's answer
+ *     is ignored); the answer is converted to geometry coordinates;
+ *     reposition goes through the viewer too; stale answers are ignored,
+ *     unsolicited updates applied; POPUP_DONE dismisses the popup; a viewer
+ *     that doesn't answer gets the server's placement after a timeout.
  *  7. Protocol errors (separate connections): get_popup with a positioner
  *     without an anchor rect (xdg_wm_base.invalid_positioner), a popup that
  *     is its own parent (invalid_popup_parent), and a zero-sized
@@ -89,6 +97,21 @@ struct Popup {
     bool         done             = false; // popup_done received
     uint32_t     id               = 0;     // as the viewer knows it
 };
+
+static uint32_t ptr_enter_serial = 0;
+static void     p_enter(void *, wl_pointer *, uint32_t serial, wl_surface *, wl_fixed_t, wl_fixed_t)
+{
+    ptr_enter_serial = serial;
+}
+static void     p_leave(void *, wl_pointer *, uint32_t, wl_surface *) {}
+static void     p_motion(void *, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t) {}
+static uint32_t ptr_press_serial = 0;
+static void     p_button(void *, wl_pointer *, uint32_t serial, uint32_t, uint32_t, uint32_t st)
+{
+    if (st == WL_POINTER_BUTTON_STATE_PRESSED) ptr_press_serial = serial;
+}
+static void                      p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+static const wl_pointer_listener p_listener = {p_enter, p_leave, p_motion, p_button, p_axis};
 
 static void ping(void *, xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
 static const xdg_wm_base_listener wm_listener = {ping};
@@ -241,6 +264,12 @@ static std::vector<uint8_t>            vin;
 static std::map<std::string, uint32_t> id_by_app;
 static std::map<uint32_t, SurfInfo>    surfs;     // from SURFACE_NEW
 static std::vector<xwm_popup_position> positions; // POPUP_POSITION messages
+// POPUP_PLACE requests.  The fake viewer declines them at once by default
+// (so the server places popups, as tested in steps 1-7); step 8 answers
+// them itself, or ignores them.
+enum class PlaceMode { decline, manual, ignore };
+static PlaceMode                    place_mode = PlaceMode::decline;
+static std::vector<xwm_popup_place> place_reqs;
 
 static void viewer_pump()
 {
@@ -272,6 +301,18 @@ static void viewer_pump()
             xwm_popup_position pp;
             memcpy(&pp, pl, sizeof(pp));
             positions.push_back(pp);
+        } else if (h.msg_type == XWM_MSG_POPUP_PLACE &&
+                   h.payload_length >= sizeof(xwm_popup_place)) {
+            xwm_popup_place pr;
+            memcpy(&pr, pl, sizeof(pr));
+            place_reqs.push_back(pr);
+            if (place_mode == PlaceMode::decline) {
+                xwm_popup_placed d{};
+                d.surface_id = pr.surface_id;
+                d.token      = pr.token;
+                d.status     = XWM_POPUP_PLACED_DECLINED;
+                xwm_send(vfd, XWM_MSG_POPUP_PLACED, &d, sizeof(d));
+            }
         }
         off += sizeof(h) + h.payload_length;
     }
@@ -542,6 +583,171 @@ int main(int argc, char **argv)
         xdg_surface_destroy(g.xs);
         wl_surface_destroy(g.surf);
         xdg_positioner_destroy(pg);
+    }
+
+    // ---- 8. placement by the primary viewer's real compositor
+    {
+        place_mode = PlaceMode::manual;
+        // A parent whose geometry starts at (-10,20): image = geometry + (-10, 0)
+        wl_surface   *s3 = wl_compositor_create_surface(app.compositor);
+        xdg_surface  *x3 = xdg_wm_base_get_xdg_surface(app.wm_base, s3);
+        xdg_toplevel *t3 = xdg_surface_get_toplevel(x3);
+        tl_configured    = false;
+        xdg_surface_add_listener(x3, &tl_xs_listener, nullptr);
+        xdg_toplevel_add_listener(t3, &tl_listener, nullptr);
+        xdg_toplevel_set_app_id(t3, "popup-test-3");
+        xdg_surface_set_window_geometry(x3, -10, 20, 180, 130);
+        wl_surface_commit(s3);
+        wait_for([] { return tl_configured; });
+        wl_buffer *b3 = make_buffer(200, 150);
+        wl_surface_attach(s3, b3, 0, 0);
+        wl_surface_damage_buffer(s3, 0, 0, 200, 150);
+        wl_surface_commit(s3);
+        CHECK(viewer_wait([] { return id_by_app.count("popup-test-3") > 0; }),
+              "step 8: viewer never saw the third toplevel");
+        uint32_t t3_id = id_by_app["popup-test-3"];
+
+        // The pointer enters T3 and clicks, so the app has a serial to grab
+        // with (a button press: an enter's serial isn't user input).
+        wl_pointer *ptr = wl_seat_get_pointer(app.seat);
+        wl_pointer_add_listener(ptr, &p_listener, nullptr);
+        wl_display_roundtrip(app.dpy);
+        xwm_input_ptr pe{};
+        pe.surface_id = t3_id;
+        pe.event_type = XWM_PTR_ENTER;
+        xwm_send(vfd, XWM_MSG_INPUT_PTR, &pe, sizeof(pe));
+        CHECK(wait_for([] { return ptr_enter_serial != 0; }), "step 8: no pointer enter");
+        pe.event_type   = XWM_PTR_BUTTON;
+        pe.button       = 0x110; // BTN_LEFT
+        pe.button_state = WL_POINTER_BUTTON_STATE_PRESSED;
+        xwm_send(vfd, XWM_MSG_INPUT_PTR, &pe, sizeof(pe));
+        pe.button_state = WL_POINTER_BUTTON_STATE_RELEASED;
+        xwm_send(vfd, XWM_MSG_INPUT_PTR, &pe, sizeof(pe));
+        CHECK(wait_for([] { return ptr_press_serial != 0; }), "step 8: no button press");
+
+        // a. the request: after the initial commit, with the grab and the
+        // anchor rect in the parent image's coordinates; no configure yet
+        Popup           p;
+        xdg_positioner *pp =
+            menu_positioner(20, 30, 30, 20, BL, BR, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X);
+        p.surf = wl_compositor_create_surface(app.compositor);
+        p.xs   = xdg_wm_base_get_xdg_surface(app.wm_base, p.surf);
+        xdg_surface_add_listener(p.xs, &pop_xs_listener, &p);
+        p.popup = xdg_surface_get_popup(p.xs, x3, pp);
+        xdg_popup_add_listener(p.popup, &pop_listener, &p);
+        xdg_popup_grab(p.popup, app.seat, ptr_press_serial);
+        place_reqs.clear();
+        wl_surface_commit(p.surf);
+        CHECK(viewer_wait([] { return !place_reqs.empty(); }), "step 8a: no POPUP_PLACE");
+        xwm_popup_place req = place_reqs.empty() ? xwm_popup_place{} : place_reqs.back();
+        CHECK(req.parent_id == t3_id && (req.flags & XWM_POPUP_PLACE_GRAB) &&
+                  !(req.flags & XWM_POPUP_PLACE_REPOSITION) && req.width == 100 &&
+                  req.height == 80 && req.anchor_x == 10 && req.anchor_y == 30 &&
+                  req.anchor_w == 30 && req.anchor_h == 20 && req.anchor == BL &&
+                  req.gravity == BR &&
+                  req.constraint_adjustment == XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X,
+              "step 8a: POPUP_PLACE parent %u flags %u %dx%d anchor %d,%d %dx%d", req.parent_id,
+              req.flags, req.width, req.height, req.anchor_x, req.anchor_y, req.anchor_w,
+              req.anchor_h);
+        viewer_wait([] { return false; }, 100);
+        CHECK(p.configures == 0, "step 8a: configured cfg_before the viewer answered");
+
+        // b. a non-primary viewer's answer is ignored
+        int v2 = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (v2 >= 0 && connect(v2, (sockaddr *)&addr, sizeof(addr)) == 0) {
+            write_all(v2, &ack, sizeof(ack));
+            xwm_popup_placed bogus{req.surface_id, req.token, XWM_POPUP_PLACED_OK, 1, 1, 5, 5};
+            xwm_send(v2, XWM_MSG_POPUP_PLACED, &bogus, sizeof(bogus));
+            viewer_wait([] { return false; }, 100);
+            CHECK(p.configures == 0, "step 8b: a non-primary viewer placed the popup");
+        }
+
+        // c. the answer, in image coordinates: the app gets it in geometry
+        // coordinates (x + 10), with the real compositor's size
+        xwm_popup_placed ans{req.surface_id, req.token, XWM_POPUP_PLACED_OK, 50, 60, 90, 70};
+        xwm_send(vfd, XWM_MSG_POPUP_PLACED, &ans, sizeof(ans));
+        CHECK(wait_for([&] { return p.configures > 0; }), "step 8c: no configure");
+        CHECK(p.x == 60 && p.y == 60 && p.w == 90 && p.h == 70,
+              "step 8c: configured %d,%d %dx%d, want 60,60 90x70", p.x, p.y, p.w, p.h);
+        // ... and viewers are told the viewer's own position
+        p.buf = make_buffer(90, 70);
+        wl_surface_attach(p.surf, p.buf, 0, 0);
+        wl_surface_damage_buffer(p.surf, 0, 0, 90, 70);
+        wl_surface_commit(p.surf);
+        CHECK(viewer_wait([&] { return popup_of(t3_id) != 0; }), "step 8c: popup not announced");
+        if (uint32_t pid = popup_of(t3_id))
+            CHECK(surfs[pid].x == 50 && surfs[pid].y == 60, "step 8c: viewer has it at %d,%d",
+                  surfs[pid].x, surfs[pid].y);
+
+        // d. reposition goes to the viewer too
+        xdg_positioner *pp2 = menu_positioner(40, 30, 30, 20, BL, BR, 0);
+        place_reqs.clear();
+        int cfg_before = p.configures;
+        xdg_popup_reposition(p.popup, pp2, 9);
+        CHECK(viewer_wait([] { return !place_reqs.empty(); }), "step 8d: no POPUP_PLACE");
+        req = place_reqs.empty() ? xwm_popup_place{} : place_reqs.back();
+        CHECK((req.flags & XWM_POPUP_PLACE_REPOSITION) && req.anchor_x == 30,
+              "step 8d: reposition request flags %u anchor_x %d", req.flags, req.anchor_x);
+        xwm_popup_placed ans2{req.surface_id, req.token, XWM_POPUP_PLACED_OK, 5, 6, 100, 80};
+        xwm_send(vfd, XWM_MSG_POPUP_PLACED, &ans2, sizeof(ans2));
+        CHECK(wait_for([&] { return p.configures > cfg_before; }), "step 8d: no configure");
+        CHECK(p.got_repositioned && p.repositioned == 9 && p.x == 15 && p.y == 6,
+              "step 8d: repositioned %u, at %d,%d, want 9 at 15,6", p.repositioned, p.x, p.y);
+        CHECK(viewer_wait([&] {
+                  for (auto &q : positions)
+                      if (q.surface_id == req.surface_id && q.x == 5 && q.y == 6) return true;
+                  return false;
+              }),
+              "step 8d: no POPUP_POSITION 5,6");
+
+        // e. a stale answer (old token) is ignored; an unsolicited update
+        // (token 0, the real compositor reconstrained it) is applied
+        cfg_before = p.configures;
+        xwm_send(vfd, XWM_MSG_POPUP_PLACED, &ans, sizeof(ans));
+        viewer_wait([] { return false; }, 100);
+        CHECK(p.configures == cfg_before, "step 8e: stale answer applied");
+        xwm_popup_placed upd{req.surface_id, 0, XWM_POPUP_PLACED_OK, 7, 8, 100, 80};
+        xwm_send(vfd, XWM_MSG_POPUP_PLACED, &upd, sizeof(upd));
+        CHECK(wait_for([&] { return p.configures > cfg_before; }) && p.x == 17 && p.y == 8,
+              "step 8e: unsolicited update not applied (%d,%d)", p.x, p.y);
+
+        // f. the real compositor dismissed it
+        xwm_popup_done dn{req.surface_id};
+        xwm_send(vfd, XWM_MSG_POPUP_DONE, &dn, sizeof(dn));
+        CHECK(wait_for([&] { return p.done; }), "step 8f: popup_done not forwarded");
+
+        // g. a viewer that doesn't answer: the server places it after a
+        // short timeout (no flip needed: 20..120 fits)
+        place_mode = PlaceMode::ignore;
+        Popup           q;
+        xdg_positioner *pq = menu_positioner(20, 30, 30, 20, BL, BR, 0);
+        long            t0 = 0;
+        q.surf             = wl_compositor_create_surface(app.compositor);
+        q.xs               = xdg_wm_base_get_xdg_surface(app.wm_base, q.surf);
+        xdg_surface_add_listener(q.xs, &pop_xs_listener, &q);
+        q.popup = xdg_surface_get_popup(q.xs, x3, pq);
+        xdg_popup_add_listener(q.popup, &pop_listener, &q);
+        wl_surface_commit(q.surf);
+        t0 = now_ms();
+        CHECK(viewer_wait([&] { return q.configures > 0; }), "step 8g: no fallback configure");
+        long waited = now_ms() - t0;
+        CHECK(waited >= 150 && q.x == 20 && q.y == 50,
+              "step 8g: fallback after %ld ms at %d,%d, want ~250 ms at 20,50", waited, q.x, q.y);
+
+        place_mode = PlaceMode::decline;
+        for (Popup *x : {&q, &p}) {
+            xdg_popup_destroy(x->popup);
+            xdg_surface_destroy(x->xs);
+            wl_surface_destroy(x->surf);
+        }
+        for (auto *x : {pp, pp2, pq}) xdg_positioner_destroy(x);
+        wl_pointer_destroy(ptr); // seat v1: no release request
+        xdg_toplevel_destroy(t3);
+        xdg_surface_destroy(x3);
+        wl_surface_destroy(s3);
+        wl_buffer_destroy(b3);
+        if (v2 >= 0) close(v2);
+        wl_display_roundtrip(app.dpy);
     }
 
     // ---- 7. protocol errors
