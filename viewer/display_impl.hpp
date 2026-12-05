@@ -131,6 +131,15 @@ struct ViewerDisplayImpl {
     // Popup overlays keyed by server surface_id
     std::unordered_map<uint32_t, ViewerPopup> popups;
 
+    // Input regions from SURFACE_INPUT_REGION, by surface id (absent: the
+    // whole surface accepts input).  Applied to the surface's wl_surface
+    // when it exists, and when it is created.
+    struct InputRegion {
+        bool                         all = true;
+        std::vector<xwm_region_rect> rects;
+    };
+    std::unordered_map<uint32_t, InputRegion> input_regions;
+
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;
     std::string                  filter_pattern;

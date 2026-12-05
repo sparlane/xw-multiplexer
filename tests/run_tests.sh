@@ -91,6 +91,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_seat_clients "$vsock"
 check test_seat_clients $?
 WAYLAND_DISPLAY=$sock ./tests/test_popup "$vsock"
 check test_popup $?
+WAYLAND_DISPLAY=$sock ./tests/test_input_region "$vsock"
+check test_input_region $?
 "$conn_test"
 check test_viewer_conn $?
 ./tests/test_frame_codec

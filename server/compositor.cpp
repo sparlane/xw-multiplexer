@@ -14,12 +14,60 @@
 // ---------------------------------------------------------------------------
 
 struct xwm_region_data {
-    // For now we don't actually use regions for clipping, just need valid objects
+    pixman_region32_t region;
 };
 
+// Coordinates are kept within +-2^30 so pixman's int arithmetic (x + w) can't
+// overflow whatever the client sends.
+static constexpr int64_t REGION_COORD_LIMIT = (int64_t)1 << 30;
+static bool clamp_rect(int32_t x, int32_t y, int32_t w, int32_t h, int *x1, int *y1, unsigned *cw,
+                       unsigned *ch)
+{
+    if (w <= 0 || h <= 0) return false;
+    int64_t lo_x = std::clamp<int64_t>(x, -REGION_COORD_LIMIT, REGION_COORD_LIMIT);
+    int64_t lo_y = std::clamp<int64_t>(y, -REGION_COORD_LIMIT, REGION_COORD_LIMIT);
+    int64_t hi_x = std::clamp<int64_t>((int64_t)x + w, -REGION_COORD_LIMIT, REGION_COORD_LIMIT);
+    int64_t hi_y = std::clamp<int64_t>((int64_t)y + h, -REGION_COORD_LIMIT, REGION_COORD_LIMIT);
+    if (hi_x <= lo_x || hi_y <= lo_y) return false;
+    *x1 = (int)lo_x;
+    *y1 = (int)lo_y;
+    *cw = (unsigned)(hi_x - lo_x);
+    *ch = (unsigned)(hi_y - lo_y);
+    return true;
+}
+
+// Too many rectangles: keep the bounding box instead.
+static void region_cap(pixman_region32_t *r)
+{
+    if (pixman_region32_n_rects(r) <= XWM_MAX_REGION_RECTS) return;
+    pixman_box32_t e = *pixman_region32_extents(r);
+    pixman_region32_fini(r);
+    pixman_region32_init_rect(r, e.x1, e.y1, (unsigned)(e.x2 - e.x1), (unsigned)(e.y2 - e.y1));
+}
+
 static void region_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
-static void region_add(wl_client *, wl_resource *, int32_t, int32_t, int32_t, int32_t) {}
-static void region_subtract(wl_client *, wl_resource *, int32_t, int32_t, int32_t, int32_t) {}
+static void region_add(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    auto    *d = (xwm_region_data *)wl_resource_get_user_data(res);
+    int      x1, y1;
+    unsigned cw, ch;
+    if (!clamp_rect(x, y, w, h, &x1, &y1, &cw, &ch)) return;
+    pixman_region32_union_rect(&d->region, &d->region, x1, y1, cw, ch);
+    region_cap(&d->region);
+}
+static void region_subtract(wl_client *, wl_resource *res, int32_t x, int32_t y, int32_t w,
+                            int32_t h)
+{
+    auto    *d = (xwm_region_data *)wl_resource_get_user_data(res);
+    int      x1, y1;
+    unsigned cw, ch;
+    if (!clamp_rect(x, y, w, h, &x1, &y1, &cw, &ch)) return;
+    pixman_region32_t cut;
+    pixman_region32_init_rect(&cut, x1, y1, cw, ch);
+    pixman_region32_subtract(&d->region, &d->region, &cut);
+    pixman_region32_fini(&cut);
+    region_cap(&d->region);
+}
 
 static const struct wl_region_interface region_implementation = {
     .destroy  = region_destroy,
@@ -73,7 +121,70 @@ static void surface_frame(wl_client *client, wl_resource *res, uint32_t callback
 }
 
 static void surface_set_opaque_region(wl_client *, wl_resource *, wl_resource *) {}
-static void surface_set_input_region(wl_client *, wl_resource *, wl_resource *) {}
+// The region is copied: the wl_region can be changed or destroyed afterwards.
+static void surface_set_input_region(wl_client *, wl_resource *res, wl_resource *region_res)
+{
+    auto *d              = (xwm_surface_data *)wl_resource_get_user_data(res);
+    d->pending.input_set = true;
+    d->pending.input_boxes.clear();
+    d->pending.input_infinite = region_res == nullptr;
+    if (region_res) {
+        auto                 *r = (xwm_region_data *)wl_resource_get_user_data(region_res);
+        int                   n = 0;
+        const pixman_box32_t *b = pixman_region32_rectangles(&r->region, &n);
+        d->pending.input_boxes.assign(b, b + n);
+    }
+}
+
+static bool rects_equal(const std::vector<xwm_region_rect> &a,
+                        const std::vector<xwm_region_rect> &b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].w != b[i].w || a[i].h != b[i].h)
+            return false;
+    return true;
+}
+
+bool surface_viewer_input_region(const xwm_surface_data *surf, std::vector<xwm_region_rect> *out)
+{
+    out->clear();
+    if (surf->current.input_infinite) return false;
+    const int32_t scale = std::max(surf->snapshot_scale, 1);
+    // Surface → image coordinates: the image starts at the crop, which is in
+    // buffer pixels.
+    const int32_t     ox = surf->snapshot_crop_x / scale, oy = surf->snapshot_crop_y / scale;
+    pixman_region32_t r, clip;
+    pixman_region32_init_rects(&r, surf->current.input_boxes.data(),
+                               (int)surf->current.input_boxes.size());
+    pixman_region32_translate(&r, -ox, -oy);
+    pixman_region32_init_rect(&clip, 0, 0, (unsigned)(surf->snapshot_width / scale),
+                              (unsigned)(surf->snapshot_height / scale));
+    pixman_region32_intersect(&r, &r, &clip);
+    region_cap(&r);
+    int                   n = 0;
+    const pixman_box32_t *b = pixman_region32_rectangles(&r, &n);
+    for (int i = 0; i < n; ++i)
+        out->push_back({b[i].x1, b[i].y1, b[i].x2 - b[i].x1, b[i].y2 - b[i].y1});
+    pixman_region32_fini(&clip);
+    pixman_region32_fini(&r);
+    return true;
+}
+
+void surface_update_viewer_input(xwm_state *state, xwm_surface_data *surf)
+{
+    if (!surf->announced || surf->role == XWM_SURFACE_ROLE_CURSOR) return;
+    std::vector<xwm_region_rect> rects;
+    const bool                   limited = surface_viewer_input_region(surf, &rects);
+    const bool                   same    = surf->viewer_input_valid
+                                               ? surf->viewer_input_infinite == !limited &&
+                                (!limited || rects_equal(surf->viewer_input, rects))
+                                               : !limited; // viewers default to the whole surface
+    surf->viewer_input_valid             = true;
+    surf->viewer_input_infinite          = !limited;
+    surf->viewer_input                   = rects;
+    if (!same) session_surface_input_region(state, surf);
+}
 
 static void surface_commit(wl_client *, wl_resource *res)
 {
@@ -99,6 +210,12 @@ static void surface_commit(wl_client *, wl_resource *res)
     d->pending.damage_overflow  = false;
     d->current.buffer_scale     = d->pending.buffer_scale;
     d->current.buffer_transform = d->pending.buffer_transform;
+    if (d->pending.input_set) {
+        d->current.input_infinite = d->pending.input_infinite;
+        d->current.input_boxes    = std::move(d->pending.input_boxes);
+        d->pending.input_set      = false;
+        d->pending.input_boxes.clear();
+    }
 
     wl_resource *frame_cb     = d->pending.frame_callback;
     d->pending.frame_callback = nullptr;
@@ -248,6 +365,9 @@ static void surface_commit(wl_client *, wl_resource *res)
             session_broadcast_frame(d->state, d, &damage);
     }
     pixman_region32_fini(&damage);
+    // The input region (in image coordinates) may have changed with the
+    // region itself, the crop or the size.
+    if (d->state) surface_update_viewer_input(d->state, d);
 
     // Store the frame callback for the 60Hz timer to fire.
     // If there's no frame timer yet (e.g. early startup), fire immediately.
@@ -390,10 +510,14 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
 
 static void compositor_create_region(wl_client *client, wl_resource * /*res*/, uint32_t id)
 {
-    auto *d = (xwm_region_data *)calloc(1, sizeof(xwm_region_data));
+    auto *d = new xwm_region_data;
+    pixman_region32_init(&d->region);
     auto *r = wl_resource_create(client, &wl_region_interface, 1, id);
-    wl_resource_set_implementation(r, &region_implementation, d,
-                                   [](wl_resource *r2) { free(wl_resource_get_user_data(r2)); });
+    wl_resource_set_implementation(r, &region_implementation, d, [](wl_resource *r2) {
+        auto *rd = (xwm_region_data *)wl_resource_get_user_data(r2);
+        pixman_region32_fini(&rd->region);
+        delete rd;
+    });
 }
 
 static const struct wl_compositor_interface compositor_implementation = {

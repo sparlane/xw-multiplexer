@@ -384,6 +384,24 @@ static void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop)
     }
 }
 
+// Set the input region recorded for surface `id` on `surf` (the real
+// compositor then does the hit-testing).  wl_surface.set_input_region is
+// double-buffered: `commit` applies it now, otherwise the surface's next
+// commit does.
+static void apply_input_region(ViewerDisplayImpl *impl, uint32_t id, wl_surface *surf, bool commit)
+{
+    auto it = impl->input_regions.find(id);
+    if (it == impl->input_regions.end() || !surf) return;
+    wl_region *r = nullptr;
+    if (!it->second.all) {
+        r = wl_compositor_create_region(impl->compositor);
+        for (const auto &rc : it->second.rects) wl_region_add(r, rc.x, rc.y, rc.w, rc.h);
+    }
+    wl_surface_set_input_region(surf, r); // nullptr: the whole surface
+    if (r) wl_region_destroy(r);
+    if (commit) wl_surface_commit(surf);
+}
+
 // The wl_surface a popup is placed on: its parent toplevel's, or its parent
 // popup's (nested menus).  nullptr if the parent isn't shown.
 static wl_surface *popup_parent_surface(ViewerDisplayImpl *impl, uint32_t parent_id)
@@ -404,7 +422,8 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
     wl_surface *parent = popup_parent_surface(impl, pop.parent_id);
     if (!parent) return;
 
-    pop.wl_surf    = wl_compositor_create_surface(impl->compositor);
+    pop.wl_surf = wl_compositor_create_surface(impl->compositor);
+    apply_input_region(impl, pop.id, pop.wl_surf, false);
     pop.subsurface = wl_subcompositor_get_subsurface(impl->subcompositor, pop.wl_surf, parent);
     wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
     wl_subsurface_set_desync(pop.subsurface);
@@ -597,6 +616,7 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
 
     vs->wl_surf = wl_compositor_create_surface(impl->compositor);
     wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, vs);
+    apply_input_region(impl, vs->id, vs->wl_surf, false);
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
 
@@ -1218,6 +1238,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto *sd = (const xwm_surface_del *)payload.data();
         impl->framebuffers.erase(sd->surface_id);
         impl->ignored_surfaces.erase(sd->surface_id);
+        impl->input_regions.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
         if (pop_it != impl->popups.end()) {
@@ -1239,6 +1260,35 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             impl->surfaces.erase(it);
             picker_refresh(impl->picker);
         }
+        break;
+    }
+    case XWM_MSG_SURFACE_INPUT_REGION: {
+        if (payload.size() < sizeof(xwm_surface_input_region)) break;
+        xwm_surface_input_region irh;
+        memcpy(&irh, payload.data(), sizeof(irh));
+        const bool all = irh.flags & XWM_INPUT_REGION_ALL;
+        if ((!all && irh.num_rects > XWM_MAX_INPUT_REGION_RECTS) ||
+            payload.size() <
+                sizeof(irh) + (size_t)(all ? 0 : irh.num_rects) * sizeof(xwm_region_rect)) {
+            fprintf(stderr, "xw-view: bad SURFACE_INPUT_REGION, discarding\n");
+            break;
+        }
+        auto &ir = impl->input_regions[irh.surface_id];
+        ir.all   = all;
+        ir.rects.resize(all ? 0 : irh.num_rects);
+        if (!ir.rects.empty())
+            memcpy(ir.rects.data(), payload.data() + sizeof(irh),
+                   ir.rects.size() * sizeof(xwm_region_rect));
+        // Apply to the surface if it's shown (a commit applies it; a toplevel
+        // that isn't configured yet picks it up on its first commit).
+        auto tl = impl->surfaces.find(irh.surface_id);
+        if (tl != impl->surfaces.end())
+            apply_input_region(impl, irh.surface_id, tl->second->wl_surf,
+                               tl->second->configured && !tl->second->hidden);
+        auto pp = impl->popups.find(irh.surface_id);
+        if (pp != impl->popups.end() && pp->second.wl_surf)
+            apply_input_region(impl, irh.surface_id, pp->second.wl_surf, true);
+        wl_display_flush(impl->display);
         break;
     }
     case XWM_MSG_POPUP_POSITION: {

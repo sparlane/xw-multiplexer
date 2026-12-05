@@ -18,24 +18,25 @@
 // Message type constants
 // ---------------------------------------------------------------------------
 enum xwm_msg_type : uint32_t {
-    XWM_MSG_HELLO              = 0x01, // server→viewer: version + session name
-    XWM_MSG_SURFACE_NEW        = 0x10, // server→viewer: new surface appeared
-    XWM_MSG_SURFACE_DEL        = 0x11, // server→viewer: surface gone
-    XWM_MSG_SURFACE_MOVE       = 0x15, // server→viewer: interactive move request
-    XWM_MSG_SURFACE_RESIZE     = 0x16, // server→viewer: interactive resize request
-    XWM_MSG_SURFACE_MAXIMIZE   = 0x17, // server→viewer: interactive maximize request
-    XWM_MSG_SURFACE_UNMAXIMIZE = 0x18, // server→viewer: interactive unmaximize request
-    XWM_MSG_SURFACE_CONFIGURE  = 0x19, // viewer→server: local configure event
-    XWM_MSG_FRAME              = 0x12, // server→viewer: frame update
-    XWM_MSG_CURSOR             = 0x13, // server→viewer: cursor image + hotspot
-    XWM_MSG_SURFACE_TITLE      = 0x14, // server→viewer: surface title changed
-    XWM_MSG_SURFACE_APP_ID     = 0x1B, // server→viewer: surface app-id changed
-    XWM_MSG_POPUP_POSITION     = 0x1C, // server→viewer: popup moved (xdg_popup.reposition)
-    XWM_MSG_INPUT_KEY          = 0x20, // viewer→server: key event
-    XWM_MSG_INPUT_PTR          = 0x21, // viewer→server: pointer event
-    XWM_MSG_ATTACH_ACK         = 0x30, // viewer→server: viewer is ready
-    XWM_MSG_VIEWER_OUTPUT      = 0x31, // viewer→server: the real output its windows are on
-    XWM_MSG_VIEWER_KEYMAP      = 0x32, // viewer→server: the real keyboard's keymap + repeat
+    XWM_MSG_HELLO                = 0x01, // server→viewer: version + session name
+    XWM_MSG_SURFACE_NEW          = 0x10, // server→viewer: new surface appeared
+    XWM_MSG_SURFACE_DEL          = 0x11, // server→viewer: surface gone
+    XWM_MSG_SURFACE_MOVE         = 0x15, // server→viewer: interactive move request
+    XWM_MSG_SURFACE_RESIZE       = 0x16, // server→viewer: interactive resize request
+    XWM_MSG_SURFACE_MAXIMIZE     = 0x17, // server→viewer: interactive maximize request
+    XWM_MSG_SURFACE_UNMAXIMIZE   = 0x18, // server→viewer: interactive unmaximize request
+    XWM_MSG_SURFACE_CONFIGURE    = 0x19, // viewer→server: local configure event
+    XWM_MSG_FRAME                = 0x12, // server→viewer: frame update
+    XWM_MSG_CURSOR               = 0x13, // server→viewer: cursor image + hotspot
+    XWM_MSG_SURFACE_TITLE        = 0x14, // server→viewer: surface title changed
+    XWM_MSG_SURFACE_APP_ID       = 0x1B, // server→viewer: surface app-id changed
+    XWM_MSG_POPUP_POSITION       = 0x1C, // server→viewer: popup moved (xdg_popup.reposition)
+    XWM_MSG_SURFACE_INPUT_REGION = 0x1D, // server→viewer: where a surface accepts pointer input
+    XWM_MSG_INPUT_KEY            = 0x20, // viewer→server: key event
+    XWM_MSG_INPUT_PTR            = 0x21, // viewer→server: pointer event
+    XWM_MSG_ATTACH_ACK           = 0x30, // viewer→server: viewer is ready
+    XWM_MSG_VIEWER_OUTPUT        = 0x31, // viewer→server: the real output its windows are on
+    XWM_MSG_VIEWER_KEYMAP        = 0x32, // viewer→server: the real keyboard's keymap + repeat
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -72,7 +73,8 @@ enum xwm_encoding : uint32_t {
 //      geometry (= the origin of its cropped image), and may name a parent
 //      that is itself a popup
 //   5: CURSOR carries the cursor surface's buffer scale
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 5;
+//   6: SURFACE_INPUT_REGION
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 6;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -111,6 +113,26 @@ struct __attribute__((packed)) xwm_surface_new {
     uint32_t parent_id; // popup: parent surface_id (0 otherwise)
     int32_t  popup_x;   // popup: x position relative to parent
     int32_t  popup_y;   // popup: y position relative to parent
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_INPUT_REGION payload: the part of a surface that accepts
+// pointer input (wl_surface.set_input_region), in logical coordinates of the
+// surface's image as viewers have it (cropped to the window geometry).
+// Followed by num_rects xwm_region_rect.  With XWM_INPUT_REGION_ALL the whole
+// surface accepts input and num_rects is 0 (the default: a surface with no
+// SURFACE_INPUT_REGION accepts input everywhere).
+// ---------------------------------------------------------------------------
+static constexpr uint32_t XWM_INPUT_REGION_ALL       = 1u << 0;
+static constexpr uint32_t XWM_MAX_INPUT_REGION_RECTS = 256;
+
+struct __attribute__((packed)) xwm_surface_input_region {
+    uint32_t surface_id;
+    uint32_t flags; // XWM_INPUT_REGION_*
+    uint32_t num_rects;
+};
+struct __attribute__((packed)) xwm_region_rect {
+    int32_t x, y, w, h;
 };
 
 // ---------------------------------------------------------------------------

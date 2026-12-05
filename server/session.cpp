@@ -697,6 +697,20 @@ static void send_hello(viewer_conn *v, const char *session_name)
     viewer_send(v, XWM_MSG_HELLO, &hello, sizeof(hello));
 }
 
+static std::vector<uint8_t> input_region_payload(const xwm_surface_data *surf)
+{
+    xwm_surface_input_region hdr{};
+    hdr.surface_id = surf->id;
+    hdr.flags      = surf->viewer_input_infinite ? XWM_INPUT_REGION_ALL : 0;
+    hdr.num_rects  = surf->viewer_input_infinite ? 0 : (uint32_t)surf->viewer_input.size();
+    std::vector<uint8_t> p(sizeof(hdr) + hdr.num_rects * sizeof(xwm_region_rect));
+    memcpy(p.data(), &hdr, sizeof(hdr));
+    if (hdr.num_rects)
+        memcpy(p.data() + sizeof(hdr), surf->viewer_input.data(),
+               hdr.num_rects * sizeof(xwm_region_rect));
+    return p;
+}
+
 // Window-management requests go to the primary viewer only.
 static void send_to_primary(xwm_session *sess, xwm_msg_type type, const void *payload, uint32_t len)
 {
@@ -755,6 +769,12 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
 
     // XWM_MSG_FRAME (full)
     viewer_mark_frame(v, surf->id, nullptr);
+
+    // Input region, unless it's the default (the whole surface)
+    if (surf->viewer_input_valid && !surf->viewer_input_infinite) {
+        auto p = input_region_payload(surf);
+        viewer_send(v, XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1372,7 +1392,9 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
     // the frame so they can set up the right surface type (popup vs toplevel).
     bool announce = !surf->announced;
     if (announce) {
-        surf->announced = true;
+        surf->announced          = true;
+        surf->viewer_input_valid = false; // viewers start from "the whole surface"
+
         xwm_surface_new sn{};
         sn.surface_id = surf->id;
         sn.width      = (uint32_t)surf->snapshot_width;
@@ -1515,4 +1537,12 @@ void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)
     surface_popup_viewer_pos(state, surf, &x, &y);
     xwm_popup_position msg{surf->id, x, y};
     broadcast(sess, build_msg(XWM_MSG_POPUP_POSITION, &msg, sizeof(msg)));
+}
+
+void session_surface_input_region(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    auto p = input_region_payload(surf);
+    broadcast(sess, build_msg(XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size()));
 }

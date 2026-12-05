@@ -30,11 +30,21 @@ struct xwm_surface_pending {
     // Double-buffered buffer scale and transform (wl_surface v3+)
     int32_t buffer_scale     = 1;
     int32_t buffer_transform = WL_OUTPUT_TRANSFORM_NORMAL;
+
+    // Double-buffered input region, surface coordinates.  In `pending`,
+    // input_set says set_input_region was called since the last commit.
+    bool                        input_set      = false;
+    bool                        input_infinite = true; // NULL region: the whole surface
+    std::vector<pixman_box32_t> input_boxes;
 };
 
 // More damage rects than this in one commit are treated as full damage, so a
 // client can't make the compositor do unbounded region work.
 static constexpr size_t XWM_MAX_DAMAGE_RECTS = 256;
+
+// A wl_region with more rectangles than this is replaced by its bounding box
+// (an input region then over-approximates, which is harmless).
+static constexpr int XWM_MAX_REGION_RECTS = (int)XWM_MAX_INPUT_REGION_RECTS;
 
 struct xwm_surface_data {
     wl_resource   *self;
@@ -79,6 +89,12 @@ struct xwm_surface_data {
 
     // True once SURFACE_NEW has been broadcast to viewers (prevents double-announce)
     bool announced = false;
+
+    // Input region as last sent to viewers (image coordinates); invalid
+    // until sent after an announce.  See surface_viewer_input_region.
+    bool                         viewer_input_valid    = false;
+    bool                         viewer_input_infinite = true;
+    std::vector<xwm_region_rect> viewer_input;
 };
 
 void compositor_global_create(struct xwm_state *state);
@@ -92,6 +108,15 @@ void subcompositor_global_create(struct xwm_state *state);
 // have it (cropped to the parent's window geometry; see surface_commit).
 void surface_popup_viewer_pos(struct xwm_state *state, const xwm_surface_data *surf, int32_t *x,
                               int32_t *y);
+
+// The surface's input region in its viewer image's logical coordinates
+// (translated by the crop and clipped to the image).  Returns false for "the
+// whole surface".
+bool surface_viewer_input_region(const xwm_surface_data *surf, std::vector<xwm_region_rect> *out);
+
+// Send the surface's input region to viewers if it differs from what they
+// have (or they have nothing since it was announced).
+void surface_update_viewer_input(struct xwm_state *state, xwm_surface_data *surf);
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);
