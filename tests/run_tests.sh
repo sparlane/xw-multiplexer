@@ -103,6 +103,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_hostile_client
 check test_hostile_client $?
 WAYLAND_DISPLAY=$sock ./tests/test_version "$vsock"
 check test_version $?
+WAYLAND_DISPLAY=$sock ./tests/test_scroll "$vsock"
+check test_scroll $?
 # xw-view --run: the server starts the program, in its own environment
 # (XWM_TEST_ENV and the working directory are the server's), with the
 # session's display and never the real one.

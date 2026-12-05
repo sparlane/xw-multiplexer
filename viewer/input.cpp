@@ -253,6 +253,9 @@ static const struct wl_keyboard_listener kbd_listener = {
 struct PointerState {
     InputState *in;
     uint32_t    focused_surface_id = 0;
+    // Axis events of the current wl_pointer.frame (flags == 0: none)
+    xwm_ptr_scroll scroll{};
+    uint32_t       scroll_time = 0;
 };
 
 static void ptr_enter(void *data, struct wl_pointer *, uint32_t serial, struct wl_surface *surf,
@@ -313,25 +316,98 @@ static void ptr_button(void *data, struct wl_pointer *, uint32_t serial, uint32_
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_axis(void *data, struct wl_pointer *, uint32_t time, uint32_t axis,
-                     wl_fixed_t value)
+// A single axis event (XWM_PTR_AXIS), for a server older than protocol 11
+// or a real pointer without frames.
+static void send_axis(PointerState *ps, uint32_t time, uint32_t axis, wl_fixed_t value)
 {
-    auto         *ps = (PointerState *)data;
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_AXIS;
     msg.time_ms    = time;
-    msg.button     = axis;  // repurpose: 0=vertical, 1=horizontal
-    msg.x          = value; // wl_fixed_t scroll amount
+    msg.button     = axis;
+    msg.x          = value;
     xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
-static void ptr_frame(void *, struct wl_pointer *) {}
-static void ptr_axis_source(void *, struct wl_pointer *, uint32_t) {}
-static void ptr_axis_stop(void *, struct wl_pointer *, uint32_t, uint32_t) {}
-static void ptr_axis_discrete(void *, struct wl_pointer *, uint32_t, int32_t) {}
-static void ptr_axis_value120(void *, struct wl_pointer *, uint32_t, int32_t) {}
-static void ptr_axis_relative_direction(void *, struct wl_pointer *, uint32_t, uint32_t) {}
+// Scroll events are gathered until wl_pointer.frame and sent as one
+// XWM_PTR_SCROLL, so the app gets the same frame (source, value120, stop...).
+static void ptr_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis,
+                     wl_fixed_t value)
+{
+    auto *ps = (PointerState *)data;
+    if (axis > 1) return;
+    if (wl_pointer_get_version(p) < WL_POINTER_FRAME_SINCE_VERSION) {
+        send_axis(ps, time, axis, value);
+        return;
+    }
+    ps->scroll.flags |= XWM_SCROLL_VALUE << axis;
+    ps->scroll.value[axis] += value;
+    ps->scroll_time = time;
+}
+
+static void ptr_frame(void *data, struct wl_pointer *)
+{
+    auto *ps = (PointerState *)data;
+    if (!ps->scroll.flags) return;
+    const xwm_ptr_scroll &s = ps->scroll;
+    if (ps->in->impl->protocol_version >= 11) {
+        uint8_t       buf[sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)];
+        xwm_input_ptr msg{};
+        msg.surface_id = ps->focused_surface_id;
+        msg.event_type = XWM_PTR_SCROLL;
+        msg.time_ms    = ps->scroll_time;
+        memcpy(buf, &msg, sizeof(msg));
+        memcpy(buf + sizeof(msg), &s, sizeof(s));
+        xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, buf, sizeof(buf));
+    } else {
+        for (uint32_t axis = 0; axis < 2; ++axis)
+            if (s.flags & (XWM_SCROLL_VALUE << axis))
+                send_axis(ps, ps->scroll_time, axis, s.value[axis]);
+    }
+    ps->scroll = {};
+}
+
+static void ptr_axis_source(void *data, struct wl_pointer *, uint32_t source)
+{
+    auto *ps = (PointerState *)data;
+    ps->scroll.flags |= XWM_SCROLL_HAS_SOURCE;
+    ps->scroll.source = source;
+}
+
+static void ptr_axis_stop(void *data, struct wl_pointer *, uint32_t time, uint32_t axis)
+{
+    auto *ps = (PointerState *)data;
+    if (axis > 1) return;
+    ps->scroll.flags |= XWM_SCROLL_STOP << axis;
+    ps->scroll_time = time;
+}
+
+static void add_value120(PointerState *ps, uint32_t axis, int32_t v120)
+{
+    if (axis > 1) return;
+    ps->scroll.flags |= XWM_SCROLL_VALUE120 << axis;
+    ps->scroll.value120[axis] += v120;
+}
+
+// Before wl_pointer v8, whole wheel clicks.
+static void ptr_axis_discrete(void *data, struct wl_pointer *, uint32_t axis, int32_t discrete)
+{
+    add_value120((PointerState *)data, axis, discrete * 120);
+}
+
+static void ptr_axis_value120(void *data, struct wl_pointer *, uint32_t axis, int32_t v120)
+{
+    add_value120((PointerState *)data, axis, v120);
+}
+
+static void ptr_axis_relative_direction(void *data, struct wl_pointer *, uint32_t axis,
+                                        uint32_t direction)
+{
+    auto *ps = (PointerState *)data;
+    if (axis > 1) return;
+    ps->scroll.flags |= XWM_SCROLL_DIRECTION << axis;
+    ps->scroll.direction[axis] = direction;
+}
 
 static const struct wl_pointer_listener ptr_listener = {
     .enter                   = ptr_enter,
