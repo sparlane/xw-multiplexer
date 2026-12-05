@@ -34,3 +34,4 @@ tests/test_clipboard_limit
 tests/test_viewer_uid
 tests/test_ping
 tests/test_idle_frames
+tests/test_version

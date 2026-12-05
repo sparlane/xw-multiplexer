@@ -387,7 +387,8 @@ static void handle_surface_configure(xwm_state *state, const xwm_surface_configu
 static void send_hello(viewer_conn *v, const char *session_name)
 {
     xwm_hello hello{};
-    hello.version = XWM_PROTOCOL_VERSION;
+    hello.version     = XWM_PROTOCOL_VERSION;
+    hello.min_version = XWM_PROTOCOL_MIN_VERSION;
     strncpy(hello.session_name, session_name, sizeof(hello.session_name) - 1);
     viewer_send(v, XWM_MSG_HELLO, &hello, sizeof(hello));
 }
@@ -632,9 +633,21 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
     };
 
     switch ((xwm_msg_type)hdr.msg_type) {
-    case XWM_MSG_ATTACH_ACK:
-        XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << std::endl;
+    case XWM_MSG_ATTACH_ACK: {
+        xwm_attach_ack ack{XWM_PROTOCOL_MIN_VERSION};
+        if (size >= sizeof(ack)) memcpy(&ack, data, sizeof(ack));
+        uint32_t agreed =
+            xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION, 0, ack.version);
+        if (!agreed) {
+            fprintf(stderr, "session: viewer fd=%d speaks protocol %u, need %u..%u\n", fd,
+                    ack.version, XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION);
+            viewer_disconnect(v);
+            return;
+        }
+        v->version = agreed;
+        XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
         break;
+    }
 
     case XWM_MSG_RUN:
         handle_run(v, data, size);
