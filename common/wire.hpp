@@ -71,7 +71,8 @@ enum xwm_encoding : uint32_t {
 //   4: POPUP_POSITION; popup_x/y are relative to the parent's window
 //      geometry (= the origin of its cropped image), and may name a parent
 //      that is itself a popup
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 4;
+//   5: CURSOR carries the cursor surface's buffer scale
+static constexpr uint32_t XWM_PROTOCOL_VERSION = 5;
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -247,10 +248,11 @@ struct __attribute__((packed)) xwm_surface_app_id {
 // width=0 / height=0 means hide cursor.
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_cursor {
-    int32_t  hotspot_x;
+    int32_t  hotspot_x; // surface-local (logical) coordinates
     int32_t  hotspot_y;
-    uint32_t width;
+    uint32_t width; // buffer pixels
     uint32_t height;
+    uint32_t scale; // buffer scale: pixels per logical unit (>= 1)
 };
 
 // ---------------------------------------------------------------------------

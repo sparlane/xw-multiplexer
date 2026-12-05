@@ -714,6 +714,7 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         hdr.hotspot_y = surf->state->cursor_hotspot_y;
         hdr.width     = (uint32_t)surf->snapshot_width;
         hdr.height    = (uint32_t)surf->snapshot_height;
+        hdr.scale     = (uint32_t)std::max(surf->snapshot_scale, 1);
         viewer_enqueue(v,
                        build_msg2(XWM_MSG_CURSOR, &hdr, sizeof(hdr), surf->snapshot.data(),
                                   surf->snapshot.size()),
@@ -1496,6 +1497,7 @@ void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
     hdr.hotspot_y = hotspot_y;
     hdr.width     = surf ? (uint32_t)surf->snapshot_width : 0;
     hdr.height    = surf ? (uint32_t)surf->snapshot_height : 0;
+    hdr.scale     = surf ? (uint32_t)std::max(surf->snapshot_scale, 1) : 1;
 
     const bool has_px = surf && !surf->snapshot.empty();
     broadcast(sess,
