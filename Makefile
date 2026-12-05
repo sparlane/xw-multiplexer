@@ -78,14 +78,14 @@ VIEWER_OBJS := $(VIEWER_SRCS:.cpp=.o) $(GEN_CLIENT_C:.c=.o)
 
 SERVER_OBJS      := $(SERVER_SRCS:.cpp=.o)      $(GEN_SERVER_C:.c=.o)
 SERVER_LSAN_OBJS := $(SERVER_SRCS:.cpp=.lsan.o) $(GEN_SERVER_C:.c=.lsan.o)
-VIEWER_LSAN_OBJS := $(VIEWER_SRCS:.cpp=.lsan.o) $(GEN_CLIENT_C:.c=.lsan.o)
+VIEWER_LSAN_OBJS := $(VIEWER_SRCS:.cpp=.vlsan.o) $(GEN_CLIENT_C:.c=.vlsan.o)
 SERVER_ASAN_OBJS := $(SERVER_SRCS:.cpp=.asan.o) $(GEN_SERVER_C:.c=.asan.o)
 
 # Make doesn't rebuild when flags change, so objects depend on a stamp file
 # holding them, rewritten only when they differ: changing a flag (e.g. the
 # sanitizers) rebuilds everything instead of mixing old and new objects.
 FLAGS_STAMP := .build-flags
-FLAGS_NOW    = $(CC) $(CXX) $(CFLAGS) | $(CXXFLAGS) | $(CXXFLAGS_VIEWER) | $(LSAN_EXTRA) | $(ASAN_EXTRA)
+FLAGS_NOW    = $(CC) $(CXX) $(CLANG_CC) $(CLANG_CXX) $(CFLAGS) | $(CXXFLAGS) | $(CXXFLAGS_VIEWER) | $(LSAN_EXTRA) | $(VIEWER_LSAN_EXTRA) | $(ASAN_EXTRA)
 $(FLAGS_STAMP): FORCE
 	@echo '$(FLAGS_NOW)' | cmp -s - $@ || echo '$(FLAGS_NOW)' > $@
 FORCE:
@@ -95,7 +95,7 @@ $(SERVER_OBJS) $(SERVER_LSAN_OBJS) $(SERVER_ASAN_OBJS) $(VIEWER_OBJS) $(VIEWER_L
 # Server objects need the server header; viewer objects need the client header
 $(SERVER_SRCS:.cpp=.o) $(SERVER_SRCS:.cpp=.lsan.o) $(SERVER_SRCS:.cpp=.asan.o) \
   xdg-shell-server.o xdg-shell-server.lsan.o xdg-shell-server.asan.o: $(GEN_SERVER_H)
-$(VIEWER_SRCS:.cpp=.o) $(VIEWER_SRCS:.cpp=.lsan.o) viewer/picker.o xdg-shell-client.o xdg-shell-client.lsan.o: $(GEN_CLIENT_H)
+$(VIEWER_SRCS:.cpp=.o) $(VIEWER_SRCS:.cpp=.vlsan.o) viewer/picker.o xdg-shell-client.o xdg-shell-client.vlsan.o: $(GEN_CLIENT_H)
 
 # Pattern rules — viewer uses wayland-client flags, server uses wayland-server
 viewer/%.o: viewer/%.cpp
@@ -116,8 +116,23 @@ server/%.lsan.o: server/%.cpp
 common/%.lsan.o: common/%.cpp
 	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
 
-viewer/%.lsan.o: viewer/%.cpp
-	$(CXX) $(CXXFLAGS_VIEWER) $(LSAN_EXTRA) -I. -c $< -o $@
+# The viewer's LSan build uses clang: GCC 13's LSan runtime recurses until
+# the stack overflows when GTK dlopens a module using TLS (glibc 2.39), so a
+# gcc-built xw-view-lsan crashes in gtk_init.  clang can't link LSan with the
+# UBSan runtime, so UBSan traps instead (SIGILL, no report: rerun in a
+# debugger to see where).
+CLANG_CC          ?= clang
+CLANG_CXX         ?= clang++
+VIEWER_LSAN_EXTRA := -fsanitize=leak,undefined -fsanitize-trap=undefined
+
+viewer/%.vlsan.o: viewer/%.cpp
+	$(CLANG_CXX) $(CXXFLAGS_VIEWER) $(VIEWER_LSAN_EXTRA) -I. -c $< -o $@
+
+common/%.vlsan.o: common/%.cpp
+	$(CLANG_CXX) $(CXXFLAGS_VIEWER) $(VIEWER_LSAN_EXTRA) -I. -c $< -o $@
+
+%.vlsan.o: %.c
+	$(CLANG_CC) $(CFLAGS) $(VIEWER_LSAN_EXTRA) -I. -c $< -o $@
 
 %.lsan.o: %.c
 	$(CC) $(CFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
@@ -146,7 +161,7 @@ xw-server-asan: $(SERVER_ASAN_OBJS)
 	$(CXX) $(CXXFLAGS) $(ASAN_EXTRA) -o $@ $^ $(LIBS)
 
 xw-view-lsan: $(VIEWER_LSAN_OBJS)
-	$(CXX) $(CXXFLAGS_VIEWER) $(LSAN_EXTRA) -o $@ $^ $(LIBS_VIEWER)
+	$(CLANG_CXX) $(CXXFLAGS_VIEWER) $(VIEWER_LSAN_EXTRA) -o $@ $^ $(LIBS_VIEWER)
 
 xw-view: $(VIEWER_OBJS)
 	$(CXX) $(CXXFLAGS_VIEWER) -o $@ $^ $(LIBS_VIEWER)
@@ -286,9 +301,17 @@ check: xw-server xw-view $(TEST_BINS)
 
 # Leak-check: server (and, with a real compositor, viewer) built with LSan;
 # LSan exits 23 at shutdown if any heap leak is found.
-leak-check: xw-server-lsan xw-view-lsan xw-view $(TEST_BINS)
+# The viewer step needs a compositor: without WAYLAND_DISPLAY it is skipped
+# and xw-view-lsan (clang) isn't built.  viewer-check provides one.
+LEAK_VIEWER := $(if $(WAYLAND_DISPLAY),xw-view-lsan)
+leak-check: xw-server-lsan $(LEAK_VIEWER) xw-view $(TEST_BINS)
 	@LSAN_OPTIONS="exitcode=23:leak_check_at_exit=1:suppressions=$(CURDIR)/tests/lsan-viewer.supp" \
 	  tests/run_tests.sh --label leak-check --viewer ./xw-view-lsan ./xw-server-lsan
+
+# leak-check with the viewer step, against a headless weston started for it
+# (tests/with_weston.sh; needs weston and clang).
+viewer-check:
+	@tests/with_weston.sh $(MAKE) leak-check
 
 # ASan + UBSan: the server and the viewer reader under AddressSanitizer
 # (use-after-free, overflows, leaks) with UBSan errors fatal.
@@ -363,4 +386,4 @@ scan:
 	$(SCAN_BUILD) --status-bugs -o $(CURDIR)/scan-report --use-cc=$(CC) --use-c++=$(CXX) \
 	  $(MAKE) -C $(SCAN_DIR) xw-server xw-view
 
-.PHONY: FORCE all check leak-check asan-check clean format format-check tidy scan
+.PHONY: FORCE all check leak-check viewer-check asan-check clean format format-check tidy scan

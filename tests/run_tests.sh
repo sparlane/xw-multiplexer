@@ -5,7 +5,7 @@
 #
 #   --label NAME     tag used in the socket name and messages (default: check)
 #   --conn-test BIN  viewer reader unit test to run (default: tests/test_viewer_conn)
-#   --viewer BIN     also start this xw-view against the session (needs a real
+#   --viewer BIN     also start this xw-view against the session (needs a
 #                    compositor in WAYLAND_DISPLAY; skipped otherwise) and fail
 #                    if it exits non-zero after SIGTERM (e.g. LSan found leaks)
 #
@@ -140,12 +140,23 @@ check test_positioner $?
 
 if [ -n "$viewer" ]; then
     if [ -n "$real_display" ]; then
-        WAYLAND_DISPLAY=$real_display "$viewer" --server "$vsock" & xvpid=$!
-        sleep 0.4
+        vlog=$XDG_RUNTIME_DIR/xwm-$label-$$.viewer.log
+        XWM_LOG=debug WAYLAND_DISPLAY=$real_display "$viewer" --server "$vsock" >"$vlog" 2>&1 &
+        xvpid=$!
+        # Attached once it has handled HELLO (its main loop is running).
+        i=0
+        while ! grep -q "connected to session" "$vlog" && kill -0 $xvpid 2>/dev/null &&
+            [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
         if kill -0 $xvpid 2>/dev/null; then
+            grep -q "connected to session" "$vlog" || check xw-view-attach 1
             WAYLAND_DISPLAY=$sock ./tests/test_client >/dev/null 2>&1
             check xw-view/test_client $?
-            sleep 0.2
+            # The app's window reached the viewer.
+            i=0
+            while ! grep -q "new surface id=" "$vlog" && [ $i -lt 50 ]; do
+                sleep 0.1; i=$((i + 1))
+            done
+            grep -q "new surface id=" "$vlog" || check xw-view-surface 1
             kill -TERM $xvpid 2>/dev/null
             wait $xvpid; check xw-view $?
         else
@@ -155,6 +166,8 @@ if [ -n "$viewer" ]; then
             echo "$label: xw-view exited early (status $status)"
             check xw-view-early-exit 1
         fi
+        case "$failed" in *xw-view*) cat "$vlog" ;; esac
+        rm -f "$vlog"
     else
         echo "$label: viewer SKIP (WAYLAND_DISPLAY not set)"
     fi

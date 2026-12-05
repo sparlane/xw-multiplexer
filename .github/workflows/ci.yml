@@ -53,6 +53,9 @@ jobs:
         run: make check
 
   # Server under LeakSanitizer, and under AddressSanitizer + UBSan (fatal).
+  # The viewer runs under LeakSanitizer too, against a headless weston
+  # (make viewer-check = leak-check with a compositor; the viewer's LSan
+  # build uses clang, see the Makefile).
   sanitizers:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -65,7 +68,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libwayland-dev libwayland-bin wayland-protocols \
-            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev
+            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev \
+            weston clang-18 libclang-rt-18-dev
 
       - name: Set up runtime dir
         run: |
@@ -73,8 +77,8 @@ jobs:
           mkdir -p "$dir" && chmod 700 "$dir"
           echo "XDG_RUNTIME_DIR=$dir" >> "$GITHUB_ENV"
 
-      - name: make leak-check
-        run: make -j"$(nproc)" leak-check
+      - name: make viewer-check (leak-check, with the viewer under headless weston)
+        run: make -j"$(nproc)" viewer-check CLANG_CC=clang-18 CLANG_CXX=clang++-18
 
       - name: make asan-check
         run: make -j"$(nproc)" asan-check
