@@ -33,6 +33,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_POPUP_POSITION       = 0x1C, // server→viewer: popup moved (xdg_popup.reposition)
     XWM_MSG_SURFACE_INPUT_REGION = 0x1D, // server→viewer: where a surface accepts pointer input
     XWM_MSG_POPUP_PLACE          = 0x1E, // server→viewer: place a popup with the real compositor
+    XWM_MSG_POPUP_ABANDON        = 0x1F, // server→viewer: the server places this popup now
     XWM_MSG_INPUT_KEY            = 0x20, // viewer→server: key event
     XWM_MSG_INPUT_PTR            = 0x21, // viewer→server: pointer event
     XWM_MSG_ATTACH_ACK           = 0x30, // viewer→server: viewer is ready
@@ -179,6 +180,16 @@ struct __attribute__((packed)) xwm_popup_placed {
 };
 
 struct __attribute__((packed)) xwm_popup_done {
+    uint32_t surface_id;
+};
+
+// XWM_MSG_POPUP_ABANDON (server→viewers): the server no longer uses a real
+// compositor's placement for popup `surface_id` (its viewer didn't answer
+// in time, the primary viewer changed, or its parent's image moved).  A
+// viewer showing it as a real xdg_popup replaces that with a subsurface at
+// the server's position, which follows as POPUP_POSITION.  Later answers or
+// configures for the old placement are ignored.
+struct __attribute__((packed)) xwm_popup_abandon {
     uint32_t surface_id;
 };
 

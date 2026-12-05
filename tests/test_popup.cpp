@@ -95,6 +95,7 @@ struct Popup {
     uint32_t     repositioned     = 0; // last token
     bool         got_repositioned = false;
     bool         done             = false; // popup_done received
+    int          dones            = 0;     // popup_done count
     uint32_t     id               = 0;     // as the viewer knows it
 };
 
@@ -218,7 +219,11 @@ static void pop_configure(void *d, xdg_popup *, int32_t x, int32_t y, int32_t w,
     auto *p = (Popup *)d;
     p->x = x, p->y = y, p->w = w, p->h = h;
 }
-static void pop_done(void *d, xdg_popup *) { ((Popup *)d)->done = true; }
+static void pop_done(void *d, xdg_popup *)
+{
+    ((Popup *)d)->done = true;
+    ((Popup *)d)->dones++;
+}
 static void pop_repositioned(void *d, xdg_popup *, uint32_t token)
 {
     ((Popup *)d)->repositioned     = token;
@@ -270,6 +275,7 @@ static std::vector<xwm_popup_position> positions; // POPUP_POSITION messages
 enum class PlaceMode { decline, manual, ignore };
 static PlaceMode                    place_mode = PlaceMode::decline;
 static std::vector<xwm_popup_place> place_reqs;
+static std::vector<uint32_t>        abandons; // POPUP_ABANDON surface ids
 
 static void viewer_pump()
 {
@@ -301,6 +307,11 @@ static void viewer_pump()
             xwm_popup_position pp;
             memcpy(&pp, pl, sizeof(pp));
             positions.push_back(pp);
+        } else if (h.msg_type == XWM_MSG_POPUP_ABANDON &&
+                   h.payload_length >= sizeof(xwm_popup_abandon)) {
+            xwm_popup_abandon ab;
+            memcpy(&ab, pl, sizeof(ab));
+            abandons.push_back(ab.surface_id);
         } else if (h.msg_type == XWM_MSG_POPUP_PLACE &&
                    h.payload_length >= sizeof(xwm_popup_place)) {
             xwm_popup_place pr;
@@ -579,6 +590,11 @@ int main(int argc, char **argv)
         xdg_popup_grab(g.popup, app.seat, 987654);
         wl_surface_commit(g.surf);
         CHECK(wait_for([&] { return g.done; }), "step 6b: denied grab didn't dismiss the popup");
+        // ... and the dismissed popup isn't configured (or placed) after its
+        // initial commit
+        viewer_wait([] { return false; }, 300);
+        CHECK(g.configures == 0 && g.dones == 1,
+              "step 6b: dismissed popup got %d configures, %d dones", g.configures, g.dones);
         xdg_popup_destroy(g.popup);
         xdg_surface_destroy(g.xs);
         wl_surface_destroy(g.surf);
@@ -637,6 +653,8 @@ int main(int argc, char **argv)
         xdg_popup_add_listener(p.popup, &pop_listener, &p);
         xdg_popup_grab(p.popup, app.seat, ptr_press_serial);
         place_reqs.clear();
+        viewer_wait([] { return false; }, 100);
+        CHECK(place_reqs.empty(), "step 8a: POPUP_PLACE before the initial commit");
         wl_surface_commit(p.surf);
         CHECK(viewer_wait([] { return !place_reqs.empty(); }), "step 8a: no POPUP_PLACE");
         xwm_popup_place req = place_reqs.empty() ? xwm_popup_place{} : place_reqs.back();
@@ -711,10 +729,71 @@ int main(int argc, char **argv)
         CHECK(wait_for([&] { return p.configures > cfg_before; }) && p.x == 17 && p.y == 8,
               "step 8e: unsolicited update not applied (%d,%d)", p.x, p.y);
 
+        // e2. the answer is converted with the image offset its request was
+        // sent with: the parent's geometry moves from x=-10 to -20 (its crop
+        // stays at 0) before the viewer answers
+        place_reqs.clear();
+        xdg_positioner *pp3 = menu_positioner(40, 30, 30, 20, BL, BR, 0);
+        xdg_popup_reposition(p.popup, pp3, 10);
+        CHECK(viewer_wait([] { return !place_reqs.empty(); }), "step 8e2: no POPUP_PLACE");
+        xwm_popup_place req3 = place_reqs.empty() ? xwm_popup_place{} : place_reqs.back();
+        xdg_surface_set_window_geometry(x3, -20, 20, 180, 130);
+        wl_surface_attach(s3, b3, 0, 0);
+        wl_surface_damage_buffer(s3, 0, 0, 200, 150);
+        wl_surface_commit(s3);
+        wl_display_roundtrip(app.dpy);
+        cfg_before = p.configures;
+        xwm_popup_placed ans3{req3.surface_id, req3.token, XWM_POPUP_PLACED_OK, 5, 6, 100, 80};
+        xwm_send(vfd, XWM_MSG_POPUP_PLACED, &ans3, sizeof(ans3));
+        CHECK(wait_for([&] { return p.configures > cfg_before; }) && p.x == 15 && p.y == 6,
+              "step 8e2: answer converted to %d,%d, want 15,6 (offset of the request)", p.x, p.y);
+
         // f. the real compositor dismissed it
         xwm_popup_done dn{req.surface_id};
         xwm_send(vfd, XWM_MSG_POPUP_DONE, &dn, sizeof(dn));
         CHECK(wait_for([&] { return p.done; }), "step 8f: popup_done not forwarded");
+        // ... once: a click elsewhere (which also dismisses popups) doesn't
+        // send it again
+        {
+            xwm_input_ptr pc{};
+            pc.surface_id   = t3_id;
+            pc.event_type   = XWM_PTR_BUTTON;
+            pc.button       = 0x110;
+            pc.button_state = WL_POINTER_BUTTON_STATE_PRESSED;
+            xwm_send(vfd, XWM_MSG_INPUT_PTR, &pc, sizeof(pc));
+            pc.button_state = WL_POINTER_BUTTON_STATE_RELEASED;
+            xwm_send(vfd, XWM_MSG_INPUT_PTR, &pc, sizeof(pc));
+            viewer_wait([] { return false; }, 200);
+            CHECK(p.dones == 1, "step 8f: popup_done sent %d times", p.dones);
+        }
+
+        // f2. another viewer becomes primary: the popup the old one placed
+        // is abandoned (viewers get POPUP_ABANDON and its position)
+        if (v2 >= 0) {
+            abandons.clear();
+            positions.clear();
+            xwm_input_key k{};
+            k.key   = 30;
+            k.state = 1;
+            xwm_send(v2, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+            k.state = 0;
+            xwm_send(v2, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+            CHECK(viewer_wait([&] {
+                      for (uint32_t ab : abandons)
+                          if (ab == req.surface_id) return true;
+                      return false;
+                  }),
+                  "step 8f2: no POPUP_ABANDON after a primary change");
+            CHECK(viewer_wait([&] {
+                      for (auto &q : positions)
+                          if (q.surface_id == req.surface_id) return true;
+                      return false;
+                  }),
+                  "step 8f2: no POPUP_POSITION with the abandon");
+            // the first viewer takes primary back for the rest of the test
+            xwm_send(vfd, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+            viewer_wait([] { return false; }, 100);
+        }
 
         // g. a viewer that doesn't answer: the server places it after a
         // short timeout (no flip needed: 20..120 fits)
@@ -733,6 +812,15 @@ int main(int argc, char **argv)
         long waited = now_ms() - t0;
         CHECK(waited >= 150 && q.x == 20 && q.y == 50,
               "step 8g: fallback after %ld ms at %d,%d, want ~250 ms at 20,50", waited, q.x, q.y);
+        {
+            uint32_t qid = place_reqs.empty() ? 0 : place_reqs.back().surface_id;
+            CHECK(viewer_wait([&] {
+                      for (uint32_t ab : abandons)
+                          if (ab == qid) return true;
+                      return false;
+                  }),
+                  "step 8g: no POPUP_ABANDON after the timeout");
+        }
 
         place_mode = PlaceMode::decline;
         for (Popup *x : {&q, &p}) {
@@ -740,7 +828,7 @@ int main(int argc, char **argv)
             xdg_surface_destroy(x->xs);
             wl_surface_destroy(x->surf);
         }
-        for (auto *x : {pp, pp2, pq}) xdg_positioner_destroy(x);
+        for (auto *x : {pp, pp2, pp3, pq}) xdg_positioner_destroy(x);
         wl_pointer_destroy(ptr); // seat v1: no release request
         xdg_toplevel_destroy(t3);
         xdg_surface_destroy(x3);

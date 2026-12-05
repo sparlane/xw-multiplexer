@@ -297,7 +297,7 @@ static void surface_commit(wl_client *, wl_resource *res)
                 {
                     if (child->popup_parent == d->id && child->announced &&
                         child->role == XWM_SURFACE_ROLE_POPUP)
-                        session_popup_moved(d->state, child);
+                        xdg_shell_popup_parent_moved(d->state, child);
                 }
             }
             new_content = true;
@@ -356,7 +356,7 @@ static void surface_commit(wl_client *, wl_resource *res)
                 {
                     if (child->popup_parent == d->id && child->announced &&
                         child->role == XWM_SURFACE_ROLE_POPUP)
-                        session_popup_moved(d->state, child);
+                        xdg_shell_popup_parent_moved(d->state, child);
                 }
             }
         }
