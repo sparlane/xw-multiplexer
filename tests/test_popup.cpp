@@ -15,9 +15,17 @@
  *     viewer gets B with parent A.
  *  3. xdg_popup.reposition of A: repositioned(token), a new configure, and a
  *     POPUP_POSITION for the viewer.
- *  4. Protocol errors (separate connections): get_popup with a positioner
- *     without an anchor rect (xdg_wm_base.invalid_positioner), and a
- *     zero-sized xdg_positioner.set_size (xdg_positioner.invalid_input).
+ *  4. A parent whose window geometry starts left of its buffer (-10,20):
+ *     the viewer gets the popup relative to the parent's image as cropped
+ *     (x clamped to 0), not to the geometry.
+ *  5. A popup dismissed before its first commit doesn't appear when its
+ *     wl_surface is committed later.
+ *  6. A reactive popup is re-placed (and reconfigured) when the output
+ *     shrinks; a non-reactive one isn't.
+ *  7. Protocol errors (separate connections): get_popup with a positioner
+ *     without an anchor rect (xdg_wm_base.invalid_positioner), a popup that
+ *     is its own parent (invalid_popup_parent), and a zero-sized
+ *     xdg_positioner.set_size (xdg_positioner.invalid_input).
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_popup <viewer-socket-path>
  */
@@ -402,6 +410,105 @@ int main(int argc, char **argv)
           }),
           "viewer got no POPUP_POSITION 20,50 for A");
 
+    // ---- 4. a parent whose window geometry starts left of its buffer: the
+    // viewer's image of it is cropped from x=0 (clamped), so the popup sits
+    // 10 left of the configure position there; y is cropped at 20 as asked.
+    {
+        wl_surface   *s2 = wl_compositor_create_surface(app.compositor);
+        xdg_surface  *x2 = xdg_wm_base_get_xdg_surface(app.wm_base, s2);
+        xdg_toplevel *t2 = xdg_surface_get_toplevel(x2);
+        tl_configured    = false;
+        xdg_surface_add_listener(x2, &tl_xs_listener, nullptr);
+        xdg_toplevel_add_listener(t2, &tl_listener, nullptr);
+        xdg_toplevel_set_app_id(t2, "popup-test-2");
+        xdg_surface_set_window_geometry(x2, -10, 20, 180, 130);
+        wl_surface_commit(s2);
+        wait_for([] { return tl_configured; });
+        wl_buffer *b2 = make_buffer(200, 150);
+        wl_surface_attach(s2, b2, 0, 0);
+        wl_surface_damage_buffer(s2, 0, 0, 200, 150);
+        wl_surface_commit(s2);
+        CHECK(viewer_wait([] { return id_by_app.count("popup-test-2") > 0; }),
+              "viewer never saw the second toplevel");
+        uint32_t        t2_id = id_by_app["popup-test-2"];
+        Popup           e;
+        xdg_positioner *pe = menu_positioner(20, 30, 30, 20, BL, BR, 0);
+        popup_open(e, x2, pe);
+        CHECK(e.x == 20 && e.y == 50, "E configured at %d,%d", e.x, e.y);
+        CHECK(viewer_wait([&] { return popup_of(t2_id) != 0; }), "viewer never saw popup E");
+        if (uint32_t eid = popup_of(t2_id))
+            CHECK(surfs[eid].x == 10 && surfs[eid].y == 50,
+                  "viewer has E at %d,%d, want 10,50 (relative to the cropped image)", surfs[eid].x,
+                  surfs[eid].y);
+        xdg_popup_destroy(e.popup);
+        xdg_surface_destroy(e.xs);
+        wl_surface_destroy(e.surf);
+        xdg_positioner_destroy(pe);
+        xdg_toplevel_destroy(t2);
+        xdg_surface_destroy(x2);
+        wl_surface_destroy(s2);
+        wl_buffer_destroy(b2);
+        wl_display_roundtrip(app.dpy);
+    }
+
+    // ---- 5. a popup dismissed before its first commit doesn't show up when
+    // its (kept) wl_surface is committed later
+    {
+        auto popups_of_tl = [&] {
+            int n = 0;
+            for (auto &[id, si] : surfs)
+                n += si.role == XWM_SURFACE_ROLE_POPUP && si.parent == tl_id;
+            return n;
+        };
+        viewer_pump();
+        int             shown_before = popups_of_tl();
+        Popup           f;
+        xdg_positioner *pf = menu_positioner(20, 30, 30, 20, BL, BR, 0);
+        f.surf             = wl_compositor_create_surface(app.compositor);
+        f.xs               = xdg_wm_base_get_xdg_surface(app.wm_base, f.surf);
+        xdg_surface_add_listener(f.xs, &pop_xs_listener, &f);
+        f.popup = xdg_surface_get_popup(f.xs, txs, pf);
+        xdg_popup_add_listener(f.popup, &pop_listener, &f);
+        wl_surface_commit(f.surf);
+        wait_for([&] { return f.configures > 0; });
+        xdg_popup_destroy(f.popup);
+        xdg_surface_destroy(f.xs);
+        f.buf = make_buffer(100, 80);
+        wl_surface_attach(f.surf, f.buf, 0, 0);
+        wl_surface_damage_buffer(f.surf, 0, 0, 100, 80);
+        wl_surface_commit(f.surf);
+        viewer_wait([] { return false; }, 300);
+        CHECK(popups_of_tl() == shown_before, "a dismissed popup was shown (%d popups, had %d)",
+              popups_of_tl(), shown_before);
+        wl_surface_destroy(f.surf);
+        xdg_positioner_destroy(pf);
+    }
+
+    // ---- 6. a reactive popup is re-placed when the output changes: 500..600
+    // fits 800 wide; at 560 it flips to 430..530.  A (not reactive) stays.
+    {
+        Popup           r;
+        xdg_positioner *pr =
+            menu_positioner(500, 30, 30, 20, BL, BR, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X);
+        xdg_positioner_set_reactive(pr);
+        popup_open(r, txs, pr);
+        CHECK(r.x == 500, "reactive popup configured at x=%d", r.x);
+        int r_before = r.configures, a_before = a.configures;
+        o.width = 560;
+        xwm_send(vfd, XWM_MSG_VIEWER_OUTPUT, &o, sizeof(o));
+        CHECK(wait_for([&] { return r.configures > r_before; }),
+              "reactive popup not reconfigured on an output change");
+        CHECK(r.x == 430 && r.y == 50, "reactive popup re-placed at %d,%d, want 430,50", r.x, r.y);
+        CHECK(a.configures == a_before, "non-reactive popup A was reconfigured");
+        o.width = 800;
+        xwm_send(vfd, XWM_MSG_VIEWER_OUTPUT, &o, sizeof(o));
+        wait_for([] { return app.mode_w == 800; });
+        xdg_popup_destroy(r.popup);
+        xdg_surface_destroy(r.xs);
+        wl_surface_destroy(r.surf);
+        xdg_positioner_destroy(pr);
+    }
+
     xdg_popup_destroy(b.popup);
     xdg_surface_destroy(b.xs);
     wl_surface_destroy(b.surf);
@@ -413,7 +520,7 @@ int main(int argc, char **argv)
     xdg_positioner_destroy(pb);
     wl_display_roundtrip(app.dpy);
 
-    // ---- 4. protocol errors
+    // ---- 7. protocol errors
     expect_protocol_error(
         "positioner without anchor rect",
         [&](Conn &c) {
@@ -424,6 +531,17 @@ int main(int argc, char **argv)
             xdg_surface_get_popup(pxs, nullptr, p);
         },
         &xdg_wm_base_interface, XDG_WM_BASE_ERROR_INVALID_POSITIONER);
+    expect_protocol_error(
+        "popup that is its own parent",
+        [&](Conn &c) {
+            wl_surface     *ps  = wl_compositor_create_surface(c.compositor);
+            xdg_surface    *pxs = xdg_wm_base_get_xdg_surface(c.wm_base, ps);
+            xdg_positioner *p   = xdg_wm_base_create_positioner(c.wm_base);
+            xdg_positioner_set_size(p, 50, 50);
+            xdg_positioner_set_anchor_rect(p, 0, 0, 1, 1);
+            xdg_surface_get_popup(pxs, pxs, p);
+        },
+        &xdg_wm_base_interface, XDG_WM_BASE_ERROR_INVALID_POPUP_PARENT);
     expect_protocol_error(
         "zero-sized positioner",
         [&](Conn &c) {

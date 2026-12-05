@@ -17,6 +17,7 @@ struct xdg_positioner_data {
     xwm_positioner rules;
     bool           has_size        = false;
     bool           has_anchor_rect = false;
+    bool           reactive        = false; // re-placed when the output changes
 };
 
 static void positioner_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -72,7 +73,10 @@ static void positioner_set_offset(wl_client *, wl_resource *res, int32_t x, int3
     d->rules.offset_x = x;
     d->rules.offset_y = y;
 }
-static void positioner_set_reactive(wl_client *, wl_resource *) {}
+static void positioner_set_reactive(wl_client *, wl_resource *res)
+{
+    ((xdg_positioner_data *)wl_resource_get_user_data(res))->reactive = true;
+}
 static void positioner_set_parent_size(wl_client *, wl_resource *, int32_t, int32_t) {}
 static void positioner_set_parent_configure(wl_client *, wl_resource *, uint32_t) {}
 
@@ -337,9 +341,12 @@ static const struct xdg_toplevel_interface toplevel_implementation = {
 // ---------------------------------------------------------------------------
 
 struct xdg_popup_data {
-    wl_resource *popup_res;
-    wl_resource *xdg_surface_res;
-    xwm_state   *state;
+    wl_resource   *popup_res       = nullptr;
+    wl_resource   *xdg_surface_res = nullptr;
+    xwm_state     *state           = nullptr;
+    xwm_positioner rules;            // from the positioner of get_popup / reposition
+    bool           reactive = false; // re-placed when the output changes
+    xwm_rect32     geometry;         // last configured
 };
 
 static void popup_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -350,16 +357,18 @@ static void popup_grab(wl_client *, wl_resource *, wl_resource * /*seat*/, uint3
     // xdg_shell_dismiss_popups handles dismissal for both grabbed and ungrabbed popups.
 }
 
-static bool popup_place(wl_resource *popup_res, wl_resource *positioner, xwm_rect32 *out);
+static bool popup_take_positioner(wl_resource *popup_res, wl_resource *positioner);
+static void popup_place(xdg_popup_data *pd);
 
 static void popup_reposition(wl_client *, wl_resource *res, wl_resource *positioner, uint32_t token)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
-    if (!d->xdg_surface_res) return; // its xdg_surface is gone: inert
-    xwm_rect32 g;
-    if (!popup_place(res, positioner, &g)) return; // error posted
+    if (!d->xdg_surface_res) return;                     // its xdg_surface is gone: inert
+    if (!popup_take_positioner(res, positioner)) return; // error posted
+    popup_place(d);
     if (wl_resource_get_version(res) >= XDG_POPUP_REPOSITIONED_SINCE_VERSION)
         xdg_popup_send_repositioned(res, token);
+    const xwm_rect32 &g = d->geometry;
     xdg_popup_send_configure(res, g.x, g.y, g.w, g.h);
     xdg_surface_send_configure(d->xdg_surface_res, xwm_next_serial(d->state));
 }
@@ -378,13 +387,16 @@ static void popup_detach(xdg_popup_data *d)
     // dismissal, only destroying it much later (or reusing it).  We must
     // remove the subsurface from the viewer's scene graph now — waiting
     // for wl_surface.destroy would leave a ghost popup on screen.
+    // The role goes even if nothing was shown yet, so a later commit on the
+    // surface doesn't show a dismissed popup.
     if (xdg_d->surface_res && d->state) {
         auto *surf = surface_data_from_resource(xdg_d->surface_res);
-        if (surf && surf->announced) {
-            session_surface_removed(d->state, surf->id);
+        if (surf && surf->role == XWM_SURFACE_ROLE_POPUP) {
+            if (surf->announced) session_surface_removed(d->state, surf->id);
             // Reset so the surface can be re-announced if reused as a new popup
-            surf->announced = false;
-            surf->role      = XWM_SURFACE_ROLE_NONE;
+            surf->announced    = false;
+            surf->role         = XWM_SURFACE_ROLE_NONE;
+            surf->popup_parent = 0;
         }
     }
 }
@@ -394,7 +406,7 @@ static void popup_resource_destroy(wl_resource *res)
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
     std::cout << "xdg_popup: resource destroyed" << std::endl;
     popup_detach(d);
-    free(d);
+    delete d;
 }
 
 static const struct xdg_popup_interface popup_implementation = {
@@ -456,13 +468,19 @@ static wl_resource *client_wm_base(wl_client *client)
     return s.found;
 }
 
-// Place a popup with the rules in `positioner` and record its position.
-// Positions are relative to the parent's window geometry.  The constraint
-// area is the output, with the toplevel at its origin: a Wayland client (and
-// so the viewer) can't know where its window really is on screen.  Nested
-// popups are offset by their ancestors' positions.  Returns false after
+static xwm_surface_data *surface_by_id(xwm_state *state, uint32_t id)
+{
+    xwm_surface_data *it;
+    wl_list_for_each(it, &state->surfaces, link)
+    {
+        if (it->id == id) return it;
+    }
+    return nullptr;
+}
+
+// Copy the rules of `positioner` into the popup.  Returns false after
 // posting a protocol error if the positioner is incomplete.
-static bool popup_place(wl_resource *popup_res, wl_resource *positioner, xwm_rect32 *out)
+static bool popup_take_positioner(wl_resource *popup_res, wl_resource *positioner)
 {
     auto *pd  = (xdg_popup_data *)wl_resource_get_user_data(popup_res);
     auto *pos = positioner ? (xdg_positioner_data *)wl_resource_get_user_data(positioner) : nullptr;
@@ -476,25 +494,31 @@ static bool popup_place(wl_resource *popup_res, wl_resource *positioner, xwm_rec
             wl_client_post_implementation_error(client, "incomplete xdg_positioner");
         return false;
     }
+    pd->rules    = pos->rules;
+    pd->reactive = pos->reactive;
+    return true;
+}
 
+// Place a popup by its rules and record its position (pd->geometry and the
+// surface's popup_x/y).  Positions are relative to the parent's window
+// geometry.  The constraint area is the output, with the toplevel at its
+// origin: a Wayland client (and so the viewer) can't know where its window
+// really is on screen.  Nested popups are offset by their ancestors'
+// positions.
+static void popup_place(xdg_popup_data *pd)
+{
     // Parent's offset from the toplevel: sum of the ancestor popups'
-    // positions.  Walked by surface id, so a parent destroyed out of order
-    // just ends the chain.
+    // positions.  Walked by surface id (bounded, in case surfaces reused out
+    // of order form a cycle), so a parent destroyed out of order just ends
+    // the chain.
     auto    *xs   = pd->xdg_surface_res
                         ? (xdg_surface_data *)wl_resource_get_user_data(pd->xdg_surface_res)
                         : nullptr;
     auto    *self = xs && xs->surface_res ? surface_data_from_resource(xs->surface_res) : nullptr;
-    int32_t  ox = 0, oy = 0;
+    int64_t  ox = 0, oy = 0;
     uint32_t parent_id = self ? self->popup_parent : 0;
     for (int depth = 0; parent_id != 0 && depth < 64; ++depth) {
-        xwm_surface_data *parent = nullptr, *it;
-        wl_list_for_each(it, &pd->state->surfaces, link)
-        {
-            if (it->id == parent_id) {
-                parent = it;
-                break;
-            }
-        }
+        xwm_surface_data *parent = surface_by_id(pd->state, parent_id);
         if (!parent || parent->role != XWM_SURFACE_ROLE_POPUP) break; // reached the toplevel
         ox += parent->popup_x;
         oy += parent->popup_y;
@@ -502,17 +526,14 @@ static bool popup_place(wl_resource *popup_res, wl_resource *positioner, xwm_rec
     }
     int32_t ow, oh;
     output_logical_size(pd->state, &ow, &oh);
-    xwm_rect32 area{-ox, -oy, ow, oh};
-    *out = xwm_positioner_place(pos->rules, area);
+    pd->geometry = xwm_positioner_place(pd->rules, xwm_rect64{-ox, -oy, ow, oh});
 
     if (self) {
-        bool moved    = self->popup_x != out->x || self->popup_y != out->y;
-        self->popup_x = out->x;
-        self->popup_y = out->y;
-        if (moved && self->announced)
-            session_popup_moved(pd->state, self->id, self->popup_x, self->popup_y);
+        bool moved    = self->popup_x != pd->geometry.x || self->popup_y != pd->geometry.y;
+        self->popup_x = pd->geometry.x;
+        self->popup_y = pd->geometry.y;
+        if (moved && self->announced) session_popup_moved(pd->state, self);
     }
-    return true;
 }
 
 static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
@@ -520,7 +541,17 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
 
-    auto *pd            = (xdg_popup_data *)calloc(1, sizeof(xdg_popup_data));
+    if (parent == res) {
+        wl_resource *wm = client_wm_base(client);
+        if (wm)
+            wl_resource_post_error(wm, XDG_WM_BASE_ERROR_INVALID_POPUP_PARENT,
+                                   "a popup can't be its own parent");
+        else
+            wl_client_post_implementation_error(client, "popup parent is itself");
+        return;
+    }
+
+    auto *pd            = new xdg_popup_data{};
     auto *popup_res     = wl_resource_create(client, &xdg_popup_interface,
                                              std::min((uint32_t)wl_resource_get_version(res), 6U), id);
     pd->popup_res       = popup_res;
@@ -532,8 +563,9 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
     // Mark the underlying wl_surface as a popup of its parent
     if (d->surface_res) {
         if (auto *surf_d = surface_data_from_resource(d->surface_res)) {
-            surf_d->role         = XWM_SURFACE_ROLE_POPUP;
-            surf_d->popup_parent = 0;
+            surf_d->role                = XWM_SURFACE_ROLE_POPUP;
+            surf_d->popup_geom_relative = true;
+            surf_d->popup_parent        = 0;
             if (parent) {
                 auto *parent_xdg     = (xdg_surface_data *)wl_resource_get_user_data(parent);
                 auto *parent_surf    = parent_xdg && parent_xdg->surface_res
@@ -544,10 +576,9 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
         }
     }
 
-    xwm_rect32 g;
-    if (!popup_place(popup_res, positioner, &g)) return; // error posted
-    // The position is relative to the parent's window geometry, which is also
-    // the origin of the parent's (cropped) image in the viewer: no adjustment.
+    if (!popup_take_positioner(popup_res, positioner)) return; // error posted
+    popup_place(pd);
+    const xwm_rect32 &g = pd->geometry;
     xdg_popup_send_configure(popup_res, g.x, g.y, g.w, g.h);
     uint32_t serial = xwm_next_serial(d->state);
     xdg_surface_send_configure(res, serial);
@@ -718,5 +749,23 @@ void xdg_shell_output_changed(struct xwm_state *state)
         if (!td || !td->has_configure) continue;
         std::vector<uint32_t> st = td->cfg_states; // copy: the call overwrites them
         toplevel_send_full_configure(state, td, td->cfg_width, td->cfg_height, st);
+    }
+
+    // Reactive popups are reconstrained against the new output; one whose
+    // geometry changes gets configure + xdg_surface.configure.  (Surfaces
+    // are listed in creation order, so parents usually go first.)
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (surf->role != XWM_SURFACE_ROLE_POPUP || !surf->xdg_surface_res) continue;
+        auto *sd = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
+        if (!sd || !sd->popup_res) continue;
+        auto *pd = (xdg_popup_data *)wl_resource_get_user_data(sd->popup_res);
+        if (!pd || !pd->reactive) continue;
+        const xwm_rect32 old = pd->geometry;
+        popup_place(pd);
+        const xwm_rect32 &g = pd->geometry;
+        if (g.x == old.x && g.y == old.y && g.w == old.w && g.h == old.h) continue;
+        xdg_popup_send_configure(pd->popup_res, g.x, g.y, g.w, g.h);
+        xdg_surface_send_configure(surf->xdg_surface_res, xwm_next_serial(state));
     }
 }

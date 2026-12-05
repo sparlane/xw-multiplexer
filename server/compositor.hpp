@@ -67,6 +67,9 @@ struct xwm_surface_data {
     uint32_t         popup_parent = 0; // parent surface_id for POPUP role
     int32_t          popup_x      = 0;
     int32_t          popup_y      = 0;
+    // popup_x/y relative to the parent's window geometry (xdg_popup) rather
+    // than its surface origin (wl_subsurface)
+    bool popup_geom_relative = false;
 
     // Window geometry from xdg_surface.set_window_geometry (wgeom_w==0 means not set)
     int32_t wgeom_x = 0;
@@ -84,6 +87,11 @@ void compositor_global_create(struct xwm_state *state);
 // are already showing content.
 void compositor_send_enter_for_output(struct xwm_state *state, struct wl_resource *output_res);
 void subcompositor_global_create(struct xwm_state *state);
+
+// Where a popup/subsurface goes relative to its parent's image as viewers
+// have it (cropped to the parent's window geometry; see surface_commit).
+void surface_popup_viewer_pos(struct xwm_state *state, const xwm_surface_data *surf, int32_t *x,
+                              int32_t *y);
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);

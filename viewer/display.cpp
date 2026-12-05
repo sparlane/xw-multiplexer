@@ -413,16 +413,61 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
     impl->wl_to_xwm_id[pop.wl_surf] = pop.id;
 }
 
+static void popup_show_children(ViewerDisplayImpl *impl, uint32_t parent_id);
+
 // Tear down the Wayland objects of the popups placed on `parent_id` (and
 // theirs): their parent surface is going away.  The entries stay, so they
-// can't outlive it on screen.
+// can't outlive it on screen.  Iterative, and each popup is visited once, so
+// neither a deep chain nor a parent cycle can exhaust the stack.
 static void popup_destroy_children(ViewerDisplayImpl *impl, uint32_t parent_id)
 {
-    for (auto &[id, child] : impl->popups) {
-        if (child.parent_id != parent_id || !child.wl_surf) continue;
-        popup_destroy_children(impl, id);
-        popup_destroy_wayland(impl, child);
+    std::vector<uint32_t>        todo{parent_id};
+    std::unordered_set<uint32_t> seen{parent_id};
+    while (!todo.empty()) {
+        uint32_t pid = todo.back();
+        todo.pop_back();
+        for (auto &[id, child] : impl->popups) {
+            if (child.parent_id != pid || !seen.insert(id).second) continue;
+            todo.push_back(id);
+        }
     }
+    seen.erase(parent_id);
+    for (uint32_t id : seen) {
+        auto it = impl->popups.find(id);
+        if (it != impl->popups.end()) popup_destroy_wayland(impl, it->second);
+    }
+}
+
+// `parent_id` was just shown (toplevel created or popup subsurface made):
+// show the popups below it whose frames arrived while it wasn't, from their
+// framebuffers.  Iterative (popup_render_frame doesn't recurse into here
+// while it runs), and a popup is only shown once.
+static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width,
+                               uint32_t height, uint32_t scale, const uint8_t *pixels);
+static bool popup_showing_children = false;
+static void popup_show_children(ViewerDisplayImpl *impl, uint32_t parent_id)
+{
+    if (popup_showing_children) return; // the running call picks these up
+    popup_showing_children = true;
+    std::vector<uint32_t> parents{parent_id};
+    while (!parents.empty()) {
+        uint32_t pid = parents.back();
+        parents.pop_back();
+        std::vector<uint32_t> ids;
+        for (auto &[id, child] : impl->popups)
+            if (child.parent_id == pid && id != pid && !child.wl_surf) ids.push_back(id);
+        for (uint32_t id : ids) {
+            auto pit = impl->popups.find(id);
+            auto fit = impl->framebuffers.find(id);
+            if (pit == impl->popups.end() || fit == impl->framebuffers.end() ||
+                fit->second.pixels.empty())
+                continue;
+            const xwm_framebuffer &fb = fit->second;
+            popup_render_frame(impl, pit->second, fb.width, fb.height, fb.scale, fb.pixels.data());
+            if (pit->second.wl_surf) parents.push_back(id);
+        }
+    }
+    popup_showing_children = false;
 }
 
 // XWM_MSG_POPUP_POSITION: the app repositioned a popup.  A subsurface's
@@ -444,7 +489,11 @@ static void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t 
 static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width,
                                uint32_t height, uint32_t scale, const uint8_t *pixels)
 {
-    if (!pop.wl_surf) popup_create_subsurface(impl, pop);
+    bool created = false;
+    if (!pop.wl_surf) {
+        popup_create_subsurface(impl, pop);
+        created = pop.wl_surf != nullptr;
+    }
     if (!pop.wl_surf) return;
 
     if (width > MAX_SURFACE_DIMENSION || height > MAX_SURFACE_DIMENSION) {
@@ -505,6 +554,7 @@ static void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32
     wl_surface_damage_buffer(pop.wl_surf, 0, 0, (int32_t)width, (int32_t)height);
     wl_surface_commit(pop.wl_surf);
     wl_display_flush(impl->display);
+    if (created) popup_show_children(impl, pop.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +713,7 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
     vs->title                          = ps.title;
     vs->app_id                         = ps.app_id;
     impl->surfaces[ps.info.surface_id] = vs;
+    popup_show_children(impl, ps.info.surface_id);
 
     if (!ps.title.empty()) xdg_toplevel_set_title(vs->toplevel, ps.title.c_str());
     if (!ps.app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
@@ -1127,6 +1178,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                 auto *vs = vs_create(impl, *sn);
                 if (vs) {
                     impl->surfaces[sn->surface_id] = vs;
+                    popup_show_children(impl, sn->surface_id);
                     picker_refresh(impl->picker);
                 }
             } else {
@@ -1147,6 +1199,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             auto *vs = vs_create(impl, *sn);
             if (vs) {
                 impl->surfaces[sn->surface_id] = vs;
+                popup_show_children(impl, sn->surface_id);
                 picker_refresh(impl->picker);
             }
         }
@@ -1270,6 +1323,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             auto           *vs = vs_create(impl, sn);
             if (vs) {
                 impl->surfaces[fr->surface_id] = vs;
+                popup_show_children(impl, fr->surface_id);
                 vs_render_frame(impl, vs, *fr, pixels);
             }
         } else {

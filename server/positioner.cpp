@@ -1,6 +1,6 @@
 #include "positioner.hpp"
 #include "../xdg-shell-server.h"
-#include <algorithm>
+#include <stdint.h>
 
 // Anchor and gravity share their encoding: NONE, TOP, BOTTOM, LEFT, RIGHT,
 // TOP_LEFT, BOTTOM_LEFT, TOP_RIGHT, BOTTOM_RIGHT.
@@ -46,36 +46,48 @@ static uint32_t flip_y(uint32_t v)
     return compose(has_bottom(v), has_top(v), has_left(v), has_right(v));
 }
 
-xwm_rect32 xwm_positioner_unconstrained(const xwm_positioner &p)
+// Position of the popup before any constraint adjustment, optionally with
+// anchor, gravity and offset inverted on an axis (the flipped candidate).
+struct box64 {
+    int64_t x, y, w, h;
+};
+static box64 unconstrained(const xwm_positioner &p, bool inv_x, bool inv_y)
 {
-    const xwm_rect32 &a = p.anchor_rect;
+    const uint32_t anchor =
+        inv_y ? flip_y(inv_x ? flip_x(p.anchor) : p.anchor) : (inv_x ? flip_x(p.anchor) : p.anchor);
+    const uint32_t gravity = inv_y ? flip_y(inv_x ? flip_x(p.gravity) : p.gravity)
+                                   : (inv_x ? flip_x(p.gravity) : p.gravity);
+    const int64_t  rx = p.anchor_rect.x, ry = p.anchor_rect.y;
+    const int64_t  rw = p.anchor_rect.w, rh = p.anchor_rect.h;
     // Anchor point on the anchor rect's edge (centre of an edge, or the middle).
-    int32_t ax = has_left(p.anchor) ? a.x : has_right(p.anchor) ? a.x + a.w : a.x + a.w / 2;
-    int32_t ay = has_top(p.anchor) ? a.y : has_bottom(p.anchor) ? a.y + a.h : a.y + a.h / 2;
-    ax += p.offset_x;
-    ay += p.offset_y;
+    int64_t ax = has_left(anchor) ? rx : has_right(anchor) ? rx + rw : rx + rw / 2;
+    int64_t ay = has_top(anchor) ? ry : has_bottom(anchor) ? ry + rh : ry + rh / 2;
+    ax += inv_x ? -(int64_t)p.offset_x : (int64_t)p.offset_x;
+    ay += inv_y ? -(int64_t)p.offset_y : (int64_t)p.offset_y;
     // Gravity: the direction the popup extends from the anchor point.
-    xwm_rect32 r;
-    r.w = p.width;
-    r.h = p.height;
-    r.x = has_left(p.gravity) ? ax - p.width : has_right(p.gravity) ? ax : ax - p.width / 2;
-    r.y = has_top(p.gravity) ? ay - p.height : has_bottom(p.gravity) ? ay : ay - p.height / 2;
+    const int64_t w = p.width, h = p.height;
+    box64         r{0, 0, w, h};
+    r.x = has_left(gravity) ? ax - w : has_right(gravity) ? ax : ax - w / 2;
+    r.y = has_top(gravity) ? ay - h : has_bottom(gravity) ? ay : ay - h / 2;
     return r;
 }
 
 // How far [pos, pos+len) sticks out of [lo, hi) on each side.
-static int32_t over_lo(int32_t pos, int32_t lo) { return std::max(0, lo - pos); }
-static int32_t over_hi(int32_t pos, int32_t len, int32_t hi) { return std::max(0, pos + len - hi); }
-static bool    fits(int32_t pos, int32_t len, int32_t lo, int32_t hi)
+static int64_t over_lo(int64_t pos, int64_t lo) { return lo > pos ? lo - pos : 0; }
+static int64_t over_hi(int64_t pos, int64_t len, int64_t hi)
+{
+    return pos + len > hi ? pos + len - hi : 0;
+}
+static bool fits(int64_t pos, int64_t len, int64_t lo, int64_t hi)
 {
     return over_lo(pos, lo) == 0 && over_hi(pos, len, hi) == 0;
 }
 
 // One axis of the spec's unconstrain procedure.  pos/len: the popup on this
-// axis; flipped_pos: its position with anchor and gravity flipped on this
-// axis; [lo, hi): the constraint area.
-static void unconstrain_axis(int32_t &pos, int32_t &len, int32_t flipped_pos, int32_t lo,
-                             int32_t hi, bool flip, bool slide, bool resize)
+// axis; flipped_pos: its position with anchor, gravity and offset inverted
+// on this axis; [lo, hi): the constraint area.
+static void unconstrain_axis(int64_t &pos, int64_t &len, int64_t flipped_pos, int64_t lo,
+                             int64_t hi, bool flip, bool slide, bool resize)
 {
     if (fits(pos, len, lo, hi)) return;
     // Flip: only if the flipped position isn't constrained either; otherwise
@@ -91,10 +103,11 @@ static void unconstrain_axis(int32_t &pos, int32_t &len, int32_t flipped_pos, in
         if (over_lo(pos, lo) > 0) pos = lo;
         if (fits(pos, len, lo, hi)) return;
     }
-    // Resize: cut off whatever is still outside.
+    // Resize: cut off whatever is still outside.  A popup with no part
+    // inside the area has nothing to keep and is left as it is.
     if (resize) {
-        int32_t start = std::max(pos, lo);
-        int32_t end   = std::min(pos + len, hi);
+        int64_t start = pos > lo ? pos : lo;
+        int64_t end   = pos + len < hi ? pos + len : hi;
         if (end > start) {
             pos = start;
             len = end - start;
@@ -102,26 +115,25 @@ static void unconstrain_axis(int32_t &pos, int32_t &len, int32_t flipped_pos, in
     }
 }
 
-xwm_rect32 xwm_positioner_place(const xwm_positioner &p, const xwm_rect32 &c)
+static int32_t clamp32(int64_t v)
 {
-    xwm_rect32 r = xwm_positioner_unconstrained(p);
-    if (c.w <= 0 || c.h <= 0) return r;
-    const uint32_t ca = p.constraint_adjustment;
+    return v < INT32_MIN ? INT32_MIN : v > INT32_MAX ? INT32_MAX : (int32_t)v;
+}
 
-    xwm_positioner fx = p;
-    fx.anchor         = flip_x(p.anchor);
-    fx.gravity        = flip_x(p.gravity);
-    unconstrain_axis(r.x, r.w, xwm_positioner_unconstrained(fx).x, c.x, c.x + c.w,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X);
-
-    xwm_positioner fy = p;
-    fy.anchor         = flip_y(p.anchor);
-    fy.gravity        = flip_y(p.gravity);
-    unconstrain_axis(r.y, r.h, xwm_positioner_unconstrained(fy).y, c.y, c.y + c.h,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y,
-                     ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_Y);
-    return r;
+xwm_rect32 xwm_positioner_place(const xwm_positioner &p, const xwm_rect64 &c)
+{
+    box64 r = unconstrained(p, false, false);
+    if (c.w > 0 && c.h > 0) {
+        const uint32_t ca = p.constraint_adjustment;
+        unconstrain_axis(r.x, r.w, unconstrained(p, true, false).x, c.x, c.x + c.w,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X);
+        unconstrain_axis(r.y, r.h, unconstrained(p, false, true).y, c.y, c.y + c.h,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y,
+                         ca & XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_Y);
+    }
+    // Sizes only shrink (from positive int32s); positions may need clamping.
+    return {clamp32(r.x), clamp32(r.y), clamp32(r.w), clamp32(r.h)};
 }

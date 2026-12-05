@@ -156,10 +156,21 @@ static void surface_commit(wl_client *, wl_resource *res)
             d->snapshot_width  = cw;
             d->snapshot_height = ch;
             d->snapshot_format = fmt;
+            const bool crop_moved =
+                cx != d->snapshot_crop_x || cy != d->snapshot_crop_y || scale != d->snapshot_scale;
             d->snapshot_crop_x = cx;
             d->snapshot_crop_y = cy;
             d->snapshot_scale  = scale;
-            new_content        = true;
+            if (crop_moved && d->state) {
+                xwm_surface_data *child;
+                wl_list_for_each(child, &d->state->surfaces, link)
+                {
+                    if (child->popup_parent == d->id && child->announced &&
+                        child->role == XWM_SURFACE_ROLE_POPUP)
+                        session_popup_moved(d->state, child);
+                }
+            }
+            new_content = true;
 
             // Damage in snapshot coordinates.  Full damage when the shape
             // changed, the client sent too many rects or none at all (not
@@ -299,6 +310,34 @@ static const struct wl_surface_interface surface_implementation = {
     .offset               = surface_offset,
 };
 
+void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, int32_t *x,
+                              int32_t *y)
+{
+    int64_t           px = surf->popup_x, py = surf->popup_y;
+    xwm_surface_data *parent = nullptr, *it;
+    wl_list_for_each(it, &state->surfaces, link)
+    {
+        if (it->id == surf->popup_parent) {
+            parent = it;
+            break;
+        }
+    }
+    if (parent) {
+        // To the parent's surface coordinates, then to its image's origin
+        // (the crop, in buffer pixels).  The crop isn't always the geometry
+        // origin: it is clamped into the buffer.
+        if (surf->popup_geom_relative && parent->wgeom_w > 0 && parent->wgeom_h > 0) {
+            px += parent->wgeom_x;
+            py += parent->wgeom_y;
+        }
+        const int32_t scale = std::max(parent->snapshot_scale, 1);
+        px -= parent->snapshot_crop_x / scale;
+        py -= parent->snapshot_crop_y / scale;
+    }
+    *x = (int32_t)std::clamp<int64_t>(px, INT32_MIN, INT32_MAX);
+    *y = (int32_t)std::clamp<int64_t>(py, INT32_MIN, INT32_MAX);
+}
+
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res)
 {
     return (xwm_surface_data *)wl_resource_get_user_data(surface_res);
@@ -411,11 +450,12 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
     wl_resource_set_implementation(sub->subsurface_res, &subsurface_implementation, sub,
                                    subsurface_resource_destroy);
 
-    surf_d->role         = XWM_SURFACE_ROLE_POPUP;
-    auto *parent_d       = surface_data_from_resource(parent);
-    surf_d->popup_parent = parent_d ? parent_d->id : 0;
-    surf_d->popup_x      = 0;
-    surf_d->popup_y      = 0;
+    surf_d->role                = XWM_SURFACE_ROLE_POPUP;
+    surf_d->popup_geom_relative = false;
+    auto *parent_d              = surface_data_from_resource(parent);
+    surf_d->popup_parent        = parent_d ? parent_d->id : 0;
+    surf_d->popup_x             = 0;
+    surf_d->popup_y             = 0;
 }
 
 static const struct wl_subcompositor_interface subcompositor_implementation = {
