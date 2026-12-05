@@ -13,6 +13,13 @@ struct xwm_subsurface_data;
 // Called by the 60Hz frame timer to fire pending frame callbacks
 void compositor_tick(struct xwm_state *state);
 
+// Start the frame pacing timer: compositor_tick at 60Hz while a viewer is
+// attached, every state->idle_frame_interval_ms otherwise.
+void compositor_start_frame_timer(struct xwm_state *state);
+
+// A viewer connected: back to 60Hz at once (the idle wait may be long).
+void compositor_viewer_attached(struct xwm_state *state);
+
 // Pending/current double-buffer state for a wl_surface
 struct xwm_surface_pending {
     wl_resource *buffer; // wl_buffer resource (nullptr = detach)

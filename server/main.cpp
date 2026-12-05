@@ -92,17 +92,7 @@ int main(int argc, char *argv[])
         delete state;
         return 1;
     }
-    // 60Hz frame pacing timer — fires compositor_tick every ~16ms
-    state->frame_timer = wl_event_loop_add_timer(
-        wl_display_get_event_loop(display),
-        [](void *data) -> int {
-            auto *s = (xwm_state *)data;
-            compositor_tick(s);
-            wl_event_source_timer_update(s->frame_timer, 16);
-            return 0;
-        },
-        state);
-    wl_event_source_timer_update(state->frame_timer, 16);
+    compositor_start_frame_timer(state);
 
     // Ignore SIGPIPE so write() to a closed viewer fd returns EPIPE instead of
     // killing the server.
@@ -119,7 +109,7 @@ int main(int argc, char *argv[])
     XWM_LOG_INFO << "xw-server running, waiting for clients...\n";
     wl_display_run(display);
 
-    wl_event_source_remove(state->frame_timer);
+    if (state->frame_timer) wl_event_source_remove(state->frame_timer);
     xdg_shell_destroy(state);
     // Disconnect the apps first: their resources' destroy handlers still
     // use the session, and per-client state is freed with them.

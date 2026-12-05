@@ -12,6 +12,9 @@ struct xwm_surface_data;
 // name: short session name used in the socket path (e.g. "0").
 bool session_init(struct xwm_state *state, const char *name);
 
+// Whether any viewer is connected.
+bool session_has_viewers(const struct xwm_state *state);
+
 // Called from compositor.cpp after every surface commit with a fresh snapshot.
 // Tell viewers that `damage` (snapshot coordinates) of surf's snapshot changed.
 // Frames are encoded per viewer when they are actually sent, so a slow viewer
