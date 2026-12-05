@@ -28,3 +28,4 @@ tests/test_popup
 tests/test_positioner
 tests/test_input_region
 .build-flags
+tests/test_hostile_client

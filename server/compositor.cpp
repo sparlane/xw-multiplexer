@@ -75,6 +75,16 @@ static const struct wl_region_interface region_implementation = {
     .subtract = region_subtract,
 };
 
+// A wl_subsurface.  surface_res / parent_res are null once that surface is
+// destroyed (the wl_subsurface is then inert).
+struct xwm_subsurface_data {
+    wl_resource *subsurface_res;
+    wl_resource *surface_res;
+    wl_resource *parent_res;
+    int32_t      x = 0;
+    int32_t      y = 0;
+};
+
 // ---------------------------------------------------------------------------
 // wl_surface
 // ---------------------------------------------------------------------------
@@ -110,14 +120,36 @@ static void surface_damage(wl_client *, wl_resource *res, int32_t x, int32_t y, 
     add_damage(d->pending, d->pending.surface_damage, x, y, w, h);
 }
 
+static void frame_callback_destroyed(wl_resource *cb) { wl_list_remove(wl_resource_get_link(cb)); }
+
+// Every frame request gets its callback, however many come before a commit.
 static void surface_frame(wl_client *client, wl_resource *res, uint32_t callback_id)
 {
-    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
-    // Destroy any previous pending frame callback before creating a new one
-    if (d->pending.frame_callback) { wl_resource_destroy(d->pending.frame_callback); }
+    auto *d  = (xwm_surface_data *)wl_resource_get_user_data(res);
     auto *cb = wl_resource_create(client, &wl_callback_interface, 1, callback_id);
-    wl_resource_set_implementation(cb, nullptr, nullptr, nullptr);
-    d->pending.frame_callback = cb;
+    if (!cb) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(cb, nullptr, nullptr, frame_callback_destroyed);
+    wl_list_insert(d->pending.frame_callbacks.prev, wl_resource_get_link(cb));
+}
+
+// Send done to every callback in `list` (they destroy themselves).
+static void fire_frame_callbacks(struct wl_list *list, uint32_t ms)
+{
+    wl_resource *cb, *tmp;
+    wl_resource_for_each_safe(cb, tmp, list)
+    {
+        wl_callback_send_done(cb, ms);
+        wl_resource_destroy(cb);
+    }
+}
+
+static void destroy_frame_callbacks(struct wl_list *list)
+{
+    wl_resource *cb, *tmp;
+    wl_resource_for_each_safe(cb, tmp, list) wl_resource_destroy(cb);
 }
 
 static void surface_set_opaque_region(wl_client *, wl_resource *, wl_resource *) {}
@@ -230,8 +262,9 @@ static void surface_commit(wl_client *, wl_resource *res)
         d->pending.input_boxes.clear();
     }
 
-    wl_resource *frame_cb     = d->pending.frame_callback;
-    d->pending.frame_callback = nullptr;
+    // This commit's frame callbacks join any not yet fired by the tick.
+    wl_list_insert_list(d->current.frame_callbacks.prev, &d->pending.frame_callbacks);
+    wl_list_init(&d->pending.frame_callbacks);
 
     // Read pixel snapshot from the committed buffer.  Only a newly attached
     // buffer changes the content; a commit without one (e.g. just to request
@@ -387,22 +420,12 @@ static void surface_commit(wl_client *, wl_resource *res)
     // A popup's initial configure follows its initial commit.
     if (d->xdg_surface_res) xdg_shell_surface_committed(d->xdg_surface_res);
 
-    // Store the frame callback for the 60Hz timer to fire.
-    // If there's no frame timer yet (e.g. early startup), fire immediately.
-    if (frame_cb) {
-        if (d->state && d->state->frame_timer) {
-            // Keep in current: compositor_tick() will fire it.
-            // Destroy any previous callback that wasn't fired yet (client committed
-            // twice before the 60Hz tick).
-            if (d->current.frame_callback) wl_resource_destroy(d->current.frame_callback);
-            d->current.frame_callback = frame_cb;
-        } else {
-            struct timespec ts;
-            clock_gettime(CLOCK_MONOTONIC, &ts);
-            uint32_t ms = ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
-            wl_callback_send_done(frame_cb, ms);
-            wl_resource_destroy(frame_cb);
-        }
+    // The 60Hz timer fires the callbacks; without it (early startup), now.
+    if (!(d->state && d->state->frame_timer)) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        fire_frame_callbacks(&d->current.frame_callbacks,
+                             (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u));
     }
 }
 
@@ -451,8 +474,8 @@ void surface_resource_destroy(wl_resource *res)
         if (d->state->cursor_surface == res) d->state->cursor_surface = nullptr;
         wl_list_remove(&d->link);
     }
-    if (d->pending.frame_callback) wl_resource_destroy(d->pending.frame_callback);
-    if (d->current.frame_callback) wl_resource_destroy(d->current.frame_callback);
+    destroy_frame_callbacks(&d->pending.frame_callbacks);
+    destroy_frame_callbacks(&d->current.frame_callbacks);
 
     delete d;
 }
@@ -522,6 +545,8 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
     d->state = state;
     d->id    = state->next_surface_id++;
     wl_list_insert(&state->surfaces, &d->link);
+    wl_list_init(&d->pending.frame_callbacks);
+    wl_list_init(&d->current.frame_callbacks);
 
     uint32_t ver         = std::min((uint32_t)wl_resource_get_version(res), 5U);
     auto    *surface_res = wl_resource_create(client, &wl_surface_interface, ver, id);
@@ -547,14 +572,6 @@ static void compositor_create_region(wl_client *client, wl_resource * /*res*/, u
 static const struct wl_compositor_interface compositor_implementation = {
     .create_surface = compositor_create_surface,
     .create_region  = compositor_create_region,
-};
-
-struct xwm_subsurface_data {
-    wl_resource *subsurface_res;
-    wl_resource *surface_res;
-    wl_resource *parent_res;
-    int32_t      x = 0;
-    int32_t      y = 0;
 };
 
 static void subsurface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -692,13 +709,7 @@ void compositor_tick(struct xwm_state *state)
 
     xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link)
-    {
-        wl_resource *cb = surf->current.frame_callback;
-        if (!cb) continue;
-        surf->current.frame_callback = nullptr;
-        wl_callback_send_done(cb, ms);
-        wl_resource_destroy(cb);
-    }
+        fire_frame_callbacks(&surf->current.frame_callbacks, ms);
 }
 
 void compositor_send_enter_for_output(struct xwm_state *state, struct wl_resource *output_res)
