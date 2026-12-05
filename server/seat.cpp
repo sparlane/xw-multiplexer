@@ -11,6 +11,45 @@
 #include <algorithm>
 #include <iostream>
 
+// Take a serial for an input event sent on `res`, remembering it.
+static uint32_t input_serial(struct xwm_state *state, wl_resource *res, uint8_t kind)
+{
+    uint32_t serial = xwm_next_serial(state);
+    auto    &ring   = state->input_serials;
+    if (ring.size() >= XWM_INPUT_SERIALS) ring.erase(ring.begin());
+    ring.push_back({serial, wl_resource_get_client(res), kind});
+    if (kind == XWM_SERIAL_POINTER_ENTER)
+        state->pointer_enter_serials.push_back({serial, wl_resource_get_client(res), kind});
+    return serial;
+}
+
+static bool serial_sent(const std::vector<xwm_input_serial> &list, wl_client *client,
+                        uint32_t serial, uint8_t kinds)
+{
+    for (const auto &e : list)
+        if (e.serial == serial && e.client == client && (e.kind & kinds)) return true;
+    return false;
+}
+
+bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
+{
+    return state->pointer_focus && wl_resource_get_client(state->pointer_focus) == client &&
+           serial_sent(state->pointer_enter_serials, client, serial, XWM_SERIAL_POINTER_ENTER);
+}
+
+bool seat_grab_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
+{
+    return !state->buttons_down.empty() &&
+           serial_sent(state->input_serials, client, serial, XWM_SERIAL_BUTTON_PRESS);
+}
+
+bool seat_input_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
+{
+    return serial_sent(state->input_serials, client, serial,
+                       XWM_SERIAL_POINTER_ENTER | XWM_SERIAL_BUTTON_PRESS | XWM_SERIAL_KEY |
+                           XWM_SERIAL_KEYBOARD_ENTER);
+}
+
 // ---------------------------------------------------------------------------
 // Keyboard
 // ---------------------------------------------------------------------------
@@ -86,7 +125,8 @@ static void send_keyboard_enter(struct xwm_state *state, wl_resource *kbd)
         auto *slot = (uint32_t *)wl_array_add(&keys, sizeof(uint32_t));
         if (slot) *slot = k;
     }
-    wl_keyboard_send_enter(kbd, xwm_next_serial(state), state->keyboard_focus, &keys);
+    wl_keyboard_send_enter(kbd, input_serial(state, kbd, XWM_SERIAL_KEYBOARD_ENTER),
+                           state->keyboard_focus, &keys);
     wl_array_release(&keys);
     wl_keyboard_send_modifiers(kbd, xwm_next_serial(state), state->mods_depressed,
                                state->mods_latched, state->mods_locked, state->mods_group);
@@ -115,10 +155,13 @@ static void on_cursor_surface_destroy(struct wl_listener *listener, void *)
     wl_list_init(&state->cursor_surface_listener.link);
 }
 
-static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t, wl_resource *surface_res,
-                               int32_t hotspot_x, int32_t hotspot_y)
+static void pointer_set_cursor(wl_client *client, wl_resource *res, uint32_t serial,
+                               wl_resource *surface_res, int32_t hotspot_x, int32_t hotspot_y)
 {
     struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    // Only the pointer-focused client, with the serial of its latest enter
+    // (wl_pointer.set_cursor: otherwise the request is ignored).
+    if (!seat_cursor_serial_ok(state, client, serial)) return;
 
     // Detach listener from old cursor surface and clear its role
     if (state->cursor_surface) {
@@ -176,8 +219,8 @@ static void seat_get_pointer(wl_client *client, wl_resource *seat_res, uint32_t 
 
     // A client that already has pointer focus gets enter on its new pointer too.
     if (state->pointer_focus && wl_resource_get_client(state->pointer_focus) == client) {
-        wl_pointer_send_enter(res, xwm_next_serial(state), state->pointer_focus, state->pointer_x,
-                              state->pointer_y);
+        wl_pointer_send_enter(res, input_serial(state, res, XWM_SERIAL_POINTER_ENTER),
+                              state->pointer_focus, state->pointer_x, state->pointer_y);
         if (wl_resource_get_version(res) >= WL_POINTER_FRAME_SINCE_VERSION)
             wl_pointer_send_frame(res);
     }
@@ -341,7 +384,7 @@ void seat_send_key(struct xwm_state *state, uint32_t surface_id, uint32_t time_m
         if (it != down.end()) down.erase(it);
     }
     for_client_resources(&state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
-        wl_keyboard_send_key(k, xwm_next_serial(state), time_ms, key, key_state);
+        wl_keyboard_send_key(k, input_serial(state, k, XWM_SERIAL_KEY), time_ms, key, key_state);
     });
 }
 
@@ -388,6 +431,7 @@ static void pointer_leave_focus(struct xwm_state *state)
     wl_list_remove(&state->pointer_focus_listener.link);
     wl_list_init(&state->pointer_focus_listener.link);
     state->pointer_focus = nullptr;
+    state->pointer_enter_serials.clear();
 }
 
 // Move pointer focus to `surface` at (sx, sy): leave to the old client, enter
@@ -404,12 +448,12 @@ static void pointer_focus_to(struct xwm_state *state, wl_resource *surface, wl_f
         });
         return;
     }
-    pointer_leave_focus(state);
+    pointer_leave_focus(state); // also forgets the old enter serials
     state->pointer_focus                 = surface;
     state->pointer_focus_listener.notify = on_pointer_focus_destroy;
     wl_resource_add_destroy_listener(surface, &state->pointer_focus_listener);
     for_client_resources(&state->pointer_resources, surface, [&](wl_resource *p) {
-        wl_pointer_send_enter(p, xwm_next_serial(state), surface, sx, sy);
+        wl_pointer_send_enter(p, input_serial(state, p, XWM_SERIAL_POINTER_ENTER), surface, sx, sy);
         pointer_frame(p);
     });
 }
@@ -502,7 +546,9 @@ void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint
     if (pressed && it == down.end()) down.push_back(button);
     if (!pressed && it != down.end()) down.erase(it);
     for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
-        wl_pointer_send_button(p, xwm_next_serial(state), time_ms, button, button_state);
+        uint32_t serial =
+            pressed ? input_serial(state, p, XWM_SERIAL_BUTTON_PRESS) : xwm_next_serial(state);
+        wl_pointer_send_button(p, serial, time_ms, button, button_state);
         pointer_frame(p);
     });
     // Grab over: an enter that arrived during it applies now.

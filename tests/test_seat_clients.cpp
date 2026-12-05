@@ -24,6 +24,10 @@
  * 16. The first viewer clicks to take primary back: its motion isn't
  *     forwarded, the press enters the surface first, and viewer 2's
  *     motion is then dropped.
+ * 17. Serials: xdg_toplevel.move with a serial B wasn't sent, or after the
+ *     button's release, is ignored; with the held press's serial it goes
+ *     to the viewer.  wl_data_device.set_selection from A (no keyboard
+ *     focus, bogus serial) is refused (cancelled); from B it is offered.
  * 15. A second viewer taking over (primary) releases keys held through the
  *     first viewer before its own key arrives.
  *  7. (last) A destroys its focused surface: focus is dropped (no crash, no
@@ -73,6 +77,7 @@ struct Ev {
     uint32_t              a = 0; // key / button / depressed mods
     uint32_t              b = 0; // key / button state
     std::vector<uint32_t> keys;  // enter: keys reported as held
+    uint32_t              serial = 0;
 };
 
 struct Kbd {
@@ -87,22 +92,23 @@ struct Kbd {
 };
 
 struct App {
-    const char        *name;
-    wl_display        *dpy        = nullptr;
-    wl_compositor     *compositor = nullptr;
-    wl_shm            *shm        = nullptr;
-    xdg_wm_base       *wm_base    = nullptr;
-    wl_seat           *seat       = nullptr;
-    wl_surface        *surf       = nullptr;
-    xdg_surface       *xs         = nullptr;
-    xdg_toplevel      *tl         = nullptr;
-    wl_buffer         *buf        = nullptr;
-    wl_pointer        *ptr        = nullptr;
-    std::vector<Kbd *> kbds;
-    std::vector<Ev>    ptr_evs;
-    bool               configured = false;
-    uint32_t           surface_id = 0; // as the viewer knows it
-    int                ptr_count(const char *what) const
+    const char             *name;
+    wl_display             *dpy        = nullptr;
+    wl_compositor          *compositor = nullptr;
+    wl_shm                 *shm        = nullptr;
+    xdg_wm_base            *wm_base    = nullptr;
+    wl_seat                *seat       = nullptr;
+    wl_data_device_manager *ddm        = nullptr;
+    wl_surface             *surf       = nullptr;
+    xdg_surface            *xs         = nullptr;
+    xdg_toplevel           *tl         = nullptr;
+    wl_buffer              *buf        = nullptr;
+    wl_pointer             *ptr        = nullptr;
+    std::vector<Kbd *>      kbds;
+    std::vector<Ev>         ptr_evs;
+    bool                    configured = false;
+    uint32_t                surface_id = 0; // as the viewer knows it
+    int                     ptr_count(const char *what) const
     {
         int n = 0;
         for (auto &e : ptr_evs) n += e.what == what;
@@ -157,9 +163,11 @@ static void p_motion(void *d, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t)
 {
     ((App *)d)->ptr_evs.push_back({"motion"});
 }
-static void p_button(void *d, wl_pointer *, uint32_t, uint32_t, uint32_t b, uint32_t st)
+static void p_button(void *d, wl_pointer *, uint32_t serial, uint32_t, uint32_t b, uint32_t st)
 {
-    ((App *)d)->ptr_evs.push_back({"button", b, st});
+    Ev e{"button", b, st};
+    e.serial = serial;
+    ((App *)d)->ptr_evs.push_back(e);
 }
 static void                      p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
 static void                      p_frame(void *, wl_pointer *) {}
@@ -169,6 +177,17 @@ static void                      p_axis_discrete(void *, wl_pointer *, uint32_t,
 static const wl_pointer_listener p_listener = {p_enter,       p_leave,     p_motion,
                                                p_button,      p_axis,      p_frame,
                                                p_axis_source, p_axis_stop, p_axis_discrete};
+
+// wl_data_source: only cancelled matters
+static int  ds_cancelled = 0;
+static void ds_target(void *, wl_data_source *, const char *) {}
+static void ds_send(void *, wl_data_source *, const char *, int32_t fd) { close(fd); }
+static void ds_cancelled_cb(void *, wl_data_source *) { ds_cancelled++; }
+static void ds_dnd_drop(void *, wl_data_source *) {}
+static void ds_dnd_finished(void *, wl_data_source *) {}
+static void ds_action(void *, wl_data_source *, uint32_t) {}
+static const wl_data_source_listener ds_listener = {ds_target,   ds_send,         ds_cancelled_cb,
+                                                    ds_dnd_drop, ds_dnd_finished, ds_action};
 
 static void ping(void *, xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
 static const xdg_wm_base_listener wm_listener = {ping};
@@ -194,6 +213,9 @@ static void reg_global(void *d, wl_registry *r, uint32_t name, const char *iface
         xdg_wm_base_add_listener(app->wm_base, &wm_listener, nullptr);
     } else if (!strcmp(iface, wl_seat_interface.name))
         app->seat = (wl_seat *)wl_registry_bind(r, name, &wl_seat_interface, 5);
+    else if (!strcmp(iface, wl_data_device_manager_interface.name))
+        app->ddm = (wl_data_device_manager *)wl_registry_bind(r, name,
+                                                              &wl_data_device_manager_interface, 3);
 }
 static void                       reg_remove(void *, wl_registry *, uint32_t) {}
 static const wl_registry_listener reg_listener = {reg_global, reg_remove};
@@ -276,6 +298,7 @@ static void app_map(App &app)
 static int                             vfd = -1;
 static std::vector<uint8_t>            vin;
 static std::map<std::string, uint32_t> id_by_app;
+static std::map<uint32_t, int>         msg_count; // by message type
 
 static void viewer_pump()
 {
@@ -290,6 +313,7 @@ static void viewer_pump()
         xwm_msg_header h;
         memcpy(&h, vin.data() + off, sizeof(h));
         if (vin.size() - off - sizeof(h) < h.payload_length) break;
+        msg_count[h.msg_type]++;
         if (h.msg_type == XWM_MSG_SURFACE_APP_ID &&
             h.payload_length >= sizeof(xwm_surface_app_id)) {
             xwm_surface_app_id sa;
@@ -602,6 +626,66 @@ int main(int argc, char **argv)
     CHECK(b.ptr_count("motion") == 0, "step 16: old primary's motion still delivered");
     close(v2);
     settle(100);
+
+    // ---- 17. serials: move needs a held button press's serial; the
+    // clipboard needs keyboard focus (or a recent input serial)
+    {
+        viewer_pump();
+        int moves = msg_count[XWM_MSG_SURFACE_MOVE];
+        xdg_toplevel_move(b.tl, b.seat, 12345); // never sent to B
+        settle(150);
+        viewer_pump();
+        CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves, "step 17: move with a bogus serial");
+        b.clear();
+        ptr(b.surface_id, XWM_PTR_ENTER);
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+        CHECK(wait_for([&] { return b.ptr_count("button") >= 1; }), "step 17: no press on B");
+        uint32_t press = 0;
+        for (auto &e : b.ptr_evs)
+            if (e.what == "button" && e.b == 1) press = e.serial;
+        xdg_toplevel_move(b.tl, b.seat, press);
+        settle(150);
+        viewer_pump();
+        CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves + 1,
+              "step 17: move with the press's serial not forwarded");
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        settle(100);
+        // ... and not after the release
+        xdg_toplevel_move(b.tl, b.seat, press);
+        settle(150);
+        viewer_pump();
+        CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves + 1, "step 17: move after the release");
+
+        // Keyboard focus is on B: A can't set the selection with a bogus
+        // serial (its source is cancelled); B can.
+        key(b.surface_id, KEY_S, 1);
+        key(b.surface_id, KEY_S, 0);
+        settle(100);
+        if (a.ddm && b.ddm) {
+            int offers          = msg_count[XWM_MSG_SEL_OFFER];
+            ds_cancelled        = 0;
+            wl_data_device *dda = wl_data_device_manager_get_data_device(a.ddm, a.seat);
+            wl_data_source *sa  = wl_data_device_manager_create_data_source(a.ddm);
+            wl_data_source_add_listener(sa, &ds_listener, nullptr);
+            wl_data_source_offer(sa, "text/plain");
+            wl_data_device_set_selection(dda, sa, 54321);
+            CHECK(wait_for([] { return ds_cancelled > 0; }),
+                  "step 17: unfocused client's selection not refused");
+            viewer_pump();
+            CHECK(msg_count[XWM_MSG_SEL_OFFER] == offers, "step 17: refused selection offered");
+            wl_data_device *ddb = wl_data_device_manager_get_data_device(b.ddm, b.seat);
+            wl_data_source *sb  = wl_data_device_manager_create_data_source(b.ddm);
+            wl_data_source_add_listener(sb, &ds_listener, nullptr);
+            wl_data_source_offer(sb, "text/plain");
+            wl_data_device_set_selection(ddb, sb, 0);
+            settle(150);
+            viewer_pump();
+            CHECK(msg_count[XWM_MSG_SEL_OFFER] == offers + 1,
+                  "step 17: focused client's selection not offered");
+        } else {
+            CHECK(false, "step 17: no wl_data_device_manager");
+        }
+    }
 
     // ---- 7. focused surface destroyed (focus A first)
     key(a.surface_id, KEY_F, 1);
