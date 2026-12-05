@@ -138,6 +138,19 @@ static void send_keymap(InputState *in)
 static void kbd_keymap(void *data, struct wl_keyboard *, uint32_t format, int32_t fd, uint32_t size)
 {
     auto *in = (InputState *)data;
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+        // No keymap any more: tell the server to stop using our last one.
+        in->keymap.clear();
+        if (in->conn) {
+            xwm_viewer_keymap hdr{};
+            hdr.format       = WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP;
+            hdr.repeat_rate  = in->repeat_rate;
+            hdr.repeat_delay = in->repeat_delay;
+            xwm_send(in->conn->fd(), XWM_MSG_VIEWER_KEYMAP, &hdr, sizeof(hdr));
+        }
+        close(fd);
+        return;
+    }
     if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0 && size <= 1024 * 1024) {
         void *map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
         if (map != MAP_FAILED) {

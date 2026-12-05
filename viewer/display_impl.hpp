@@ -56,6 +56,9 @@ struct ViewerSurface {
 
     uint32_t buffer_scale = 1; // wl_surface buffer scale last set
 
+    // Real outputs this window is on (wl_surface.enter/leave)
+    std::vector<ViewerOutput *> on_outputs;
+
     bool configured         = false;
     bool needs_resize       = false;
     bool has_pending_config = false;
