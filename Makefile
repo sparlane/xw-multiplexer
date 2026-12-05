@@ -59,6 +59,8 @@ SERVER_SRCS := $(COMMON_SRCS) \
                server/xdg_shell.cpp \
                server/positioner.cpp \
                server/session.cpp \
+               server/session_frames.cpp \
+               server/session_clipboard.cpp \
                server/runner.cpp \
                server/data_device.cpp
 

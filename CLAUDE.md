@@ -58,7 +58,10 @@ server/
   xdg_shell.cpp/.hpp  — xdg_wm_base + xdg_surface + xdg_toplevel + xdg_popup: configure handshake
   positioner.cpp/.hpp — xdg_positioner placement (anchor, gravity, flip/slide/resize), no Wayland deps
   runner.cpp/.hpp     — posix_spawn of programs a viewer asked for (RUN): server env + session display
-  session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, frame broadcast, input dispatch, primary-viewer tracking
+  session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, inbound dispatch (input, RUN, reports), primary-viewer tracking
+  session_frames.cpp  — per-viewer damage, lazy FRAME encoding, frame cache, compression worker thread
+  session_clipboard.cpp — app clipboard/DnD data read from pipes and sent to viewers; SEL/DND senders
+  session_impl.hpp    — internal to session*.cpp: viewer_conn, out_msg, frame_job, xwm_session
   seat.cpp/.hpp       — wl_seat + wl_keyboard + wl_pointer: keyboard/pointer focus, per-client delivery, keymap (from the primary viewer)
   output.cpp/.hpp     — wl_output: advertises the primary viewer's output (size/refresh/scale), wl_surface.enter
   data_device.cpp/.hpp— wl_data_device_manager stub (required for GTK apps to start)
