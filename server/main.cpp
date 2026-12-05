@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "../common/log.hpp"
 #include "compositor.hpp"
 #include "output.hpp"
 #include "seat.hpp"
@@ -115,7 +116,7 @@ int main(int argc, char *argv[])
     signal(SIGTERM, on_terminate);
     signal(SIGINT, on_terminate);
 
-    std::cout << "xw-server running, waiting for clients...\n";
+    XWM_LOG_INFO << "xw-server running, waiting for clients...\n";
     wl_display_run(display);
 
     wl_event_source_remove(state->frame_timer);

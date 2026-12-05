@@ -1,4 +1,5 @@
 #include "xdg_shell.hpp"
+#include "../common/log.hpp"
 #include "positioner.hpp"
 #include "state.hpp"
 #include "seat.hpp"
@@ -174,7 +175,7 @@ static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
         surf->title = title;
         session_surface_set_title(surf->state, surf->id, title);
     }
-    std::cout << "xdg_toplevel: title=" << title << std::endl;
+    XWM_LOG_DEBUG << "xdg_toplevel: title=" << title << std::endl;
 }
 static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_id)
 {
@@ -187,7 +188,7 @@ static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_i
         surf->app_id = app_id;
         session_surface_set_app_id(surf->state, surf->id, app_id);
     }
-    std::cout << "xdg_toplevel: app_id=" << app_id << std::endl;
+    XWM_LOG_DEBUG << "xdg_toplevel: app_id=" << app_id << std::endl;
 }
 static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *, uint32_t, int32_t,
                                       int32_t)
@@ -435,7 +436,7 @@ static void popup_detach(xdg_popup_data *d)
 static void popup_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
-    std::cout << "xdg_popup: resource destroyed" << std::endl;
+    XWM_LOG_DEBUG << "xdg_popup: resource destroyed" << std::endl;
     if (d->place_timer) wl_event_source_remove(d->place_timer);
     popup_detach(d);
     delete d;
@@ -476,7 +477,7 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     toplevel_send_full_configure(d->state, tl_data, 0, 0, {});
     d->configured = true;
 
-    std::cout << "xdg_toplevel: created" << std::endl;
+    XWM_LOG_DEBUG << "xdg_toplevel: created" << std::endl;
 
     // Grant keyboard focus to this surface
     if (d->surface_res) seat_set_keyboard_focus(d->state, d->surface_res);
@@ -822,13 +823,13 @@ static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res, int32
             surf_d->wgeom_h = h;
         }
     }
-    std::cout << "xdg_surface.set_window_geometry " << x << "," << y << " " << w << "x" << h
-              << std::endl;
+    XWM_LOG_DEBUG << "xdg_surface.set_window_geometry " << x << "," << y << " " << w << "x" << h
+                  << std::endl;
 }
 
 static void xdg_surface_ack_configure(wl_client *, wl_resource * /*res*/, uint32_t serial)
 {
-    std::cout << "xdg_surface.ack_configure serial=" << serial << std::endl;
+    XWM_LOG_DEBUG << "xdg_surface.ack_configure serial=" << serial << std::endl;
 }
 
 static void xdg_surface_resource_destroy(wl_resource *res)
@@ -910,7 +911,7 @@ static void wm_get_xdg_surface(wl_client *client, wl_resource *res, uint32_t id,
         if (surf_d) surf_d->xdg_surface_res = r;
     }
 
-    std::cout << "xdg_wm_base: get_xdg_surface" << std::endl;
+    XWM_LOG_DEBUG << "xdg_wm_base: get_xdg_surface" << std::endl;
 }
 
 // ---------------------------------------------------------------------------
@@ -943,8 +944,8 @@ static void client_responsiveness_changed(xwm_state *state, wl_client *client)
             wl_resource_get_client(surf->self) == client)
             session_surface_responsive(state, surf->id, ok);
     }
-    std::cout << "xdg_wm_base: client " << (ok ? "responsive again" : "not responding")
-              << std::endl;
+    XWM_LOG_INFO << "xdg_wm_base: client " << (ok ? "responsive again" : "not responding")
+                 << std::endl;
 }
 
 static int on_ping_timer(void *data)
@@ -1009,7 +1010,7 @@ static void xdg_wm_base_bind(wl_client *client, void *data, uint32_t version, ui
     wl_list_insert(&state->wm_bases, &b->link);
     wl_resource_set_implementation(res, &wm_implementation, b, wm_base_resource_destroy);
 
-    std::cout << "xdg_wm_base: bound version=" << v << std::endl;
+    XWM_LOG_DEBUG << "xdg_wm_base: bound version=" << v << std::endl;
 }
 
 void xdg_shell_global_create(struct xwm_state *state)
@@ -1036,32 +1037,21 @@ void xdg_shell_destroy(struct xwm_state *state)
     state->ping_timer = nullptr;
 }
 
+// A click: every popup other than the clicked surface is dismissed.
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id)
 {
-    std::cout << "xdg_popup: dismiss_popups called, clicked=" << clicked_surface_id << std::endl;
-    int               n_popups = 0;
     xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link)
     {
-        if (surf->role != XWM_SURFACE_ROLE_POPUP) continue;
-        n_popups++;
-        uint32_t popup_surface_id = surf->id;
-        std::cout << "  popup surface_id=" << popup_surface_id
-                  << " xdg_surface_res=" << (void *)surf->xdg_surface_res << std::endl;
-        if (!surf->xdg_surface_res) continue;
+        if (surf->role != XWM_SURFACE_ROLE_POPUP || !surf->xdg_surface_res ||
+            surf->id == clicked_surface_id)
+            continue;
         auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
-        std::cout << "  xdg_d=" << (void *)xdg_d
-                  << " popup_res=" << (xdg_d ? (void *)xdg_d->popup_res : nullptr) << std::endl;
         if (!xdg_d || !xdg_d->popup_res) continue;
-        if (clicked_surface_id != popup_surface_id) {
-            std::cout << "xdg_popup: sending popup_done to surface_id=" << popup_surface_id
-                      << std::endl;
-            popup_dismiss((xdg_popup_data *)wl_resource_get_user_data(xdg_d->popup_res));
-        } else {
-            std::cout << "xdg_popup: click was ON the popup, not dismissing\n";
-        }
+        XWM_LOG_DEBUG << "xdg_popup: click on surface " << clicked_surface_id << " dismisses "
+                      << surf->id << std::endl;
+        popup_dismiss((xdg_popup_data *)wl_resource_get_user_data(xdg_d->popup_res));
     }
-    if (n_popups == 0) std::cout << "  (no popup surfaces found)\n";
 }
 
 void xdg_shell_output_changed(struct xwm_state *state)

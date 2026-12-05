@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../common/log.hpp"
 #include "session_impl.hpp"
 #include "state.hpp"
 #include "compositor.hpp"
@@ -168,8 +169,8 @@ void viewer_disconnect(viewer_conn *v)
     if (v->dead) return;
     xwm_session *sess        = v->sess;
     bool         was_primary = v->is_primary;
-    std::cout << "session: viewer disconnected fd=" << v->fd
-              << (was_primary ? " (was primary)" : "") << std::endl;
+    XWM_LOG_INFO << "session: viewer disconnected fd=" << v->fd
+                 << (was_primary ? " (was primary)" : "") << std::endl;
     if (v->source) {
         wl_event_source_remove(v->source);
         v->source = nullptr;
@@ -195,7 +196,7 @@ void viewer_disconnect(viewer_conn *v)
         for (auto *other : sess->viewers) {
             if (!other->dead) {
                 other->is_primary = true;
-                std::cout << "session: promoted fd=" << other->fd << " to primary\n";
+                XWM_LOG_INFO << "session: promoted fd=" << other->fd << " to primary\n";
                 seat_release_all(sess->state);
                 apply_primary_env(sess);
                 xdg_shell_primary_changed(sess->state);
@@ -502,7 +503,7 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         close(client_fd);
         return;
     }
-    std::cout << "session: viewer connected fd=" << client_fd << std::endl;
+    XWM_LOG_INFO << "session: viewer connected fd=" << client_fd << std::endl;
 
     // Free viewers that disconnected since the last accept.  Safe here: no
     // viewer callback is on the stack.
@@ -594,8 +595,9 @@ static void handle_run(viewer_conn *v, const uint8_t *data, size_t size)
     }
 
     std::string what = argv.empty() ? std::string("(rejected)") : "'" + argv[0] + "'";
-    std::cout << "session: fd=" << v->fd << " run " << what << ": "
-              << (res.error ? strerror(res.error) : "pid " + std::to_string(res.pid)) << std::endl;
+    XWM_LOG_INFO << "session: fd=" << v->fd << " run " << what << ": "
+                 << (res.error ? strerror(res.error) : "pid " + std::to_string(res.pid))
+                 << std::endl;
     viewer_send(v, XWM_MSG_RUN_RESULT, &res, sizeof(res));
 }
 
@@ -612,7 +614,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
     // This lets any attached viewer interact; only one viewer is primary at a time.
     auto claim_primary = [&]() {
         if (v->is_primary) return;
-        std::cout << "session: fd=" << fd << " claimed primary\n";
+        XWM_LOG_INFO << "session: fd=" << fd << " claimed primary\n";
         for (auto *other : sess->viewers) other->is_primary = false;
         v->is_primary = true;
         seat_release_all(sess->state);
@@ -622,7 +624,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
 
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_ATTACH_ACK:
-        std::cout << "session: viewer ack fd=" << fd << std::endl;
+        XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << std::endl;
         break;
 
     case XWM_MSG_RUN:
@@ -796,8 +798,8 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
                                      (wl_fixed_t)p.x + geom_ox, (wl_fixed_t)p.y + geom_oy);
             break;
         case XWM_PTR_BUTTON:
-            std::cout << "session: PTR_BUTTON surface_id=" << p.surface_id
-                      << " state=" << p.button_state << std::endl;
+            XWM_LOG_DEBUG << "session: PTR_BUTTON surface_id=" << p.surface_id
+                          << " state=" << p.button_state << std::endl;
             if (p.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
                 xdg_shell_dismiss_popups(sess->state, p.surface_id);
             seat_send_pointer_button(sess->state, p.surface_id, p.time_ms, p.button,
