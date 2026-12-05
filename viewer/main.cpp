@@ -1,4 +1,5 @@
 #include "connection.hpp"
+#include "../common/log.hpp"
 #include "display.hpp"
 #include "display_impl.hpp"
 #include "input.hpp"
@@ -211,7 +212,7 @@ int main(int argc, char *argv[])
     if (run_cmd) return run_in_session(server_path, run_cmd);
 
     ViewerConnection conn;
-    std::cout << "xw-view: connecting to " << server_path << "\n";
+    XWM_LOG_INFO << "xw-view: connecting to " << server_path << "\n";
     if (!conn.connect_unix(server_path)) {
         std::cerr << "xw-view: failed to connect to server\n";
         return 1;
@@ -225,12 +226,12 @@ int main(int argc, char *argv[])
 
     if (filter_pattern) {
         disp.impl_->filter_pattern = filter_pattern;
-        std::cout << "xw-view: filter pattern '" << filter_pattern << "'\n";
+        XWM_LOG_INFO << "xw-view: filter pattern '" << filter_pattern << "'\n";
     }
     disp.impl_->real_popups = real_popups;
     for (uint32_t id : filter_ids) {
         disp.impl_->filter_ids.insert(id);
-        std::cout << "xw-view: filter surface id=" << id << "\n";
+        XWM_LOG_INFO << "xw-view: filter surface id=" << id << "\n";
     }
 
     // Send ATTACH_ACK.  Our real output is reported once the event loop
@@ -241,7 +242,7 @@ int main(int argc, char *argv[])
     // Attach input capture (non-fatal if no seat available)
     input_init(disp.impl_, &conn);
 
-    std::cout << "xw-view: running\n";
+    XWM_LOG_INFO << "xw-view: running\n";
     disp.run(conn);
     return 0;
 }
