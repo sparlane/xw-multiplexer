@@ -496,6 +496,14 @@ static bool peer_is_us(int fd)
 // ---------------------------------------------------------------------------
 // Accept callback
 // ---------------------------------------------------------------------------
+bool session_has_viewers(const struct xwm_state *state)
+{
+    if (!state->session) return false;
+    for (const viewer_conn *v : state->session->viewers)
+        if (!v->dead) return true;
+    return false;
+}
+
 static void accept_viewer(xwm_session *sess, int client_fd)
 {
     if (!peer_is_us(client_fd)) {
@@ -529,6 +537,7 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         return;
     }
     sess->viewers.push_back(v);
+    compositor_viewer_attached(sess->state);
 
     send_hello(v, sess->name.c_str());
 
