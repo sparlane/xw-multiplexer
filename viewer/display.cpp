@@ -552,7 +552,13 @@ static void real_popup_done(void *data, xdg_popup *)
     xwm_popup_done m{ref->id};
     xwm_send(ref->impl->conn->fd(), XWM_MSG_POPUP_DONE, &m, sizeof(m));
 }
-static void                     real_popup_repositioned(void *, xdg_popup *, uint32_t) {}
+// A reposition's configure follows its repositioned event: tag it with that
+// request's token (an older reposition's configure keeps its own, and the
+// server ignores it as stale).
+static void real_popup_repositioned(void *data, xdg_popup *, uint32_t token)
+{
+    if (ViewerPopup *pop = real_popup_from(data)) pop->place_token = token;
+}
 static const xdg_popup_listener real_popup_listener = {real_popup_configure, real_popup_done,
                                                        real_popup_repositioned};
 
@@ -613,7 +619,12 @@ static xdg_surface *real_parent(ViewerDisplayImpl *impl, uint32_t parent_id)
 
 static void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m)
 {
-    if (!impl->real_popups || !impl->wm_base || m.width <= 0 || m.height <= 0) {
+    // A reactive popup needs a compositor that reconstrains it (positioner v3);
+    // otherwise the server keeps placing it.
+    const bool reactive_ok = !(m.flags & XWM_POPUP_PLACE_REACTIVE) ||
+                             (impl->wm_base && xdg_wm_base_get_version(impl->wm_base) >=
+                                                   XDG_POSITIONER_SET_REACTIVE_SINCE_VERSION);
+    if (!impl->real_popups || !impl->wm_base || m.width <= 0 || m.height <= 0 || !reactive_ok) {
         popup_placed_reply(impl, m.surface_id, m.token, false);
         return;
     }
@@ -624,8 +635,8 @@ static void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m
             popup_placed_reply(impl, m.surface_id, m.token, false);
             return;
         }
-        xdg_positioner *p      = real_positioner(impl, m);
-        it->second.place_token = m.token;
+        xdg_positioner *p = real_positioner(impl, m);
+        // (place_token is set by the repositioned event for this token)
         xdg_popup_reposition(it->second.xdg_pop, p, m.token);
         xdg_positioner_destroy(p);
         wl_display_flush(impl->display);
@@ -1469,6 +1480,23 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto pp = impl->popups.find(irh.surface_id);
         if (pp != impl->popups.end() && pp->second.wl_surf)
             apply_input_region(impl, irh.surface_id, pp->second.wl_surf, true);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_POPUP_ABANDON: {
+        // The server places this popup now: replace a real popup with a
+        // subsurface (its position follows as POPUP_POSITION).
+        if (payload.size() < sizeof(xwm_popup_abandon)) break;
+        xwm_popup_abandon m;
+        memcpy(&m, payload.data(), sizeof(m));
+        auto it = impl->popups.find(m.surface_id);
+        if (it == impl->popups.end() || !it->second.real) break;
+        popup_destroy_children(impl, m.surface_id); // shown again on the new parent surface
+        popup_destroy_wayland(impl, it->second);
+        auto fb = impl->framebuffers.find(m.surface_id);
+        if (fb != impl->framebuffers.end() && !fb->second.pixels.empty())
+            popup_render_frame(impl, it->second, fb->second.width, fb->second.height,
+                               fb->second.scale, fb->second.pixels.data());
         wl_display_flush(impl->display);
         break;
     }

@@ -363,6 +363,7 @@ static void viewer_disconnect(viewer_conn *v)
                 std::cout << "session: promoted fd=" << other->fd << " to primary\n";
                 seat_release_all(sess->state);
                 apply_primary_env(sess);
+                xdg_shell_primary_changed(sess->state);
                 break;
             }
         }
@@ -982,6 +983,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         v->is_primary = true;
         seat_release_all(sess->state);
         apply_primary_env(sess);
+        xdg_shell_primary_changed(sess->state);
     };
 
     switch ((xwm_msg_type)hdr.msg_type) {
@@ -1812,4 +1814,12 @@ bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg)
     if (!v) return false;
     viewer_send(v, XWM_MSG_POPUP_PLACE, &msg, sizeof(msg));
     return true;
+}
+
+void session_popup_abandon(struct xwm_state *state, uint32_t surface_id)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_popup_abandon m{surface_id};
+    broadcast(sess, build_msg(XWM_MSG_POPUP_ABANDON, &m, sizeof(m)));
 }

@@ -49,6 +49,9 @@ void session_surface_input_region(struct xwm_state *state, const struct xwm_surf
 // false if there is no primary viewer.
 bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg);
 
+// Tell viewers the server places this popup from now on (POPUP_ABANDON).
+void session_popup_abandon(struct xwm_state *state, uint32_t surface_id);
+
 // Notify the primary viewer that a surface requested maximize.
 void session_surface_maximize_requested(struct xwm_state *state, uint32_t surface_id);
 

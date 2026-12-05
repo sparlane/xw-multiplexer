@@ -357,9 +357,11 @@ struct xdg_popup_data {
     bool           reactive = false; // re-placed when the output changes
     xwm_rect32     geometry;         // last configured
 
-    bool initial_done  = false; // the initial configure was sent
-    bool want_grab     = false; // xdg_popup.grab with a valid serial
-    bool viewer_placed = false; // geometry from the primary viewer's real compositor
+    bool    initial_done = false;       // the initial configure was sent
+    bool    dismissed    = false;       // popup_done was sent: nothing more for it
+    int64_t place_dx = 0, place_dy = 0; // image offset the pending request was sent with
+    bool    want_grab     = false;      // xdg_popup.grab with a valid serial
+    bool    viewer_placed = false;      // geometry from the primary viewer's real compositor
     // A placement request to the primary viewer awaiting its answer
     uint32_t                place_token      = 0; // 0: none
     bool                    place_reposition = false;
@@ -369,6 +371,15 @@ struct xdg_popup_data {
 
 static void popup_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
+// Dismiss a popup once: popup_done can come from a denied grab, a click
+// elsewhere and the real compositor, and must reach the app only once.
+static void popup_dismiss(xdg_popup_data *d)
+{
+    if (!d || d->dismissed || !d->popup_res) return;
+    d->dismissed = true;
+    xdg_popup_send_popup_done(d->popup_res);
+}
+
 static void popup_grab(wl_client *client, wl_resource *res, wl_resource * /*seat*/, uint32_t serial)
 {
     // The grab itself is implicit: xdg_shell_dismiss_popups handles
@@ -376,7 +387,7 @@ static void popup_grab(wl_client *client, wl_resource *res, wl_resource * /*seat
     // user input; a denied grab dismisses the popup at once (xdg_popup.grab).
     auto *d = (xdg_popup_data *)wl_resource_get_user_data(res);
     if (d && d->state && !seat_input_serial_ok(d->state, client, serial))
-        xdg_popup_send_popup_done(res);
+        popup_dismiss(d);
     else if (d)
         d->want_grab = true; // the viewer asks its real compositor for one too
 }
@@ -593,6 +604,33 @@ static void popup_send_geometry(xdg_popup_data *pd, const xwm_rect32 &g, bool re
     pd->initial_done = true;
 }
 
+// Stop using a viewer's placement for this popup: viewers drop any real
+// popup for it and show it as a subsurface at the server's position (sent
+// right after, even if unchanged).
+static void popup_place(xdg_popup_data *pd);
+static void popup_send_geometry(xdg_popup_data *pd, const xwm_rect32 &g, bool reposition,
+                                uint32_t app_token);
+
+static void popup_abandon_viewer(xdg_popup_data *pd)
+{
+    xwm_surface_data *self = popup_surface(pd);
+    pd->viewer_placed      = false;
+    if (self) {
+        session_popup_abandon(pd->state, self->id);
+        if (self->announced) session_popup_moved(pd->state, self);
+    }
+    // A request still out is answered now, by our own placement (a late
+    // answer from the viewer is then stale).
+    if (pd->place_token) {
+        bool     reposition = pd->place_reposition;
+        uint32_t app_token  = pd->reposition_token;
+        pd->place_token     = 0;
+        if (pd->place_timer) wl_event_source_timer_update(pd->place_timer, 0);
+        popup_place(pd);
+        popup_send_geometry(pd, pd->geometry, reposition, app_token);
+    }
+}
+
 static void popup_cancel_request(xdg_popup_data *pd)
 {
     pd->place_token = 0;
@@ -607,7 +645,7 @@ static int on_popup_place_timeout(void *data)
     bool     reposition = pd->place_reposition;
     uint32_t app_token  = pd->reposition_token;
     pd->place_token     = 0;
-    pd->viewer_placed   = false;
+    popup_abandon_viewer(pd); // it may have created a real popup meanwhile
     popup_place(pd);
     popup_send_geometry(pd, pd->geometry, reposition, app_token);
     return 0;
@@ -643,15 +681,17 @@ static void popup_start_placement(xdg_popup_data *pd, bool reposition, uint32_t 
         m.constraint_adjustment = pd->rules.constraint_adjustment;
         m.offset_x              = pd->rules.offset_x;
         m.offset_y              = pd->rules.offset_y;
-        if (session_popup_place(pd->state, m)) {
+        // The fallback must be guaranteed: no timer, no request.
+        if (!pd->place_timer)
+            pd->place_timer = wl_event_loop_add_timer(wl_display_get_event_loop(pd->state->display),
+                                                      on_popup_place_timeout, pd);
+        if (pd->place_timer && session_popup_place(pd->state, m)) {
             pd->place_token      = m.token;
             pd->place_reposition = reposition;
             pd->reposition_token = app_token;
-            if (!pd->place_timer)
-                pd->place_timer = wl_event_loop_add_timer(
-                    wl_display_get_event_loop(pd->state->display), on_popup_place_timeout, pd);
-            if (pd->place_timer)
-                wl_event_source_timer_update(pd->place_timer, POPUP_PLACE_TIMEOUT_MS);
+            pd->place_dx         = dx; // the answer is in this request's image coordinates
+            pd->place_dy         = dy;
+            wl_event_source_timer_update(pd->place_timer, POPUP_PLACE_TIMEOUT_MS);
             return;
         }
     }
@@ -689,9 +729,8 @@ void xdg_shell_popup_placed(struct xwm_state *state, const xwm_popup_placed *m)
             return;
         }
         pd->viewer_placed = true;
-        int64_t dx, dy;
-        surface_popup_image_offset(state, popup_surface(pd), &dx, &dy);
-        xwm_rect32 g{(int32_t)std::clamp<int64_t>(m->x - dx, INT32_MIN, INT32_MAX),
+        const int64_t dx = pd->place_dx, dy = pd->place_dy;
+        xwm_rect32    g{(int32_t)std::clamp<int64_t>(m->x - dx, INT32_MIN, INT32_MAX),
                      (int32_t)std::clamp<int64_t>(m->y - dy, INT32_MIN, INT32_MAX), m->width,
                      m->height};
         popup_send_geometry(pd, g, reposition, app_token);
@@ -712,8 +751,7 @@ void xdg_shell_popup_placed(struct xwm_state *state, const xwm_popup_placed *m)
 
 void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id)
 {
-    xdg_popup_data *pd = popup_by_surface_id(state, surface_id);
-    if (pd && pd->popup_res) xdg_popup_send_popup_done(pd->popup_res);
+    popup_dismiss(popup_by_surface_id(state, surface_id));
 }
 
 void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res)
@@ -722,7 +760,8 @@ void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res)
     if (!xs || !xs->popup_res) return;
     auto *pd = (xdg_popup_data *)wl_resource_get_user_data(xs->popup_res);
     // The initial commit: now the popup gets its first configure.
-    if (pd && !pd->initial_done && !pd->place_token) popup_start_placement(pd, false, 0);
+    if (pd && !pd->initial_done && !pd->place_token && !pd->dismissed)
+        popup_start_placement(pd, false, 0);
 }
 
 static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t id,
@@ -912,7 +951,7 @@ void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_
         if (clicked_surface_id != popup_surface_id) {
             std::cout << "xdg_popup: sending popup_done to surface_id=" << popup_surface_id
                       << std::endl;
-            xdg_popup_send_popup_done(xdg_d->popup_res);
+            popup_dismiss((xdg_popup_data *)wl_resource_get_user_data(xdg_d->popup_res));
         } else {
             std::cout << "xdg_popup: click was ON the popup, not dismissing\n";
         }
@@ -953,4 +992,34 @@ void xdg_shell_output_changed(struct xwm_state *state)
         xdg_popup_send_configure(pd->popup_res, g.x, g.y, g.w, g.h);
         xdg_surface_send_configure(surf->xdg_surface_res, xwm_next_serial(state));
     }
+}
+
+void xdg_shell_primary_changed(struct xwm_state *state)
+{
+    // Popups placed by the old primary's compositor: the new primary has no
+    // real popup for them.  Keep their geometry, and show them as
+    // subsurfaces everywhere from now on (pending requests to the old
+    // primary fall back on their timeout).
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &state->surfaces, link)
+    {
+        if (xdg_popup_data *pd = surf->role == XWM_SURFACE_ROLE_POPUP
+                                     ? popup_by_surface_id(state, surf->id)
+                                     : nullptr) {
+            if (pd->viewer_placed) popup_abandon_viewer(pd);
+        }
+    }
+}
+
+void xdg_shell_popup_parent_moved(struct xwm_state *state, xwm_surface_data *child)
+{
+    // The parent's image moved under a popup: a real popup stays where the
+    // real compositor put it relative to the parent surface, which no
+    // longer matches; the server takes over (and sends the position).
+    xdg_popup_data *pd =
+        child->role == XWM_SURFACE_ROLE_POPUP ? popup_by_surface_id(state, child->id) : nullptr;
+    if (pd && pd->viewer_placed)
+        popup_abandon_viewer(pd);
+    else
+        session_popup_moved(state, child);
 }

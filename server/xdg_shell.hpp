@@ -18,6 +18,10 @@ void xdg_shell_surface_destroyed(struct wl_resource *xdg_surface_res);
 
 // The primary viewer answered POPUP_PLACE (or reports a change).
 void xdg_shell_popup_placed(struct xwm_state *state, const xwm_popup_placed *msg);
+// The primary viewer changed: popups the old one placed are taken over.
+void xdg_shell_primary_changed(struct xwm_state *state);
+// The parent image of popup `child` moved (crop or scale change).
+void xdg_shell_popup_parent_moved(struct xwm_state *state, struct xwm_surface_data *child);
 // The primary viewer's real compositor dismissed a popup.
 void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id);
 
