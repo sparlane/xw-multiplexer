@@ -190,17 +190,14 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data);
 // Session state (embedded into xwm_state via xwm_session pointer)
 // ---------------------------------------------------------------------------
 struct xwm_session {
-    int                         listen_fd; // Unix domain socket
-    char                        sock_path[108];
-    struct wl_event_source     *accept_source;
-    struct wl_event_source     *ping_timer;
+    int                         listen_fd      = -1; // Unix domain socket
+    char                        sock_path[108] = {};
+    struct wl_event_source     *accept_source  = nullptr;
     std::vector<viewer_conn *>  viewers; // heap-allocated: stable pointers
     uint64_t                    next_viewer_id = 1;
     size_t                      outbound_limit = DEFAULT_OUTBOUND_LIMIT;
     std::string                 name;
     xwm_state                  *state;
-    uint32_t                    ping_serial;
-    bool                        ping_pending;
     std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
 
     xwm_encode_options                        frame_opts;
@@ -227,7 +224,6 @@ struct frame_worker {
 // Forward declarations
 static int  on_viewer_accept(int fd, uint32_t mask, void *data);
 static int  on_viewer_event(int fd, uint32_t mask, void *data);
-static int  on_ping_timer(void *data);
 static void frame_worker_start(xwm_session *sess);
 static void frame_worker_stop(xwm_session *sess);
 
@@ -889,26 +885,6 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
 }
 
 // ---------------------------------------------------------------------------
-// Ping timer — fires every 5s to send xdg_wm_base ping to connected clients
-// ---------------------------------------------------------------------------
-static int on_ping_timer(void *data)
-{
-    xwm_session *sess = (xwm_session *)data;
-
-    // Send ping to every xdg_wm_base resource we know about
-    // (In practice there's typically one client; iterate surfaces to find it)
-    if (!sess->viewers.empty()) {
-        // If a previous ping is still outstanding, just log a warning
-        if (sess->ping_pending) { std::cout << "session: ping timeout warning (client slow)\n"; }
-        // We don't have direct access to wm_base resources here;
-        // ping is implemented in xdg_shell.cpp via the keepalive mechanism.
-        // This timer serves as a hook for future enhancement.
-    }
-    wl_event_source_timer_update(sess->ping_timer, 5000);
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
 // Accept callback
 // ---------------------------------------------------------------------------
 static void accept_viewer(xwm_session *sess, int client_fd)
@@ -1482,7 +1458,12 @@ bool session_init(struct xwm_state *state, const char *name)
     }
 
     const char *runtime = getenv("XDG_RUNTIME_DIR");
-    if (!runtime || !*runtime) runtime = "/tmp";
+    // libwayland already refused to start without it; never fall back to a
+    // shared directory such as /tmp.
+    if (!runtime || !*runtime) {
+        fprintf(stderr, "session: XDG_RUNTIME_DIR is not set\n");
+        return false;
+    }
     snprintf(sess->sock_path, sizeof(sess->sock_path), "%s/xwm-%s.viewer.sock", runtime, name);
 
     // Remove stale socket
@@ -1503,6 +1484,7 @@ bool session_init(struct xwm_state *state, const char *name)
     if (bind(sess->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("session: bind");
         close(sess->listen_fd);
+        sess->listen_fd = -1;
         return false;
     }
     // Restrict socket to owner only — prevents other local users from attaching
@@ -1510,17 +1492,13 @@ bool session_init(struct xwm_state *state, const char *name)
     if (listen(sess->listen_fd, 8) < 0) {
         perror("session: listen");
         close(sess->listen_fd);
+        sess->listen_fd = -1;
         return false;
     }
 
     sess->accept_source =
         wl_event_loop_add_fd(wl_display_get_event_loop(state->display), sess->listen_fd,
                              WL_EVENT_READABLE, on_viewer_accept, sess);
-
-    // Keepalive timer (5s)
-    sess->ping_timer =
-        wl_event_loop_add_timer(wl_display_get_event_loop(state->display), on_ping_timer, sess);
-    wl_event_source_timer_update(sess->ping_timer, 5000);
 
     std::cout << "session: viewer socket " << sess->sock_path << std::endl;
     return true;
@@ -1662,10 +1640,6 @@ void session_destroy(struct xwm_state *state)
         wl_event_source_remove(sess->accept_source);
         sess->accept_source = nullptr;
     }
-    if (sess->ping_timer) {
-        wl_event_source_remove(sess->ping_timer);
-        sess->ping_timer = nullptr;
-    }
 
     // Cancel any outstanding pipe reads
     for (auto *pr : sess->pending_reads) {
@@ -1686,7 +1660,7 @@ void session_destroy(struct xwm_state *state)
         close(sess->listen_fd);
         sess->listen_fd = -1;
     }
-    unlink(sess->sock_path);
+    if (sess->sock_path[0]) unlink(sess->sock_path);
 
     delete sess;
     state->session = nullptr;

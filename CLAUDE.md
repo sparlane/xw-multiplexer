@@ -21,11 +21,11 @@ make scan          # clang static analyzer (scan-build) over a rebuild; reports 
 **Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
 Build flags: `-O2 -g -ggdb -Wall -Wshadow -Werror`; the shipped `xw-server`/`xw-view` have no sanitizers. The checking builds add them: `xw-server-lsan`/`xw-view-lsan` (LSan + UBSan, `leak-check`) and `xw-server-asan` (ASan + UBSan, errors fatal, `asan-check`); `make check` tests the release binary. Tests are built with `-Wall -Wshadow` (warnings, not errors) and `make tidy` turns compiler warnings in them into errors.
-Dependencies resolved via `pkg-config`: `wayland-server xkbcommon pixman-1 zlib` (server), `wayland-client zlib` (viewer).
+Dependencies resolved via `pkg-config`: `wayland-server xkbcommon pixman-1 zlib` (server), `wayland-client zlib gtk4` (viewer).
 
 **Generated files** (`xdg-shell-server.{c,h}` and `xdg-shell-client.{c,h}`) are produced by `wayland-scanner` from `/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml` and are gitignored. Make regenerates them automatically.
 
-Required system packages: `wayland` (libwayland-server + libwayland-client), `wayland-protocols`, `wayland-scanner`, `xkbcommon`, `pixman`, `zlib`.
+Required system packages: `wayland` (libwayland-server + libwayland-client), `wayland-protocols`, `wayland-scanner`, `xkbcommon`, `pixman`, `zlib`, `gtk4` (viewer). The server needs `XDG_RUNTIME_DIR` and exits if it can't create its viewer socket.
 
 ## Binaries
 
@@ -68,6 +68,7 @@ viewer/
   display.cpp/.hpp    — wayland-client window: SHM buffer rendering, xdg_toplevel presentation
   display_impl.hpp    — internal display state shared between display.cpp modules
   input.cpp/.hpp      — captures keyboard/pointer from real compositor, sends XWM input events
+  picker.cpp/.hpp     — GTK 4 window listing the session's surfaces (show/hide); owns the main loop (picker_run)
 tests/
   test_client.c       — Wayland client: creates surface, completes configure handshake, commits buffer
   test_viewer_connect.c — connects to viewer socket, sends ATTACH_ACK, waits for XWM_MSG_FRAME
@@ -82,8 +83,6 @@ tests/
   test_positioner.cpp — unit test for server/positioner.cpp
   test_input_region.cpp — input regions reach viewers in image coordinates (holes, late viewer, extremes)
 ```
-
-Note: `main.cpp` and `xw-multiplexer` at the repo root are an earlier single-file prototype — no longer built by the Makefile.
 
 ### Key patterns
 
