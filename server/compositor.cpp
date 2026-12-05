@@ -81,8 +81,9 @@ struct xwm_subsurface_data {
     wl_resource *subsurface_res;
     wl_resource *surface_res;
     wl_resource *parent_res;
-    int32_t      x = 0;
-    int32_t      y = 0;
+    // set_position is applied when the parent's state is (its next commit)
+    bool    position_pending = false;
+    int32_t pending_x = 0, pending_y = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -395,6 +396,17 @@ static void surface_commit(wl_client *, wl_resource *res)
         }
     }
 
+    // Sub-surface positions set since the parent's last commit take effect.
+    for (auto *sub : d->child_subsurfaces) {
+        if (!sub->position_pending || !sub->surface_res) continue;
+        sub->position_pending = false;
+        auto *child           = surface_data_from_resource(sub->surface_res);
+        if (child->popup_x == sub->pending_x && child->popup_y == sub->pending_y) continue;
+        child->popup_x = sub->pending_x;
+        child->popup_y = sub->pending_y;
+        if (child->announced && d->state) session_popup_moved(d->state, child);
+    }
+
     // First content: the surface is now on the (single) output.
     if (new_content && !d->entered && d->state) {
         d->entered = true;
@@ -578,18 +590,13 @@ static const struct wl_compositor_interface compositor_implementation = {
 
 static void subsurface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
+// Double-buffered: takes effect on the parent's next commit.
 static void subsurface_set_position(wl_client *, wl_resource *res, int32_t x, int32_t y)
 {
-    auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
-    d->x    = x;
-    d->y    = y;
-    if (d->surface_res) {
-        auto *surf_d = surface_data_from_resource(d->surface_res);
-        if (surf_d) {
-            surf_d->popup_x = x;
-            surf_d->popup_y = y;
-        }
-    }
+    auto *d             = (xwm_subsurface_data *)wl_resource_get_user_data(res);
+    d->position_pending = true;
+    d->pending_x        = x;
+    d->pending_y        = y;
 }
 
 static void subsurface_place_above(wl_client *, wl_resource *, wl_resource *) {}
@@ -597,10 +604,20 @@ static void subsurface_place_below(wl_client *, wl_resource *, wl_resource *) {}
 static void subsurface_set_sync(wl_client *, wl_resource *) {}
 static void subsurface_set_desync(wl_client *, wl_resource *) {}
 
+// The surface loses its role: it is unmapped (viewers drop it) and can be
+// given a role again.
 static void subsurface_resource_destroy(wl_resource *res)
 {
     auto *d = (xwm_subsurface_data *)wl_resource_get_user_data(res);
-    if (d->surface_res) surface_data_from_resource(d->surface_res)->subsurface = nullptr;
+    if (d->surface_res) {
+        auto *surf       = surface_data_from_resource(d->surface_res);
+        surf->subsurface = nullptr;
+        if (surf->announced && surf->state) session_surface_removed(surf->state, surf->id);
+        surf->announced    = false;
+        surf->role         = XWM_SURFACE_ROLE_NONE;
+        surf->popup_parent = 0;
+        surf->popup_x = surf->popup_y = 0;
+    }
     if (d->parent_res) {
         auto &kids = surface_data_from_resource(d->parent_res)->child_subsurfaces;
         kids.erase(std::remove(kids.begin(), kids.end(), d), kids.end());
@@ -632,10 +649,22 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
     }
 
     auto *surf_d = surface_data_from_resource(surface);
-    if (!surf_d || surf_d->role != XWM_SURFACE_ROLE_NONE) {
+    if (!surf_d || surf_d->role != XWM_SURFACE_ROLE_NONE || surf_d->xdg_surface_res) {
         wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
                                "surface already has a role");
         return;
+    }
+    // The parent may be neither the surface itself nor one of its
+    // descendants (that would make a cycle).
+    for (auto *p = surface_data_from_resource(parent); p;) {
+        if (p == surf_d) {
+            wl_resource_post_error(res, WL_SUBCOMPOSITOR_ERROR_BAD_PARENT,
+                                   "parent is the surface itself or one of its sub-surfaces");
+            return;
+        }
+        p = p->subsurface && p->subsurface->parent_res
+                ? surface_data_from_resource(p->subsurface->parent_res)
+                : nullptr;
     }
 
     auto *sub           = new xwm_subsurface_data{};
@@ -651,7 +680,7 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
 
     surf_d->role                = XWM_SURFACE_ROLE_POPUP;
     surf_d->popup_geom_relative = false;
-    surf_d->popup_parent        = parent_d ? parent_d->id : 0;
+    surf_d->popup_parent        = parent_d->id;
     surf_d->popup_x             = 0;
     surf_d->popup_y             = 0;
 }
