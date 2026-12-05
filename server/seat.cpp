@@ -585,6 +585,39 @@ void seat_send_pointer_axis(struct xwm_state *state, uint32_t surface_id, uint32
     });
 }
 
+void seat_send_pointer_scroll(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
+                              const xwm_ptr_scroll &s)
+{
+    const uint32_t f = s.flags;
+    if (!pointer_target(state, surface_id, false, 0, 0, time_ms)) return;
+    for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
+        const int ver = wl_resource_get_version(p);
+        if ((f & XWM_SCROLL_HAS_SOURCE) && ver >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION &&
+            (s.source <= WL_POINTER_AXIS_SOURCE_CONTINUOUS ||
+             (s.source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT &&
+              ver >= WL_POINTER_AXIS_SOURCE_WHEEL_TILT_SINCE_VERSION)))
+            wl_pointer_send_axis_source(p, s.source);
+        for (uint32_t axis = 0; axis < 2; ++axis) {
+            if ((f & (XWM_SCROLL_DIRECTION << axis)) &&
+                ver >= WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION &&
+                s.direction[axis] <= WL_POINTER_AXIS_RELATIVE_DIRECTION_INVERTED)
+                wl_pointer_send_axis_relative_direction(p, axis, s.direction[axis]);
+            if ((f & (XWM_SCROLL_VALUE120 << axis)) && s.value120[axis] != 0) {
+                if (ver >= WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+                    wl_pointer_send_axis_value120(p, axis, s.value120[axis]);
+                else if (ver >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION &&
+                         s.value120[axis] / 120 != 0)
+                    wl_pointer_send_axis_discrete(p, axis, s.value120[axis] / 120);
+            }
+            if (f & (XWM_SCROLL_VALUE << axis))
+                wl_pointer_send_axis(p, time_ms, axis, (wl_fixed_t)s.value[axis]);
+            if ((f & (XWM_SCROLL_STOP << axis)) && ver >= WL_POINTER_AXIS_STOP_SINCE_VERSION)
+                wl_pointer_send_axis_stop(p, time_ms, axis);
+        }
+        pointer_frame(p);
+    });
+}
+
 void seat_send_pointer_motion(struct xwm_state *state, uint32_t surface_id, uint32_t time_ms,
                               wl_fixed_t sx, wl_fixed_t sy)
 {
