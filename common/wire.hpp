@@ -204,9 +204,9 @@ struct __attribute__((packed)) xwm_popup_abandon {
 // directory, namespaces, environment variables) with WAYLAND_DISPLAY set to
 // the session, DISPLAY and WAYLAND_SOCKET removed, toolkits asked for their
 // Wayland backend, stdin from /dev/null and in a new session (setsid).  It
-// always answers with XWM_MSG_RUN_RESULT carrying the same token.  Only a
-// peer with the server's uid may run programs, and `xw-server --no-run`
-// refuses every request (EPERM).
+// always answers with XWM_MSG_RUN_RESULT carrying the same token.  (Only
+// processes with the server's uid can connect at all.)  `xw-server
+// --no-run` refuses every request (EPERM).
 // ---------------------------------------------------------------------------
 static constexpr uint32_t XWM_RUN_MAX_ARGC  = 4096;
 static constexpr uint32_t XWM_RUN_MAX_BYTES = 256 * 1024; // whole payload

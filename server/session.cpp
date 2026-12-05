@@ -472,11 +472,29 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     viewer_mark_frame(v, surf->id, nullptr);
 }
 
+// A viewer sees every window and the clipboard and can type into the apps:
+// only processes running as the server's user may connect.  The socket is
+// created 0700, but its directory may not be private, and its mode can be
+// changed; the peer's credentials are checked on every connection.
+static bool peer_is_us(int fd)
+{
+    struct ucred cred {
+    };
+    socklen_t len = sizeof(cred);
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && len == sizeof(cred) &&
+           cred.uid == geteuid();
+}
+
 // ---------------------------------------------------------------------------
 // Accept callback
 // ---------------------------------------------------------------------------
 static void accept_viewer(xwm_session *sess, int client_fd)
 {
+    if (!peer_is_us(client_fd)) {
+        fprintf(stderr, "session: viewer connection from another user refused\n");
+        close(client_fd);
+        return;
+    }
     std::cout << "session: viewer connected fd=" << client_fd << std::endl;
 
     // Free viewers that disconnected since the last accept.  Safe here: no
@@ -549,17 +567,6 @@ static bool parse_run_args(const uint8_t *p, size_t size, uint32_t argc,
     return off == size && !(*out)[0].empty();
 }
 
-// Only a peer running as the server's user may start programs (the socket
-// is 0700, but its directory may not be private).
-static bool peer_is_us(int fd)
-{
-    struct ucred cred {
-    };
-    socklen_t len = sizeof(cred);
-    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && len == sizeof(cred) &&
-           cred.uid == geteuid();
-}
-
 static void handle_run(viewer_conn *v, const uint8_t *data, size_t size)
 {
     xwm_run_result           res{};
@@ -568,7 +575,7 @@ static void handle_run(viewer_conn *v, const uint8_t *data, size_t size)
     if (size >= sizeof(req)) memcpy(&req, data, sizeof(req));
     res.token = req.token;
 
-    if (!v->sess->state->allow_run || !peer_is_us(v->fd)) {
+    if (!v->sess->state->allow_run) {
         res.error = EPERM;
     } else if (size < sizeof(req) || size > XWM_RUN_MAX_BYTES ||
                !parse_run_args(data + sizeof(req), size - sizeof(req), req.argc, &argv)) {
@@ -1067,14 +1074,17 @@ bool session_init(struct xwm_state *state, const char *name)
     // sock_path is at most 107 chars (XDG_RUNTIME_DIR is typically short)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sess->sock_path);
 
-    if (bind(sess->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    // Owner only from the start: bind creates the file with the umask, and
+    // a chmod afterwards would leave a window for other users to connect.
+    mode_t old_mask = umask(0077);
+    int    bound    = bind(sess->listen_fd, (struct sockaddr *)&addr, sizeof(addr));
+    umask(old_mask);
+    if (bound < 0) {
         perror("session: bind");
         close(sess->listen_fd);
         sess->listen_fd = -1;
         return false;
     }
-    // Restrict socket to owner only — prevents other local users from attaching
-    if (chmod(sess->sock_path, 0700) < 0) perror("session: chmod viewer socket");
     if (listen(sess->listen_fd, 8) < 0) {
         perror("session: listen");
         close(sess->listen_fd);

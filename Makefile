@@ -223,6 +223,9 @@ tests/test_subsurface: tests/test_subsurface.cpp tests/harness.hpp common/wire.h
 tests/test_clipboard_limit: tests/test_clipboard_limit.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_clipboard_limit.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
+tests/test_viewer_uid: tests/test_viewer_uid.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_viewer_uid.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
+
 tests/test_hostile_client: tests/test_hostile_client.cpp
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_hostile_client.cpp -o $@ $(LIBS_CLIENT)
 
@@ -233,7 +236,7 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
              tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region \
              tests/test_positioner tests/test_hostile_client tests/test_subsurface \
-             tests/test_clipboard_limit
+             tests/test_clipboard_limit tests/test_viewer_uid
 
 # Both sockets live in $XDG_RUNTIME_DIR; libwayland refuses to start without it.
 RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
@@ -254,6 +257,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_input_region    input regions reach viewers in image coordinates
 #  test_subsurface      sub-surface position, unmap and parent errors as a viewer sees them
 #  test_clipboard_limit app clipboard data is bounded; every request gets one answer
+#  test_viewer_uid      another user's viewer is refused (skipped unless root)
 #  test_hostile_client  odd/abusive Wayland requests don't crash or corrupt the server
 #  test_viewer_conn     viewer-side reader unit test (no server)
 #  test_frame_codec     FRAME encode/decode unit test (no server)
@@ -291,7 +295,7 @@ clean:
 	      tests/test_clipboard_large \
 	      tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
 	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region tests/test_positioner \
-	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit \
+	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid \
 	      tests/xdg-shell-client.o \
 	      $(GEN_C) $(GEN_H) \
 	      *.d server/*.d viewer/*.d common/*.d common/*.o
@@ -332,7 +336,7 @@ tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I.
-	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
+	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp tests/test_viewer_uid.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
 
 SCAN_DIR := .scan-build
 

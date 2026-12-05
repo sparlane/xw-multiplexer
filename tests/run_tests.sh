@@ -97,6 +97,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_input_region "$vsock"
 check test_input_region $?
 WAYLAND_DISPLAY=$sock ./tests/test_subsurface "$vsock"
 check test_subsurface $?
+./tests/test_viewer_uid "$vsock"
+check test_viewer_uid $?
 WAYLAND_DISPLAY=$sock ./tests/test_hostile_client
 check test_hostile_client $?
 # xw-view --run: the server starts the program, in its own environment
