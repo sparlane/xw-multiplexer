@@ -127,9 +127,10 @@ static void kb_keymap(void *d, wl_keyboard *, uint32_t, int32_t fd, uint32_t)
     close(fd);
     ((Kbd *)d)->evs.push_back({"keymap"});
 }
-static void kb_enter(void *d, wl_keyboard *, uint32_t, wl_surface *, wl_array *held)
+static void kb_enter(void *d, wl_keyboard *, uint32_t serial, wl_surface *, wl_array *held)
 {
     Ev e{"enter"};
+    e.serial = serial;
     for (uint32_t *k = (uint32_t *)held->data;
          (const char *)k < (const char *)held->data + held->size; ++k)
         e.keys.push_back(*k);
@@ -656,8 +657,37 @@ int main(int argc, char **argv)
         viewer_pump();
         CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves + 1, "step 17: move after the release");
 
+        // A grab needs the press of a button that is *still* held: with
+        // left and right pressed, then left released, left's serial no
+        // longer starts a move; right's does.
+        b.clear();
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_RIGHT, WL_POINTER_BUTTON_STATE_PRESSED);
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        CHECK(wait_for([&] { return b.ptr_count("button") >= 3; }), "step 17: no presses on B");
+        uint32_t left = 0, right = 0;
+        for (auto &e : b.ptr_evs) {
+            if (e.what == "button" && e.b == 1 && e.a == BTN_LEFT && !left) left = e.serial;
+            if (e.what == "button" && e.b == 1 && e.a == BTN_RIGHT && !right) right = e.serial;
+        }
+        viewer_pump();
+        int m2 = msg_count[XWM_MSG_SURFACE_MOVE];
+        xdg_toplevel_move(b.tl, b.seat, left);
+        settle(150);
+        viewer_pump();
+        CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == m2,
+              "step 17: move with a released press's serial");
+        xdg_toplevel_move(b.tl, b.seat, right);
+        settle(150);
+        viewer_pump();
+        CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == m2 + 1,
+              "step 17: move with the held press refused");
+        ptr(b.surface_id, XWM_PTR_BUTTON, BTN_RIGHT, WL_POINTER_BUTTON_STATE_RELEASED);
+        settle(100);
+
         // Keyboard focus is on B: A can't set the selection with a bogus
-        // serial (its source is cancelled); B can.
+        // serial, nor with its last keyboard enter's (not user input): its
+        // source is cancelled.  B can.
         key(b.surface_id, KEY_S, 1);
         key(b.surface_id, KEY_S, 0);
         settle(100);
@@ -671,6 +701,25 @@ int main(int argc, char **argv)
             wl_data_device_set_selection(dda, sa, 54321);
             CHECK(wait_for([] { return ds_cancelled > 0; }),
                   "step 17: unfocused client's selection not refused");
+            uint32_t a_enter = 0;
+            for (auto &e : a.kbds[0]->evs)
+                if (e.what == "enter") a_enter = e.serial;
+            if (!a_enter) { // A's events were cleared: its focus came in an earlier step
+                key(a.surface_id, KEY_A, 1);
+                key(a.surface_id, KEY_A, 0);
+                key(b.surface_id, KEY_B, 1); // focus back to B
+                key(b.surface_id, KEY_B, 0);
+                wait_for([&] { return total(a, "leave") > 0; });
+                for (auto &e : a.kbds[0]->evs)
+                    if (e.what == "enter") a_enter = e.serial;
+            }
+            ds_cancelled        = 0;
+            wl_data_source *sa2 = wl_data_device_manager_create_data_source(a.ddm);
+            wl_data_source_add_listener(sa2, &ds_listener, nullptr);
+            wl_data_source_offer(sa2, "text/plain");
+            wl_data_device_set_selection(dda, sa2, a_enter);
+            CHECK(a_enter != 0 && wait_for([] { return ds_cancelled > 0; }),
+                  "step 17: selection with a keyboard-enter serial not refused");
             viewer_pump();
             CHECK(msg_count[XWM_MSG_SEL_OFFER] == offers, "step 17: refused selection offered");
             wl_data_device *ddb = wl_data_device_manager_get_data_device(b.ddm, b.seat);

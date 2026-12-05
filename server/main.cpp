@@ -103,6 +103,9 @@ int main(int argc, char *argv[])
     wl_display_run(display);
 
     wl_event_source_remove(state->frame_timer);
+    // Disconnect the apps first: their resources' destroy handlers still
+    // use the session, and per-client state is freed with them.
+    wl_display_destroy_clients(display);
     session_destroy(state);
     data_device_destroy(state);
     wl_display_destroy(display);

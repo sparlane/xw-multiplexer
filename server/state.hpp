@@ -31,6 +31,20 @@ struct xwm_input_serial {
 };
 static constexpr size_t XWM_INPUT_SERIALS = 64; // recent input serials remembered
 
+// A button press still held, with the serial its client was sent (one per
+// wl_pointer of the client): what move/resize/start_drag must quote.
+struct xwm_held_press {
+    uint32_t          button;
+    uint32_t          serial;
+    struct wl_client *client;
+};
+// The latest wl_pointer.enter serial sent on one wl_pointer (set_cursor).
+struct xwm_pointer_enter {
+    struct wl_resource *pointer;
+    uint32_t            serial;
+};
+struct xwm_client_watch; // seat.cpp: drops a client's serials when it goes
+
 // What the session's single wl_output advertises.  Follows the primary
 // viewer's real output (XWM_MSG_VIEWER_OUTPUT); these are the defaults until
 // a viewer reports one.
@@ -69,25 +83,27 @@ struct xwm_state {
     uint32_t              mods_depressed = 0, mods_latched = 0, mods_locked = 0, mods_group = 0;
     std::vector<uint32_t> keys_down;    // held keys (evdev codes), reported in enter
     std::vector<uint32_t> buttons_down; // held buttons: an implicit pointer grab
-    wl_fixed_t            pointer_x = 0, pointer_y = 0;  // last position, focus-surface coords
-    uint32_t              grab_pending_surface = 0;      // enter deferred by the grab
-    std::vector<xwm_input_serial> input_serials;         // newest last, XWM_INPUT_SERIALS
-    std::vector<xwm_input_serial> pointer_enter_serials; // of the current pointer focus
-    wl_fixed_t                    grab_pending_x = 0, grab_pending_y = 0;
-    struct wl_list                output_resources;        // every bound wl_output (resource links)
-    xwm_output_info               output;                  // what they advertise
-    struct wl_list                keyboard_resources;      // every wl_keyboard (resource links)
-    std::string                   keymap;                  // XKB_V1 text sent to keyboards (no NUL)
-    std::string                   default_keymap;          // built-in keymap (us)
-    int32_t                       repeat_rate  = 25;       // keys/s
-    int32_t                       repeat_delay = 600;      // ms
-    struct xwm_session           *session;                 // session manager (viewer socket)
-    struct wl_event_source       *frame_timer;             // 60Hz frame pacing
-    struct wl_resource           *cursor_surface;          // current cursor wl_surface (or nullptr)
-    struct wl_listener            cursor_surface_listener; // fires when cursor surface is destroyed
-    int32_t                       cursor_hotspot_x;
-    int32_t                       cursor_hotspot_y;
-    uint32_t                      next_surface_id = 1; // monotonic counter for surface IDs
+    wl_fixed_t            pointer_x = 0, pointer_y = 0; // last position, focus-surface coords
+    uint32_t              grab_pending_surface = 0;     // enter deferred by the grab
+    std::vector<xwm_input_serial>   input_serials;      // keys/button presses, newest last
+    std::vector<xwm_held_press>     held_presses;       // presses of buttons_down
+    std::vector<xwm_pointer_enter>  pointer_enters;     // current pointer focus, per wl_pointer
+    std::vector<xwm_client_watch *> client_watches;     // clients with remembered serials
+    wl_fixed_t                      grab_pending_x = 0, grab_pending_y = 0;
+    struct wl_list                  output_resources;   // every bound wl_output (resource links)
+    xwm_output_info                 output;             // what they advertise
+    struct wl_list                  keyboard_resources; // every wl_keyboard (resource links)
+    std::string                     keymap;             // XKB_V1 text sent to keyboards (no NUL)
+    std::string                     default_keymap;     // built-in keymap (us)
+    int32_t                         repeat_rate  = 25;  // keys/s
+    int32_t                         repeat_delay = 600; // ms
+    struct xwm_session             *session;            // session manager (viewer socket)
+    struct wl_event_source         *frame_timer;        // 60Hz frame pacing
+    struct wl_resource             *cursor_surface;     // current cursor wl_surface (or nullptr)
+    struct wl_listener cursor_surface_listener;         // fires when cursor surface is destroyed
+    int32_t            cursor_hotspot_x;
+    int32_t            cursor_hotspot_y;
+    uint32_t           next_surface_id = 1; // monotonic counter for surface IDs
 
     // Clipboard (selection)
     struct wl_resource *sel_source = nullptr; // current app clipboard source (wl_data_source)
