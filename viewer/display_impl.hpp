@@ -13,6 +13,10 @@
 #include <vector>
 #include <utility> // std::pair
 
+// Maximum allowed surface dimension per axis; guards against integer overflow
+// in width*height*4 and OOM from malformed/malicious XWM messages.
+static constexpr uint32_t MAX_SURFACE_DIMENSION = 16384;
+
 class ViewerConnection;
 struct ViewerDisplayImpl;
 struct Picker;
@@ -226,3 +230,37 @@ void display_report_output(ViewerDisplayImpl *impl);
 // XWM message dispatcher — defined in display.cpp, called by picker.cpp's GLib source
 void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                         std::vector<uint8_t> &payload);
+
+// ---------------------------------------------------------------------------
+// Popups — display_popup.cpp
+// ---------------------------------------------------------------------------
+// Set the input region recorded for surface `id` on `surf` (commit if asked).
+void apply_input_region(ViewerDisplayImpl *impl, uint32_t id, wl_surface *surf, bool commit);
+// Tear down a popup's Wayland objects (it stays known, to be shown again).
+void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop);
+// Tear down the Wayland objects of the popups placed on `parent_id`.
+void popup_destroy_children(ViewerDisplayImpl *impl, uint32_t parent_id);
+// `parent_id` was just shown: show the popups below it from their framebuffers.
+void popup_show_children(ViewerDisplayImpl *impl, uint32_t parent_id);
+// Upload new pixel data to a popup.
+void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width, uint32_t height,
+                        uint32_t scale, const uint8_t *pixels);
+// XWM_MSG_POPUP_POSITION
+void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
+// XWM_MSG_POPUP_PLACE
+void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m);
+
+// ---------------------------------------------------------------------------
+// Clipboard and drag-and-drop — display_clipboard.cpp
+// ---------------------------------------------------------------------------
+// Parse a MIME list payload (xwm_sel_offer_hdr + NUL-terminated strings).
+std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len);
+// Write all of buf to fd, then close fd.
+void write_and_close(int fd, const uint8_t *buf, uint32_t len);
+// Read the real compositor's selection data from read_fd (non-blocking) and
+// send it to the server as SEL_FETCHED when the pipe closes.
+void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd);
+// Offer the app's selection on the real compositor.
+void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes);
+// Start a drag on the real compositor with the latest button serial.
+void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes, uint32_t actions);

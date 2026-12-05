@@ -69,6 +69,8 @@ VIEWER_SRCS := $(COMMON_SRCS) \
                viewer/main.cpp \
                viewer/connection.cpp \
                viewer/display.cpp \
+               viewer/display_popup.cpp \
+               viewer/display_clipboard.cpp \
                viewer/input.cpp \
                viewer/picker.cpp
 
