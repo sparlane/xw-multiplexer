@@ -859,6 +859,14 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr, con
     }
 
     memcpy(impl->cursor_shm, pixels, size);
+    // A scale-N cursor shows at its logical size; the hotspot is logical.
+    uint32_t scale = hdr.scale;
+    if (scale < 1 || scale > XWM_MAX_BUFFER_SCALE || hdr.width % scale || hdr.height % scale)
+        scale = 1;
+    if (scale != impl->cursor_scale) {
+        wl_surface_set_buffer_scale(impl->cursor_surf, (int32_t)scale);
+        impl->cursor_scale = scale;
+    }
     wl_surface_attach(impl->cursor_surf, impl->cursor_buf, 0, 0);
     wl_surface_damage_buffer(impl->cursor_surf, 0, 0, (int32_t)hdr.width, (int32_t)hdr.height);
     wl_surface_commit(impl->cursor_surf);

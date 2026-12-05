@@ -25,6 +25,8 @@
  * 13. A burst of 20 keymaps is rate-limited: the app ends up with the last
  *     one, after far fewer than 20 keymap events.
  * 14. NO_KEYMAP from the primary viewer: apps fall back to the built-in (us).
+ * 15. A scale-2 cursor surface: CURSOR carries buffer scale 2 and the
+ *     logical hotspot.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_env <viewer-socket-path>
  */
@@ -224,6 +226,8 @@ struct Viewer {
     std::map<uint32_t, xwm_framebuffer> fbs;
     xwm_frame                           last{};
     int                                 frames = 0;
+    xwm_cursor                          cursor{};
+    int                                 cursors = 0;
 };
 
 static bool viewer_connect(Viewer &v, const char *path)
@@ -255,6 +259,9 @@ static void viewer_drain(Viewer &v)
             memcpy(&v.last, pl, sizeof(xwm_frame));
             xwm_apply_frame(v.fbs[v.last.surface_id], pl, h.payload_length, nullptr);
             v.frames++;
+        } else if (h.msg_type == XWM_MSG_CURSOR && h.payload_length >= sizeof(xwm_cursor)) {
+            memcpy(&v.cursor, pl, sizeof(xwm_cursor));
+            v.cursors++;
         }
         off += sizeof(h) + h.payload_length;
     }
@@ -534,6 +541,44 @@ int main(int argc, char **argv)
     CHECK(wait_for([&] { return keymaps > km_before; }) && app_keysym(KEY_Y) == XKB_KEY_y &&
               app_keysym(KEY_Q) == XKB_KEY_q,
           "step 14: NO_KEYMAP did not restore the built-in keymap");
+
+    // ---- 15. a scale-2 cursor: CURSOR carries the buffer scale and the
+    // logical hotspot, so the viewer can show it at its logical size
+    {
+        wl_pointer *ptr = wl_seat_get_pointer(seat);
+        const int   CW = 32, CH = 32;
+        size_t      csize = (size_t)CW * CH * 4;
+        int         cfd   = memfd_create("test-cursor", MFD_CLOEXEC);
+        CHECK(cfd >= 0 && ftruncate(cfd, (off_t)csize) == 0, "step 15: cursor buffer");
+        wl_shm_pool *cpool = wl_shm_create_pool(shm, cfd, (int32_t)csize);
+        wl_buffer   *cbuf =
+            wl_shm_pool_create_buffer(cpool, 0, CW, CH, CW * 4, WL_SHM_FORMAT_ARGB8888);
+        wl_surface *csurf = wl_compositor_create_surface(compositor);
+        wl_shm_pool_destroy(cpool);
+        close(cfd);
+        viewer_drain(a);
+        int before = a.cursors;
+        wl_pointer_set_cursor(ptr, 0, csurf, 4, 6);
+        wl_surface_set_buffer_scale(csurf, 2);
+        wl_surface_attach(csurf, cbuf, 0, 0);
+        wl_surface_damage_buffer(csurf, 0, 0, CW, CH);
+        wl_surface_commit(csurf);
+        wl_display_roundtrip(dpy);
+        long cuntil = now_ms() + 2000;
+        while (now_ms() < cuntil && !(a.cursors > before && a.cursor.width == 32)) {
+            usleep(20 * 1000);
+            viewer_drain(a);
+        }
+        CHECK(a.cursor.width == 32 && a.cursor.height == 32 && a.cursor.scale == 2 &&
+                  a.cursor.hotspot_x == 4 && a.cursor.hotspot_y == 6,
+              "step 15: CURSOR %ux%u scale %u hotspot %d,%d, want 32x32 scale 2 hotspot 4,6",
+              a.cursor.width, a.cursor.height, a.cursor.scale, a.cursor.hotspot_x,
+              a.cursor.hotspot_y);
+        wl_pointer_set_cursor(ptr, 0, nullptr, 0, 0);
+        wl_surface_destroy(csurf);
+        wl_buffer_destroy(cbuf);
+        wl_pointer_release(ptr);
+    }
 
     munmap(px, size);
     wl_buffer_destroy(buf);

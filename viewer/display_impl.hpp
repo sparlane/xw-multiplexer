@@ -114,6 +114,7 @@ struct ViewerDisplayImpl {
     struct wl_pointer *pointer            = nullptr;
     struct wl_seat    *seat               = nullptr;
     struct wl_surface *cursor_surf        = nullptr;
+    uint32_t           cursor_scale       = 1; // buffer scale set on cursor_surf
     struct wl_buffer  *cursor_buf         = nullptr;
     void              *cursor_shm         = nullptr;
     size_t             cursor_size        = 0;
