@@ -12,4 +12,8 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surfa
 // configure again).
 void xdg_shell_output_changed(struct xwm_state *state);
 
+// A wl_surface with an xdg_surface is being destroyed (before its
+// xdg_surface, as on client disconnect): forget it.
+void xdg_shell_surface_destroyed(struct wl_resource *xdg_surface_res);
+
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id);
