@@ -215,6 +215,8 @@ void frame_worker_stop(xwm_session *sess);
 
 // --- session_clipboard.cpp: app clipboard / DnD data to viewers ---
 // Ask the app's data source for `mime` and send it to viewer_id when done.
+// The viewer always gets one answer: empty with no source (null), when the
+// read can't start, or when the data exceeds XWM_MAX_SEL_DATA_BYTES.
 void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
                        uint64_t viewer_id, bool is_dnd);
 // Cancel outstanding reads (session teardown).

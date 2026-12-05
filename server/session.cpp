@@ -37,6 +37,8 @@
 
 // Largest viewer→server payload we accept (clipboard data is the big one).
 static constexpr uint32_t MAX_INBOUND_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
+static_assert(sizeof(xwm_sel_data_hdr) + XWM_MAX_SEL_DATA_BYTES <= MAX_INBOUND_PAYLOAD,
+              "a full SEL_FETCHED must be accepted");
 
 // Cap on partially received inbound data summed over all viewers.  A viewer
 // whose incomplete message pushes the total past this is disconnected.
@@ -805,7 +807,6 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         xwm_sel_req req;
         memcpy(&req, data, sizeof(req));
         req.mime[sizeof(req.mime) - 1] = '\0';
-        if (!sess->state->sel_source) break;
         begin_source_read(sess, sess->state->sel_source, req.mime, v->id, /*is_dnd=*/false);
         break;
     }
@@ -865,7 +866,6 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         xwm_sel_req req;
         memcpy(&req, data, sizeof(req));
         req.mime[sizeof(req.mime) - 1] = '\0';
-        if (!sess->state->dnd_source) break;
         begin_source_read(sess, sess->state->dnd_source, req.mime, v->id, /*is_dnd=*/true);
         break;
     }

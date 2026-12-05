@@ -83,6 +83,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_slow_viewer "$vsock"
 check test_slow_viewer $?
 WAYLAND_DISPLAY=$sock ./tests/test_clipboard_large "$vsock"
 check test_clipboard_large $?
+WAYLAND_DISPLAY=$sock ./tests/test_clipboard_limit "$vsock"
+check test_clipboard_limit $?
 WAYLAND_DISPLAY=$sock ./tests/test_frame_damage "$vsock"
 check test_frame_damage $?
 WAYLAND_DISPLAY=$sock ./tests/test_primary_env "$vsock"
