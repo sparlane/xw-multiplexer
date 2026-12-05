@@ -209,6 +209,29 @@ static void surface_commit(wl_client *, wl_resource *res)
         }
     }
 
+    // A buffer scale change without a new buffer: the pixels we have are now
+    // shown at the new scale (the buffer itself was already released).
+    // Resend them; children positions depend on the scale too.
+    if (!new_content && !d->snapshot.empty()) {
+        const int32_t scale = std::max(d->current.buffer_scale, 1);
+        if (scale != d->snapshot_scale) {
+            d->snapshot_scale = scale;
+            new_content       = true;
+            pixman_region32_fini(&damage);
+            pixman_region32_init_rect(&damage, 0, 0, (unsigned)d->snapshot_width,
+                                      (unsigned)d->snapshot_height);
+            if (d->state) {
+                xwm_surface_data *child;
+                wl_list_for_each(child, &d->state->surfaces, link)
+                {
+                    if (child->popup_parent == d->id && child->announced &&
+                        child->role == XWM_SURFACE_ROLE_POPUP)
+                        session_popup_moved(d->state, child);
+                }
+            }
+        }
+    }
+
     // First content: the surface is now on the (single) output.
     if (new_content && !d->entered && d->state) {
         d->entered = true;
