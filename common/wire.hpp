@@ -71,7 +71,15 @@ enum xwm_encoding : uint32_t {
     XWM_ENC_DIRTY = 2, // accepted as an alias of XWM_ENC_ZLIB; not sent
 };
 
-// Protocol version carried in XWM_MSG_HELLO.  Viewer and server must match.
+// Protocol versions.  The server's HELLO carries the newest version it
+// speaks and the oldest; the viewer's ATTACH_ACK carries the newest it
+// speaks.  Both then use the lower of the two newest versions, which must
+// be at least either side's oldest (else the viewer gives up, or the server
+// closes the connection).  Messages a side doesn't know are skipped, so a
+// side only needs to check the agreed version before sending something
+// newer (xwm_agree_version).  Before ATTACH_ACK the server assumes the
+// viewer speaks only its oldest version: the session state sent on accept
+// holds nothing newer.
 //   1: FRAME always covers the whole surface
 //   2: FRAME may carry damage rects (num_rects > 0), RAW or ZLIB
 //   3: FRAME carries the buffer scale; VIEWER_OUTPUT / VIEWER_KEYMAP; a
@@ -85,7 +93,19 @@ enum xwm_encoding : uint32_t {
 //      primary viewer's real compositor)
 //   8: RUN / RUN_RESULT (the server starts a program in the session)
 //   9: SURFACE_RESPONSIVE
-static constexpr uint32_t XWM_PROTOCOL_VERSION = 9;
+//  10: version negotiation: HELLO.min_version, ATTACH_ACK carries the
+//      viewer's version
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 10;
+static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
+
+// The version two sides use: the lower newest version, or 0 if they share
+// none.
+static inline uint32_t xwm_agree_version(uint32_t our_min, uint32_t our_max, uint32_t their_min,
+                                         uint32_t their_max)
+{
+    uint32_t v = our_max < their_max ? our_max : their_max;
+    return v >= our_min && v >= their_min ? v : 0;
+}
 
 // ---------------------------------------------------------------------------
 // Message header (8 bytes)
@@ -99,8 +119,9 @@ struct __attribute__((packed)) xwm_msg_header {
 // XWM_MSG_HELLO payload
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_hello {
-    uint32_t version;          // XWM_PROTOCOL_VERSION
+    uint32_t version;          // newest version the server speaks
     char     session_name[64]; // null-terminated session name
+    uint32_t min_version;      // oldest version the server speaks
 };
 
 // Surface role values.  Values 0-2 are transmitted in xwm_surface_new.role.
@@ -378,8 +399,12 @@ struct __attribute__((packed)) xwm_cursor {
 };
 
 // ---------------------------------------------------------------------------
-// XWM_MSG_ATTACH_ACK payload (empty — just the header)
+// XWM_MSG_ATTACH_ACK payload: the newest version the viewer speaks.  An
+// empty ACK counts as XWM_PROTOCOL_MIN_VERSION.
 // ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_attach_ack {
+    uint32_t version;
+};
 
 // ---------------------------------------------------------------------------
 // XWM_MSG_VIEWER_OUTPUT payload: the real output the viewer's windows are on.

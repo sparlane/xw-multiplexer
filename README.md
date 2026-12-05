@@ -119,7 +119,8 @@ animating apps left running in a detached session use little CPU; set
   can't know where the viewer's window really is, unless the viewer runs with `--real-popups`
   (experimental), which lets your compositor place them.
 - Sessions live in memory; restarting `xw-server` ends them.
-- Viewer and server must be built from the same version (they check a protocol version).
+- Viewer and server must speak a common protocol version (they agree on one when the viewer
+  connects; versions before 10 can't negotiate and must match exactly).
 
 See [CLAUDE.md](CLAUDE.md) for the architecture, protocol and test details.
 

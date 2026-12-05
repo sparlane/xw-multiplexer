@@ -85,11 +85,13 @@ struct viewer_surface {
 };
 
 struct viewer_conn {
-    xwm_session            *sess       = nullptr;
-    uint64_t                id         = 0; // stable id (fds get reused)
-    int                     fd         = -1;
-    bool                    dead       = false;
-    bool                    is_primary = false; // owns input
+    xwm_session *sess       = nullptr;
+    uint64_t     id         = 0; // stable id (fds get reused)
+    int          fd         = -1;
+    bool         dead       = false;
+    bool         is_primary = false; // owns input
+    // Protocol version agreed with this viewer (its oldest until ATTACH_ACK)
+    uint32_t                version    = XWM_PROTOCOL_MIN_VERSION;
     bool                    want_write = false; // WL_EVENT_WRITABLE armed
     struct wl_event_source *source     = nullptr;
 

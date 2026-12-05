@@ -749,18 +749,23 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
 {
     switch ((xwm_msg_type)hdr.msg_type) {
     case XWM_MSG_HELLO: {
-        if (payload.size() < sizeof(xwm_hello)) break;
-        auto *h = (const xwm_hello *)payload.data();
-        if (h->version != XWM_PROTOCOL_VERSION) {
-            fprintf(stderr, "xw-view: unsupported protocol version %u (expected %u)\n", h->version,
-                    XWM_PROTOCOL_VERSION);
+        xwm_hello h{};
+        memcpy(&h, payload.data(), std::min(payload.size(), sizeof(h)));
+        uint32_t agreed = xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION,
+                                            h.min_version, h.version);
+        if (payload.size() < sizeof(xwm_hello) || !agreed) {
+            fprintf(stderr, "xw-view: the server speaks protocol %u..%u, we speak %u..%u\n",
+                    h.min_version, h.version, XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION);
             if (impl->main_loop)
                 g_main_loop_quit(impl->main_loop);
             else
                 impl->running = false;
             break;
         }
-        XWM_LOG_INFO << "xw-view: connected to session '" << h->session_name << "'\n";
+        h.session_name[sizeof(h.session_name) - 1] = '\0';
+        impl->protocol_version                     = agreed;
+        XWM_LOG_INFO << "xw-view: connected to session '" << h.session_name << "' (protocol "
+                     << agreed << ")\n";
         break;
     }
     case XWM_MSG_SURFACE_NEW: {
