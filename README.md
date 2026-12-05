@@ -33,8 +33,8 @@ multi-viewer** sessions for native Wayland apps.
   over a separate Unix socket.
 - **`xw-view`** connects to that socket and shows each app window as a real window in your
   compositor, forwarding keyboard and pointer input back. Several viewers can attach to one session.
-  One viewer is primary: the first to attach, then whichever you last typed in or moved the
-  pointer into. Its input reaches the apps, and the session follows its screen size, scale and
+  One viewer is primary: the first to attach, then whichever you last typed in, clicked or
+  scrolled in, or moved the pointer into. Its input reaches the apps, and the session follows its screen size, scale and
   keyboard layout.
 
 Updates are sent as damaged rectangles (zlib-compressed when worthwhile), and a slow viewer never
