@@ -16,17 +16,20 @@
 #include <string>
 #include <vector>
 
-// Is the session behind viewer socket `sock` ("xwm-<name>.viewer.sock")
-// still running?  A crashed server leaves its socket file behind, but
-// libwayland holds an flock on "<name>.lock" for as long as the server lives.
-static bool session_running(const char *rt, const char *sock)
+// Is the session behind viewer socket `sock` ("xwm-<name>.viewer.sock", an
+// entry of the runtime directory `dir`) still running?  A crashed server
+// leaves its socket file behind, but libwayland holds an flock on
+// "<name>.lock" for as long as the server lives.  The lock is opened
+// relative to the directory already being listed, by a single file name
+// (readdir names contain no '/'), without following symlinks.
+static bool session_running(DIR *dir, const char *sock)
 {
     std::string name(sock + 4);
     size_t      end = name.rfind(".viewer.sock");
-    if (end == std::string::npos) return false;
+    if (end == std::string::npos || name.find('/') != std::string::npos) return false;
     name.resize(end);
-    std::string lock = std::string(rt) + "/" + name + ".lock";
-    int         fd   = open(lock.c_str(), O_RDONLY | O_CLOEXEC);
+    name += ".lock";
+    int fd = openat(dirfd(dir), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return false;
     bool held = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
     close(fd); // also drops our lock, if we got it
@@ -74,7 +77,7 @@ int main(int argc, char *argv[])
             bool           found = false;
             while ((e = readdir(d))) {
                 if (strncmp(e->d_name, "xwm-", 4) == 0 && strstr(e->d_name, ".viewer.sock") &&
-                    session_running(rt, e->d_name)) {
+                    session_running(d, e->d_name)) {
                     std::cout << rt << "/" << e->d_name << "\n";
                     found = true;
                 }
