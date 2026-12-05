@@ -11,43 +11,102 @@
 #include <algorithm>
 #include <iostream>
 
+// Remembered serials name their client; when a client goes, its records go
+// with it (a new client could otherwise get the same wl_client address and
+// quote serials it was never sent).
+struct xwm_client_watch {
+    struct wl_listener listener;
+    struct xwm_state  *state;
+    struct wl_client  *client;
+};
+
+static void on_client_gone(struct wl_listener *listener, void *)
+{
+    xwm_client_watch *w      = wl_container_of(listener, w, listener);
+    xwm_state        *state  = w->state;
+    wl_client        *client = w->client;
+    auto              gone   = [client](const auto &e) { return e.client == client; };
+    auto             &ring   = state->input_serials;
+    ring.erase(std::remove_if(ring.begin(), ring.end(), gone), ring.end());
+    auto &held = state->held_presses;
+    held.erase(std::remove_if(held.begin(), held.end(), gone), held.end());
+    auto &ws = state->client_watches;
+    ws.erase(std::remove(ws.begin(), ws.end(), w), ws.end());
+    wl_list_remove(&w->listener.link);
+    delete w;
+}
+
+static void watch_client(struct xwm_state *state, wl_client *client)
+{
+    for (auto *w : state->client_watches)
+        if (w->client == client) return;
+    auto *w            = new xwm_client_watch{};
+    w->state           = state;
+    w->client          = client;
+    w->listener.notify = on_client_gone;
+    wl_client_add_destroy_listener(client, &w->listener);
+    state->client_watches.push_back(w);
+}
+
 // Take a serial for an input event sent on `res`, remembering it.
 static uint32_t input_serial(struct xwm_state *state, wl_resource *res, uint8_t kind)
 {
-    uint32_t serial = xwm_next_serial(state);
-    auto    &ring   = state->input_serials;
+    uint32_t   serial = xwm_next_serial(state);
+    wl_client *client = wl_resource_get_client(res);
+    if (kind == XWM_SERIAL_POINTER_ENTER) {
+        // Only the latest enter on each wl_pointer counts (set_cursor).
+        auto &pe = state->pointer_enters;
+        pe.erase(std::remove_if(pe.begin(), pe.end(),
+                                [res](const xwm_pointer_enter &e) { return e.pointer == res; }),
+                 pe.end());
+        pe.push_back({res, serial});
+        return serial;
+    }
+    watch_client(state, client);
+    if (kind == XWM_SERIAL_KEYBOARD_ENTER) return serial; // not user input
+    auto &ring = state->input_serials;
     if (ring.size() >= XWM_INPUT_SERIALS) ring.erase(ring.begin());
-    ring.push_back({serial, wl_resource_get_client(res), kind});
-    if (kind == XWM_SERIAL_POINTER_ENTER)
-        state->pointer_enter_serials.push_back({serial, wl_resource_get_client(res), kind});
+    ring.push_back({serial, client, kind});
     return serial;
 }
 
-static bool serial_sent(const std::vector<xwm_input_serial> &list, wl_client *client,
-                        uint32_t serial, uint8_t kinds)
+// The held buttons changed: forget presses that are no longer held.
+static void sync_held_presses(struct xwm_state *state)
 {
-    for (const auto &e : list)
-        if (e.serial == serial && e.client == client && (e.kind & kinds)) return true;
-    return false;
+    auto &held = state->held_presses;
+    auto &down = state->buttons_down;
+    held.erase(std::remove_if(held.begin(), held.end(),
+                              [&](const xwm_held_press &h) {
+                                  return std::find(down.begin(), down.end(), h.button) ==
+                                         down.end();
+                              }),
+               held.end());
 }
 
-bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
+bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_resource *pointer, uint32_t serial)
 {
-    return state->pointer_focus && wl_resource_get_client(state->pointer_focus) == client &&
-           serial_sent(state->pointer_enter_serials, client, serial, XWM_SERIAL_POINTER_ENTER);
+    if (!state->pointer_focus ||
+        wl_resource_get_client(state->pointer_focus) != wl_resource_get_client(pointer))
+        return false;
+    for (const auto &e : state->pointer_enters)
+        if (e.pointer == pointer) return e.serial == serial;
+    return false;
 }
 
 bool seat_grab_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
 {
-    return !state->buttons_down.empty() &&
-           serial_sent(state->input_serials, client, serial, XWM_SERIAL_BUTTON_PRESS);
+    for (const auto &h : state->held_presses)
+        if (h.serial == serial && h.client == client) return true;
+    return false;
 }
 
 bool seat_input_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial)
 {
-    return serial_sent(state->input_serials, client, serial,
-                       XWM_SERIAL_POINTER_ENTER | XWM_SERIAL_BUTTON_PRESS | XWM_SERIAL_KEY |
-                           XWM_SERIAL_KEYBOARD_ENTER);
+    for (const auto &e : state->input_serials)
+        if (e.serial == serial && e.client == client &&
+            (e.kind & (XWM_SERIAL_BUTTON_PRESS | XWM_SERIAL_KEY)))
+            return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,13 +214,13 @@ static void on_cursor_surface_destroy(struct wl_listener *listener, void *)
     wl_list_init(&state->cursor_surface_listener.link);
 }
 
-static void pointer_set_cursor(wl_client *client, wl_resource *res, uint32_t serial,
+static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t serial,
                                wl_resource *surface_res, int32_t hotspot_x, int32_t hotspot_y)
 {
     struct xwm_state *state = (struct xwm_state *)wl_resource_get_user_data(res);
     // Only the pointer-focused client, with the serial of its latest enter
     // (wl_pointer.set_cursor: otherwise the request is ignored).
-    if (!seat_cursor_serial_ok(state, client, serial)) return;
+    if (!seat_cursor_serial_ok(state, res, serial)) return;
 
     // Detach listener from old cursor surface and clear its role
     if (state->cursor_surface) {
@@ -192,6 +251,11 @@ static void pointer_release(wl_client *, wl_resource *res) { wl_resource_destroy
 
 static void pointer_resource_destroy(wl_resource *res)
 {
+    auto *state = (struct xwm_state *)wl_resource_get_user_data(res);
+    auto &pe    = state->pointer_enters;
+    pe.erase(std::remove_if(pe.begin(), pe.end(),
+                            [res](const xwm_pointer_enter &e) { return e.pointer == res; }),
+             pe.end());
     wl_list_remove(wl_resource_get_link(res));
 }
 
@@ -414,8 +478,10 @@ static void on_pointer_focus_destroy(struct wl_listener *listener, void *)
 {
     struct xwm_state *state = wl_container_of(listener, state, pointer_focus_listener);
     state->pointer_focus    = nullptr;
+    state->pointer_enters.clear();
     // A grab ends with its surface: its client can't receive the release.
     state->buttons_down.clear();
+    state->held_presses.clear();
     state->grab_pending_surface = 0;
     wl_list_remove(&state->pointer_focus_listener.link);
     wl_list_init(&state->pointer_focus_listener.link);
@@ -431,7 +497,7 @@ static void pointer_leave_focus(struct xwm_state *state)
     wl_list_remove(&state->pointer_focus_listener.link);
     wl_list_init(&state->pointer_focus_listener.link);
     state->pointer_focus = nullptr;
-    state->pointer_enter_serials.clear();
+    state->pointer_enters.clear();
 }
 
 // Move pointer focus to `surface` at (sx, sy): leave to the old client, enter
@@ -543,11 +609,14 @@ void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint
         if (!pointer_target(state, surface_id, false, 0, 0, time_ms)) return;
     }
     if (!state->pointer_focus) return;
-    if (pressed && it == down.end()) down.push_back(button);
+    const bool new_press = pressed && it == down.end();
+    if (new_press) down.push_back(button);
     if (!pressed && it != down.end()) down.erase(it);
+    sync_held_presses(state);
     for_client_resources(&state->pointer_resources, state->pointer_focus, [&](wl_resource *p) {
         uint32_t serial =
             pressed ? input_serial(state, p, XWM_SERIAL_BUTTON_PRESS) : xwm_next_serial(state);
+        if (new_press) state->held_presses.push_back({button, serial, wl_resource_get_client(p)});
         wl_pointer_send_button(p, serial, time_ms, button, button_state);
         pointer_frame(p);
     });
@@ -571,6 +640,7 @@ void seat_release_all(struct xwm_state *state)
     for (uint32_t b : buttons)
         seat_send_pointer_button(state, 0, t, b, WL_POINTER_BUTTON_STATE_RELEASED);
     state->buttons_down.clear();
+    state->held_presses.clear();
     state->grab_pending_surface = 0;
     if (state->mods_depressed || state->mods_latched)
         seat_send_modifiers(state, 0, 0, 0, state->mods_locked, state->mods_group);
