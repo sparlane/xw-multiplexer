@@ -27,3 +27,4 @@ tests/test_primary_env
 tests/test_seat_clients
 tests/test_popup
 tests/test_positioner
+.build-flags

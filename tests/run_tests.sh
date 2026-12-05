@@ -11,8 +11,8 @@
 #
 # Every test process's exit status is checked, including the app clients
 # that drive the viewer-side tests.  Sanitizer settings come from the
-# environment (ASAN_OPTIONS, LSAN_OPTIONS); UBSan reports are always made
-# fatal.  The server is stopped with SIGTERM and must exit 0, so sanitizer
+# environment (ASAN_OPTIONS, LSAN_OPTIONS); UBSan reports from a checking
+# build are always made fatal.  The server is stopped with SIGTERM and must exit 0, so sanitizer
 # errors in the server fail the run even when every test passed.
 set -u
 
@@ -31,8 +31,9 @@ done
 server=$1
 : "${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}"
 
-# The default build compiles UBSan in recover mode (report and continue);
-# halt so undefined behaviour fails the tests instead of scrolling past.
+# The checking builds (xw-*-lsan, xw-server-asan) include UBSan; halt on
+# its first report so undefined behaviour fails the tests instead of
+# scrolling past.  (The release binary `make check` uses has no sanitizers.)
 # Inherited options go first: the last occurrence wins, so halt_on_error=1
 # can't be overridden from the environment.
 UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}print_stacktrace=1:halt_on_error=1"
