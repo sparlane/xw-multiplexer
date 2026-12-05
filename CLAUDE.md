@@ -69,7 +69,9 @@ viewer/
   main.cpp            — arg parsing, connect to xw-server viewer socket, run event loops; `--run` sends RUN and waits for RUN_RESULT
   connection.cpp/.hpp — XWM socket: non-blocking buffered reader (read_available/next_message), blocking writes
   display.cpp/.hpp    — wayland-client window: SHM buffer rendering, xdg_toplevel presentation
-  display_impl.hpp    — internal display state shared between display.cpp modules
+  display_popup.cpp   — popups: subsurfaces of their parent, or real xdg_popups (--real-popups)
+  display_clipboard.cpp — clipboard and drag-and-drop between the server and the real compositor
+  display_impl.hpp    — internal display state and functions shared between the display*.cpp files
   input.cpp/.hpp      — captures keyboard/pointer from real compositor, sends XWM input events
   picker.cpp/.hpp     — GTK 4 window listing the session's surfaces (show/hide); owns the main loop (picker_run)
 tests/
