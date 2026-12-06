@@ -2,6 +2,7 @@
  * test_viewer_lifecycle: connects to a running xw-server viewer socket and
  * verifies the full surface lifecycle message sequence:
  *   HELLO, SURFACE_NEW, SURFACE_TITLE, SURFACE_APP_ID, FRAME, SURFACE_DEL
+ * (the title and app-id after SURFACE_NEW, though the app sets them first)
  *
  * Usage: test_viewer_lifecycle <socket-path>
  * Exits 0 if all six message types are received within 3 s.
@@ -112,11 +113,13 @@ int main(int argc, char *argv[])
         case XWM_MSG_SURFACE_NEW:
             got |= GOT_SURFACE_NEW;
             break;
+        /* Only after SURFACE_NEW does a viewer know the surface (the app
+         * sets them before its first commit) */
         case XWM_MSG_SURFACE_TITLE:
-            got |= GOT_TITLE;
+            if (got & GOT_SURFACE_NEW) got |= GOT_TITLE;
             break;
         case XWM_MSG_SURFACE_APP_ID:
-            got |= GOT_APP_ID;
+            if (got & GOT_SURFACE_NEW) got |= GOT_APP_ID;
             break;
         case XWM_MSG_FRAME:
             got |= GOT_FRAME;
