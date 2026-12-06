@@ -316,7 +316,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_seat_clients    keyboard/pointer events reach the focused surface's client
 #  test_popup           popup placement, reposition and viewer positions
 #  test_input_region    input regions reach viewers in image coordinates
-#  test_subsurface      sub-surface position, unmap and parent errors as a viewer sees them
+#  test_subsurface      sub-surface position, sync mode, unmap and parent errors as a viewer sees them
 #  test_clipboard_limit app clipboard data is bounded; every request gets one answer
 #  test_viewer_uid      another user's viewer is refused (skipped unless root)
 #  test_ping            viewers learn which apps don't answer xdg_wm_base.ping (own server)

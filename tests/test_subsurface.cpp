@@ -7,7 +7,13 @@
  *     sub-surface's own commit; the parent's commit sends POPUP_POSITION.
  *  3. Destroying the wl_subsurface unmaps the surface (SURFACE_DEL), and a
  *     later commit on the bare wl_surface shows nothing.
- *  4. Protocol errors (own connections): a surface as its own parent, and a
+ *  4. Synchronized mode (the default): a sub-surface's commits, buffer and
+ *     frame callbacks included, take effect with its parent's commit; a
+ *     desynchronized sub-surface of a synchronized one is still cached until
+ *     the toplevel commits; after set_desync the cache stays until the
+ *     sub-surface's own next commit, which applies it.
+ *  5. A buffer destroyed after attach (pending or cached) is never read.
+ *  6. Protocol errors (own connections): a surface as its own parent, and a
  *     parent that is a descendant of the surface (bad_parent); a surface
  *     that already has an xdg_surface (bad_surface).
  *
@@ -17,6 +23,14 @@
 #include "harness.hpp"
 
 static Viewer viewer;
+
+static bool frame_done = false;
+static void on_frame_done(void *, wl_callback *cb, uint32_t)
+{
+    frame_done = true;
+    wl_callback_destroy(cb);
+}
+static const wl_callback_listener frame_listener = {on_frame_done};
 
 static void expect_error(App *a, const wl_interface *iface, uint32_t code, const char *what)
 {
@@ -98,9 +112,90 @@ int main(int argc, char **argv)
               },
               300),
           "a role-less surface reappeared after its commit");
+
+    // 4. Synchronized mode
+    auto frame_of = [&](uint32_t id) {
+        return [id](const Msg &x) {
+            return x.type == XWM_MSG_FRAME && payload<xwm_frame>(x).surface_id == id;
+        };
+    };
+    auto new_of = [&](uint32_t &id) {
+        return [&id](const Msg &x) {
+            if (x.type != XWM_MSG_SURFACE_NEW) return false;
+            id = payload<xwm_surface_new>(x).surface_id;
+            return true;
+        };
+    };
+    wl_surface    *sc  = wl_compositor_create_surface(a.comp);
+    wl_subsurface *sss = wl_subcompositor_get_subsurface(a.sub, sc, top);
+    wl_surface_attach(sc, make_buffer(&a, 16, 16, 0xffff0000), 0, 0);
+    wl_surface_commit(sc);
+    uint32_t sc_id = 0;
+    CHECK(!viewer_wait(&viewer, &a, new_of(sc_id), 300),
+          "a synchronized sub-surface appeared before its parent's commit");
+    wl_surface_commit(top);
+    CHECK(viewer_wait(&viewer, &a, new_of(sc_id), 2000),
+          "no SURFACE_NEW after the parent's commit");
+    CHECK(viewer_wait(&viewer, &a, frame_of(sc_id), 2000), "no FRAME after the parent's commit");
+
+    // A new buffer and a frame callback wait for the parent
+    wl_surface_attach(sc, make_buffer(&a, 16, 16, 0xff0000ff), 0, 0);
+    wl_surface_damage_buffer(sc, 0, 0, 16, 16);
+    frame_done = false;
+    wl_callback_add_listener(wl_surface_frame(sc), &frame_listener, nullptr);
+    wl_surface_commit(sc);
+    CHECK(!viewer_wait(&viewer, &a, frame_of(sc_id), 300), "cached FRAME sent early");
+    CHECK(!frame_done, "a cached commit's frame callback fired");
+    wl_surface_commit(top);
+    CHECK(viewer_wait(&viewer, &a, frame_of(sc_id), 2000), "no FRAME with the parent's commit");
+    long until = now_ms() + 2000;
+    while (!frame_done && now_ms() < until)
+        viewer_wait(&viewer, &a, [](const Msg &) { return false; }, 50);
+    CHECK(frame_done, "the frame callback didn't fire after the parent's commit");
+
+    // A desynchronized grandchild is still synchronized through its parent
+    wl_surface    *gc  = wl_compositor_create_surface(a.comp);
+    wl_subsurface *gss = wl_subcompositor_get_subsurface(a.sub, gc, sc);
+    wl_subsurface_set_desync(gss);
+    wl_surface_attach(gc, make_buffer(&a, 8, 8, 0xff00ff00), 0, 0);
+    wl_surface_commit(gc);
+    wl_surface_commit(sc);
+    uint32_t gc_id = 0;
+    CHECK(!viewer_wait(&viewer, &a, new_of(gc_id), 300),
+          "a grandchild appeared before the toplevel's commit");
+    wl_surface_commit(top);
+    CHECK(viewer_wait(&viewer, &a, new_of(gc_id), 2000), "grandchild: no SURFACE_NEW");
+    CHECK(viewer_wait(&viewer, &a, frame_of(gc_id), 2000), "grandchild: no FRAME");
+
+    // set_desync: the cache stays until the sub-surface's own commit
+    wl_surface_attach(sc, make_buffer(&a, 16, 16, 0xffffff00), 0, 0);
+    wl_surface_commit(sc);
+    wl_subsurface_set_desync(sss);
+    CHECK(!viewer_wait(&viewer, &a, frame_of(sc_id), 300), "set_desync applied the cache");
+    wl_surface_commit(sc);
+    CHECK(viewer_wait(&viewer, &a, frame_of(sc_id), 2000), "desync commit didn't apply the cache");
+    // ...and later commits show at once
+    wl_surface_attach(sc, make_buffer(&a, 16, 16, 0xff00ffff), 0, 0);
+    wl_surface_commit(sc);
+    CHECK(viewer_wait(&viewer, &a, frame_of(sc_id), 2000), "desynchronized commit not shown");
+
+    // 5. A buffer destroyed after attach: pending, then cached
+    wl_buffer *gone = make_buffer(&a, 16, 16, 0xff123456);
+    wl_surface_attach(sc, gone, 0, 0);
+    wl_buffer_destroy(gone);
+    wl_surface_commit(sc);
+    wl_subsurface_set_sync(sss);
+    gone = make_buffer(&a, 16, 16, 0xff654321);
+    wl_surface_attach(sc, gone, 0, 0);
+    wl_surface_commit(sc);
+    wl_buffer_destroy(gone);
+    wl_surface_commit(top);
+    CHECK(wl_display_roundtrip(a.dpy) >= 0, "the server dropped the app");
+    wl_subsurface_destroy(gss);
+    wl_subsurface_destroy(sss);
     app_close(&a);
 
-    // 4. Protocol errors
+    // 6. Protocol errors
     {
         App e;
         CHECK(app_open(&e), "connect");

@@ -25,9 +25,12 @@ void compositor_viewer_attached(struct xwm_state *state);
 
 // Pending/current double-buffer state for a wl_surface
 struct xwm_surface_pending {
-    wl_resource *buffer; // wl_buffer resource (nullptr = detach)
-    bool         has_buffer;
-    int32_t      attach_x, attach_y;
+    // wl_buffer resource (nullptr = detach, or the client destroyed it:
+    // buffer_destroy clears it).  Set with set_buffer in compositor.cpp.
+    wl_resource *buffer = nullptr;
+    wl_listener  buffer_destroy{};
+    bool         has_buffer = false;
+    int32_t      attach_x = 0, attach_y = 0;
     // wl_callback resources (wl_resource_get_link), each unlinked by its
     // destructor: all of them fire, and a callback destroyed first (client
     // teardown) is never destroyed twice.  Initialised in create_surface.
@@ -70,6 +73,10 @@ struct xwm_surface_data {
 
     xwm_surface_pending pending;
     xwm_surface_pending current;
+    // A synchronized sub-surface's commits accumulate here and are applied
+    // with its parent's state (wl_subsurface.set_sync).
+    xwm_surface_pending cached;
+    bool                has_cache = false;
 
     // Last committed pixel snapshot (ARGB8888/XRGB8888), tightly packed
     // (snapshot_width*4 bytes per row) and cropped to the window geometry.
