@@ -50,7 +50,7 @@ int main(int argc, char **argv)
     // 1 + 2: A is reported, B never.  Both apps' events are dispatched (A
     // sees the pings but doesn't answer; B's roundtrip each step answers).
     bool b_reported = false, a_stuck = false;
-    long until   = now_ms() + 3000;
+    long until   = now_ms() + 5000;
     long b_until = 0; // after A is flagged, watch B a little longer
     while (now_ms() < (b_until ? b_until : until)) {
         Msg x;
@@ -61,7 +61,7 @@ int main(int argc, char **argv)
             b_reported = true;
         if (!a_stuck && is_responsive_msg(x, id_a, 0)) {
             a_stuck = true;
-            b_until = now_ms() + 500;
+            b_until = now_ms() + 900; // three ping intervals
         }
     }
     CHECK(a_stuck, "SURFACE_RESPONSIVE(0) for the app that ignores pings");

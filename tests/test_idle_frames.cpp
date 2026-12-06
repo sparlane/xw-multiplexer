@@ -2,7 +2,7 @@
  * test_idle_frames: frame callbacks slow down while no viewer is attached,
  * and go back to 60Hz as soon as one connects.
  *
- * Run against a server with XWM_IDLE_FRAME_INTERVAL_MS=300 and no viewers.
+ * Run against a server with XWM_IDLE_FRAME_INTERVAL_MS=500 and no viewers.
  *
  *  1. No viewer: a chain of frame callbacks is paced at the idle interval.
  *  2. A viewer connects while a callback waits: it fires at once.
@@ -14,7 +14,7 @@
 #define TEST_NAME "test_idle_frames"
 #include "harness.hpp"
 
-static constexpr long IDLE_MS = 300;
+static constexpr long IDLE_MS = 500; // the server's XWM_IDLE_FRAME_INTERVAL_MS
 
 static bool fired = false;
 static void frame_done(void *, wl_callback *cb, uint32_t)
