@@ -86,7 +86,50 @@ struct xwm_subsurface_data {
     // set_position is applied when the parent's state is (its next commit)
     bool    position_pending = false;
     int32_t pending_x = 0, pending_y = 0;
+    // Synchronized mode (the default): the surface's commits are cached and
+    // applied with the parent's state.
+    bool sync = true;
 };
+
+// A slot's buffer reference, cleared if the client destroys the buffer
+// (attached but not yet applied, or a non-shm buffer still current).
+static void buffer_ref_destroyed(wl_listener *l, void *)
+{
+    xwm_surface_pending *p = wl_container_of(l, p, buffer_destroy);
+    wl_list_remove(&p->buffer_destroy.link);
+    wl_list_init(&p->buffer_destroy.link);
+    p->buffer = nullptr;
+}
+
+static void set_buffer(xwm_surface_pending &p, wl_resource *buffer)
+{
+    wl_list_remove(&p.buffer_destroy.link);
+    wl_list_init(&p.buffer_destroy.link);
+    p.buffer = buffer;
+    if (buffer) {
+        p.buffer_destroy.notify = buffer_ref_destroyed;
+        wl_resource_add_destroy_listener(buffer, &p.buffer_destroy);
+    }
+}
+
+static void pending_init(xwm_surface_pending &p)
+{
+    wl_list_init(&p.frame_callbacks);
+    wl_list_init(&p.presentation_feedback);
+    wl_list_init(&p.buffer_destroy.link);
+}
+
+// Whether a commit of this surface is cached: it is a sub-surface in
+// synchronized mode, or a desynchronized one with a synchronized ancestor.
+// A sub-surface whose parent is gone is inert, so not synchronized.
+static bool surface_synchronized(const xwm_surface_data *d)
+{
+    while (d && d->subsurface && d->subsurface->parent_res) {
+        if (d->subsurface->sync) return true;
+        d = surface_data_from_resource(d->subsurface->parent_res);
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------
 // wl_surface
@@ -96,8 +139,8 @@ static void surface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy
 
 static void surface_attach(wl_client *, wl_resource *res, wl_resource *buffer, int32_t x, int32_t y)
 {
-    auto *d               = (xwm_surface_data *)wl_resource_get_user_data(res);
-    d->pending.buffer     = buffer;
+    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    set_buffer(d->pending, buffer);
     d->pending.has_buffer = true;
     d->pending.attach_x   = x;
     d->pending.attach_y   = y;
@@ -249,45 +292,47 @@ static void release_held_buffer(xwm_surface_data *d)
     d->held_buffer = nullptr;
 }
 
-static void surface_commit(wl_client *, wl_resource *res)
+// Make `st` (the pending state, or a synchronized sub-surface's cache) the
+// surface's current state, and show it.
+static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
 {
-    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    wl_resource *res = d->self;
 
     // Feedback for content this commit replaces before it was shown is
     // discarded; this commit's waits for the next tick.
-    presentation_commit(&d->pending.presentation_feedback, &d->current.presentation_feedback,
-                        d->pending.has_buffer);
+    presentation_commit(&st.presentation_feedback, &d->current.presentation_feedback,
+                        st.has_buffer);
 
     // Release previous current buffer before overwriting
-    if (d->current.buffer && d->pending.has_buffer) { wl_buffer_send_release(d->current.buffer); }
+    if (d->current.buffer && st.has_buffer) { wl_buffer_send_release(d->current.buffer); }
 
     // Promote pending → current
-    if (d->pending.has_buffer) {
-        d->current.buffer     = d->pending.buffer;
-        d->current.attach_x   = d->pending.attach_x;
-        d->current.attach_y   = d->pending.attach_y;
+    if (st.has_buffer) {
+        set_buffer(d->current, st.buffer);
+        d->current.attach_x   = st.attach_x;
+        d->current.attach_y   = st.attach_y;
         d->current.has_buffer = true;
-        d->pending.has_buffer = false;
-        d->pending.buffer     = nullptr;
+        st.has_buffer         = false;
+        set_buffer(st, nullptr);
     }
-    d->current.damage          = std::move(d->pending.damage);
-    d->current.surface_damage  = std::move(d->pending.surface_damage);
-    d->current.damage_overflow = d->pending.damage_overflow;
-    d->pending.damage.clear();
-    d->pending.surface_damage.clear();
-    d->pending.damage_overflow  = false;
-    d->current.buffer_scale     = d->pending.buffer_scale;
-    d->current.buffer_transform = d->pending.buffer_transform;
-    if (d->pending.input_set) {
-        d->current.input_infinite = d->pending.input_infinite;
-        d->current.input_boxes    = std::move(d->pending.input_boxes);
-        d->pending.input_set      = false;
-        d->pending.input_boxes.clear();
+    d->current.damage          = std::move(st.damage);
+    d->current.surface_damage  = std::move(st.surface_damage);
+    d->current.damage_overflow = st.damage_overflow;
+    st.damage.clear();
+    st.surface_damage.clear();
+    st.damage_overflow          = false;
+    d->current.buffer_scale     = st.buffer_scale;
+    d->current.buffer_transform = st.buffer_transform;
+    if (st.input_set) {
+        d->current.input_infinite = st.input_infinite;
+        d->current.input_boxes    = std::move(st.input_boxes);
+        st.input_set              = false;
+        st.input_boxes.clear();
     }
 
     // This commit's frame callbacks join any not yet fired by the tick.
-    wl_list_insert_list(d->current.frame_callbacks.prev, &d->pending.frame_callbacks);
-    wl_list_init(&d->pending.frame_callbacks);
+    wl_list_insert_list(d->current.frame_callbacks.prev, &st.frame_callbacks);
+    wl_list_init(&st.frame_callbacks);
 
     // Read pixel snapshot from the committed buffer.  Only a newly attached
     // buffer changes the content; a commit without one (e.g. just to request
@@ -408,7 +453,7 @@ static void surface_commit(wl_client *, wl_resource *res)
             } else {
                 wl_buffer_send_release(d->current.buffer);
             }
-            d->current.buffer = nullptr;
+            set_buffer(d->current, nullptr);
         }
     }
 
@@ -482,6 +527,88 @@ static void surface_commit(wl_client *, wl_resource *res)
     }
 }
 
+// A commit while synchronized: the pending state is added to the cache, to
+// be applied with the parent's state.
+static void cache_pending(xwm_surface_data *d)
+{
+    auto &p = d->pending, &c = d->cached;
+    presentation_commit(&p.presentation_feedback, &c.presentation_feedback, p.has_buffer);
+    if (p.has_buffer) {
+        // A cached buffer replaced before it was shown goes back at once.
+        if (c.has_buffer && c.buffer && c.buffer != p.buffer) wl_buffer_send_release(c.buffer);
+        set_buffer(c, p.buffer);
+        c.has_buffer = true;
+        c.attach_x   = p.attach_x;
+        c.attach_y   = p.attach_y;
+        set_buffer(p, nullptr);
+        p.has_buffer = false;
+    }
+    // Damage adds up (in each list's own coordinate space).
+    auto add = [&c](std::vector<xwm_surface_pending::damage_rect> &to,
+                    std::vector<xwm_surface_pending::damage_rect> &from) {
+        if (to.size() + from.size() > XWM_MAX_DAMAGE_RECTS) {
+            c.damage_overflow = true;
+            to.clear();
+        } else if (!c.damage_overflow) {
+            to.insert(to.end(), from.begin(), from.end());
+        }
+        from.clear();
+    };
+    c.damage_overflow = c.damage_overflow || p.damage_overflow;
+    add(c.damage, p.damage);
+    add(c.surface_damage, p.surface_damage);
+    p.damage_overflow  = false;
+    c.buffer_scale     = p.buffer_scale;
+    c.buffer_transform = p.buffer_transform;
+    if (p.input_set) {
+        c.input_set      = true;
+        c.input_infinite = p.input_infinite;
+        c.input_boxes    = std::move(p.input_boxes);
+        p.input_set      = false;
+        p.input_boxes.clear();
+    }
+    wl_list_insert_list(c.frame_callbacks.prev, &p.frame_callbacks);
+    wl_list_init(&p.frame_callbacks);
+    d->has_cache = true;
+}
+
+// Apply a state, then the caches of synchronized sub-surfaces below it
+// (their state is applied with their parent's).  Iterative: a client can
+// nest sub-surfaces deeply.
+static void surface_apply_tree(xwm_surface_data *root, xwm_surface_pending &src)
+{
+    std::vector<std::pair<xwm_surface_data *, xwm_surface_pending *>> todo{{root, &src}};
+    while (!todo.empty()) {
+        auto [d, state] = todo.back();
+        todo.pop_back();
+        surface_apply(d, *state);
+        for (auto *sub : d->child_subsurfaces) {
+            auto *child = sub->surface_res ? surface_data_from_resource(sub->surface_res) : nullptr;
+            if (!child || !child->has_cache) continue;
+            child->has_cache = false;
+            todo.emplace_back(child, &child->cached);
+        }
+    }
+}
+
+static void surface_commit(wl_client *, wl_resource *res)
+{
+    auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
+    if (surface_synchronized(d)) {
+        cache_pending(d);
+        return;
+    }
+    // Desynchronized with a cache left from synchronized mode: the pending
+    // state is added to it and applied as a whole.
+    if (d->has_cache) {
+        cache_pending(d);
+        d->has_cache = false;
+        surface_apply_tree(d, d->cached);
+        return;
+    }
+    surface_apply_tree(d, d->pending);
+}
+
 static void surface_set_buffer_transform(wl_client *, wl_resource *res, int32_t transform)
 {
     auto *d                     = (xwm_surface_data *)wl_resource_get_user_data(res);
@@ -530,10 +657,11 @@ void surface_resource_destroy(wl_resource *res)
     }
     if (d->subsurface) d->subsurface->surface_res = nullptr;
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
-    destroy_frame_callbacks(&d->pending.frame_callbacks);
-    destroy_frame_callbacks(&d->current.frame_callbacks);
-    presentation_discard(&d->pending.presentation_feedback);
-    presentation_discard(&d->current.presentation_feedback);
+    for (auto *p : {&d->pending, &d->cached, &d->current}) {
+        destroy_frame_callbacks(&p->frame_callbacks);
+        presentation_discard(&p->presentation_feedback);
+        set_buffer(*p, nullptr);
+    }
     release_held_buffer(d);
 
     delete d;
@@ -604,10 +732,9 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
     d->id    = state->next_surface_id++;
     wl_list_insert(&state->surfaces, &d->link);
     state->surfaces_by_id[d->id] = d;
-    wl_list_init(&d->pending.frame_callbacks);
-    wl_list_init(&d->current.frame_callbacks);
-    wl_list_init(&d->pending.presentation_feedback);
-    wl_list_init(&d->current.presentation_feedback);
+    pending_init(d->pending);
+    pending_init(d->cached);
+    pending_init(d->current);
 
     uint32_t ver         = std::min((uint32_t)wl_resource_get_version(res), 5U);
     auto    *surface_res = wl_resource_create(client, &wl_surface_interface, ver, id);
@@ -648,8 +775,16 @@ static void subsurface_set_position(wl_client *, wl_resource *res, int32_t x, in
 
 static void subsurface_place_above(wl_client *, wl_resource *, wl_resource *) {}
 static void subsurface_place_below(wl_client *, wl_resource *, wl_resource *) {}
-static void subsurface_set_sync(wl_client *, wl_resource *) {}
-static void subsurface_set_desync(wl_client *, wl_resource *) {}
+static void subsurface_set_sync(wl_client *, wl_resource *res)
+{
+    ((xwm_subsurface_data *)wl_resource_get_user_data(res))->sync = true;
+}
+// Cached state stays until the surface's next commit (or its parent's, if
+// an ancestor is still synchronized).
+static void subsurface_set_desync(wl_client *, wl_resource *res)
+{
+    ((xwm_subsurface_data *)wl_resource_get_user_data(res))->sync = false;
+}
 
 // The surface loses its role: it is unmapped (viewers drop it) and can be
 // given a role again.
@@ -663,6 +798,12 @@ static void subsurface_resource_destroy(wl_resource *res)
         surf->role         = XWM_SURFACE_ROLE_NONE;
         surf->popup_parent = 0;
         surf->popup_x = surf->popup_y = 0;
+        // Its cached state is applied (frame callbacks fire, buffers go
+        // back); with no role nothing is shown.
+        if (surf->has_cache) {
+            surf->has_cache = false;
+            surface_apply_tree(surf, surf->cached);
+        }
     }
     if (auto *parent = d->parent_res ? surface_data_from_resource(d->parent_res) : nullptr) {
         auto &kids = parent->child_subsurfaces;
