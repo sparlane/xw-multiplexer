@@ -490,6 +490,11 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
     }
 
+    // Its viewport, before the frame it applies to
+    if (surf->snapshot_vp && v->version >= 16)
+        viewer_send(v, XWM_MSG_SURFACE_VIEWPORT, &surf->snapshot_viewport,
+                    sizeof(surf->snapshot_viewport));
+
     // Its sub-surfaces' stacking, if the app changed it
     if (v->version >= 15)
         if (auto stack = surface_stack_msg(surf)) viewer_enqueue(v, stack);
@@ -767,18 +772,13 @@ static void on_input_key(viewer_conn *v, const uint8_t *data, size_t size)
         seat_send_key(state, k.surface_id, k.time_ms, k.key, k.state);
 }
 
-// Window-geometry offset of a surface (pixels → wl_fixed).  The viewer
-// renders the cropped snapshot, so pointer coords arriving here are relative
-// to the cropped origin; add wgeom_x/y to get the position in the original
-// client surface coordinate space.
-static void geom_offset(xwm_state *state, uint32_t surface_id, wl_fixed_t *ox, wl_fixed_t *oy)
+// Pointer coordinates from a viewer are in its image of the surface (the
+// snapshot cropped to the window geometry, or a viewport's part of it):
+// convert them to the app's surface coordinates.
+static void to_surface(viewer_conn *v, uint32_t surface_id, wl_fixed_t *x, wl_fixed_t *y)
 {
-    *ox = *oy           = 0;
-    xwm_surface_data *s = compositor_surface(state, surface_id);
-    if (s && s->wgeom_w > 0) {
-        *ox = wl_fixed_from_int(s->wgeom_x);
-        *oy = wl_fixed_from_int(s->wgeom_y);
-    }
+    if (xwm_surface_data *s = compositor_surface(v->sess->state, surface_id))
+        surface_from_image(s, v->version >= 16, x, y);
 }
 
 static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
@@ -813,29 +813,27 @@ static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
         // The switch dropped pointer focus: enter where this viewer's
         // pointer is before the button/scroll goes there.
         if (v->ptr_inside && v->ptr_surface == p.surface_id) {
-            wl_fixed_t ox, oy;
-            geom_offset(state, v->ptr_surface, &ox, &oy);
-            seat_send_pointer_enter(state, v->ptr_surface, v->ptr_x + ox, v->ptr_y + oy);
+            wl_fixed_t x = v->ptr_x, y = v->ptr_y;
+            to_surface(v, v->ptr_surface, &x, &y);
+            seat_send_pointer_enter(state, v->ptr_surface, x, y);
         }
     }
 
     // Only forward events from the current primary viewer.
     if (!v->is_primary) return;
 
-    wl_fixed_t geom_ox, geom_oy;
-    geom_offset(state, p.surface_id, &geom_ox, &geom_oy);
+    wl_fixed_t px = (wl_fixed_t)p.x, py = (wl_fixed_t)p.y;
+    to_surface(v, p.surface_id, &px, &py);
 
     switch (type) {
     case XWM_PTR_ENTER:
-        seat_send_pointer_enter(state, p.surface_id, (wl_fixed_t)p.x + geom_ox,
-                                (wl_fixed_t)p.y + geom_oy);
+        seat_send_pointer_enter(state, p.surface_id, px, py);
         break;
     case XWM_PTR_LEAVE:
         seat_send_pointer_leave(state, p.surface_id);
         break;
     case XWM_PTR_MOTION:
-        seat_send_pointer_motion(state, p.surface_id, p.time_ms, (wl_fixed_t)p.x + geom_ox,
-                                 (wl_fixed_t)p.y + geom_oy);
+        seat_send_pointer_motion(state, p.surface_id, p.time_ms, px, py);
         break;
     case XWM_PTR_BUTTON:
         XWM_LOG_DEBUG << "session: PTR_BUTTON surface_id=" << p.surface_id
@@ -1340,6 +1338,18 @@ static void send_stack(xwm_session *sess, const xwm_surface_data *surf, viewer_c
     for (size_t i = 0; i < sess->viewers.size(); ++i) {
         viewer_conn *v = sess->viewers[i];
         if ((!only || v == only) && viewer_live(v) && v->version >= 15) viewer_enqueue(v, buf);
+    }
+}
+
+void session_surface_viewport(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    auto buf = build_msg(XWM_MSG_SURFACE_VIEWPORT, &surf->snapshot_viewport,
+                         sizeof(surf->snapshot_viewport));
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 16) viewer_enqueue(v, buf);
     }
 }
 

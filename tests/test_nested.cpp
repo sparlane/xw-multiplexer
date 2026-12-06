@@ -23,6 +23,9 @@
  *  7. Clipboard outside → app: a selection set by the outer viewer is
  *     offered to the app, and receiving it returns the viewer's data.
  *     The primary selection does the same, both ways.
+ *  7c. A window with a wp_viewport (a 64x48 buffer shown at 32x24, cropped
+ *     to its window geometry) is shown by xw-view with the outer server's
+ *     wp_viewport, and a pointer enter reaches the app in its coordinates.
  *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
@@ -36,6 +39,7 @@
 #include "../common/frame_codec.hpp"
 #include "../cursor-shape-v1-client.h"
 #include "../primary-selection-unstable-v1-client.h"
+#include "../viewporter-client.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -210,6 +214,7 @@ struct Outer {
     std::string                               psel_data;
     std::vector<std::string>                  psel_fetches; // PSEL_FETCH mimes
     std::map<uint32_t, std::vector<uint32_t>> stacks;       // SURFACE_STACK by parent
+    std::map<uint32_t, xwm_surface_viewport>  viewports;
 };
 static Outer out;
 static App   app;
@@ -291,6 +296,11 @@ static void handle(const Msg &m)
         out.fetches.emplace_back(r.mime);
         break;
     }
+    case XWM_MSG_SURFACE_VIEWPORT: {
+        auto v                      = payload<xwm_surface_viewport>(m);
+        out.viewports[v.surface_id] = v;
+        break;
+    }
     case XWM_MSG_SURFACE_STACK: {
         auto h = payload<xwm_surface_stack>(m);
         if (m.data.size() < sizeof(h) + (size_t)h.count * 4) break;
@@ -320,11 +330,14 @@ static void handle(const Msg &m)
 
 static wp_cursor_shape_manager_v1              *shape_mgr = nullptr;
 static zwp_primary_selection_device_manager_v1 *psel_mgr  = nullptr;
+static wp_viewporter                           *vporter   = nullptr;
 static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface, uint32_t)
 {
     if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name))
         shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
             r, name, &wp_cursor_shape_manager_v1_interface, 1);
+    else if (!strcmp(iface, wp_viewporter_interface.name))
+        vporter = (wp_viewporter *)wl_registry_bind(r, name, &wp_viewporter_interface, 1);
     else if (!strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name))
         psel_mgr = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
             r, name, &zwp_primary_selection_device_manager_v1_interface, 1);
@@ -805,6 +818,49 @@ int main(int argc, char **argv)
             CHECK(answered, "the outer viewer was never asked for its primary selection");
             CHECK(got == OUT_PRIMARY, "the app got primary \"%s\"", got.c_str());
         }
+    }
+
+    // 7c. A viewport: 64x48 shown at 32x24, geometry (2,2 28x20)
+    CHECK(vporter, "no wp_viewporter");
+    if (vporter) {
+        Toplevel t2;
+        t2.surf = wl_compositor_create_surface(app.comp);
+        t2.xs   = xdg_wm_base_get_xdg_surface(app.wm, t2.surf);
+        t2.tl   = xdg_surface_get_toplevel(t2.xs);
+        xdg_surface_add_listener(t2.xs, &harness_xs_listener, &t2);
+        xdg_toplevel_set_title(t2.tl, "nested-viewport");
+        wl_surface_commit(t2.surf);
+        wl_display_roundtrip(app.dpy);
+        wp_viewport *vp = wp_viewporter_get_viewport(vporter, t2.surf);
+        wp_viewport_set_destination(vp, 32, 24);
+        xdg_surface_set_window_geometry(t2.xs, 2, 2, 28, 20);
+        wl_surface_attach(t2.surf, make_buffer(&app, 64, 48, 0xff8040c0), 0, 0);
+        wl_surface_commit(t2.surf);
+        uint32_t w2 = 0;
+        CHECK(pump_until(
+                  [&] {
+                      w2 = window_id("nested-viewport");
+                      if (!w2 || !out.viewports.count(w2) || !out.fbs.count(w2)) return false;
+                      const auto &v = out.viewports[w2];
+                      return out.fbs[w2].width == 64 && v.dst_w == 28 && v.dst_h == 20 &&
+                             v.src_x == wl_fixed_from_int(4) && v.src_y == wl_fixed_from_int(4) &&
+                             v.src_w == wl_fixed_from_int(56) && v.src_h == wl_fixed_from_int(40);
+                  },
+                  5000),
+              "the viewport window isn't shown with the outer server's viewport (window %u)", w2);
+        if (w2) {
+            in.ev.clear();
+            send_ptr(w2, XWM_PTR_ENTER, 10, 12);
+            CHECK(pump_until([] { return has_event("enter 12 14"); }, 3000),
+                  "pointer events on the viewport window [%s] (want enter 12 14)",
+                  joined(in.ev).c_str());
+        }
+        wp_viewport_destroy(vp);
+        xdg_toplevel_destroy(t2.tl);
+        xdg_surface_destroy(t2.xs);
+        wl_surface_destroy(t2.surf);
+        CHECK(pump_until([&] { return !out.surfaces.count(w2); }, 3000),
+              "the viewport window didn't go away");
     }
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");
