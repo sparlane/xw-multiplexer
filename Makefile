@@ -71,6 +71,7 @@ VIEWER_SRCS := $(COMMON_SRCS) \
                viewer/display.cpp \
                viewer/display_popup.cpp \
                viewer/display_clipboard.cpp \
+               viewer/shm_buffers.cpp \
                viewer/input.cpp \
                viewer/picker.cpp
 

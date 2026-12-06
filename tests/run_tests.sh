@@ -109,7 +109,7 @@ check test_scroll $?
 # server playing the real compositor, whose viewer is the test.
 osock=xwm-$label-outer-$$
 ovsock=$XDG_RUNTIME_DIR/xwm-$osock.viewer.sock
-"$server" --no-run --socket "$osock" >/dev/null &
+XWM_HOLD_BUFFERS=1 "$server" --no-run --socket "$osock" >/dev/null &
 opid=$!
 i=0
 while [ ! -S "$ovsock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done

@@ -54,11 +54,9 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
     xdg_surface_ack_configure(surf, serial);
 
     // After vs_show() re-creates the xdg_toplevel, reattach the last frame
-    if (vs->needs_reattach && vs->buffer && vs->shm_data) {
+    if (vs->needs_reattach) {
         vs->needs_reattach = false;
-        wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
-        wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
-        wl_surface_commit(vs->wl_surf);
+        if (vs->impl) display_redraw_surface(vs->impl, vs->id);
     }
 }
 static const struct xdg_surface_listener xdg_surf_listener = {
@@ -300,51 +298,6 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 // ---------------------------------------------------------------------------
-// SHM buffer helpers
-// ---------------------------------------------------------------------------
-static bool vs_alloc_shm(ViewerDisplayImpl *impl, ViewerSurface *vs, uint32_t w, uint32_t h)
-{
-    if (vs->shm_pool) {
-        wl_shm_pool_destroy(vs->shm_pool);
-        vs->shm_pool = nullptr;
-    }
-    if (vs->buffer) {
-        wl_buffer_destroy(vs->buffer);
-        vs->buffer = nullptr;
-    }
-    if (vs->shm_data) {
-        munmap(vs->shm_data, vs->shm_size);
-        vs->shm_data = nullptr;
-    }
-    if (vs->shm_fd >= 0) {
-        close(vs->shm_fd);
-        vs->shm_fd = -1;
-    }
-
-    if (w > MAX_SURFACE_DIMENSION || h > MAX_SURFACE_DIMENSION) {
-        fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", w, h);
-        return false;
-    }
-    vs->shm_size = (size_t)w * h * 4;
-    vs->shm_fd   = memfd_create("xwm-viewer-buf", MFD_CLOEXEC);
-    if (vs->shm_fd < 0) return false;
-    if (ftruncate(vs->shm_fd, (off_t)vs->shm_size) < 0) return false;
-
-    vs->shm_data = mmap(nullptr, vs->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, vs->shm_fd, 0);
-    if (vs->shm_data == MAP_FAILED) {
-        vs->shm_data = nullptr;
-        return false;
-    }
-
-    vs->shm_pool = wl_shm_create_pool(impl->shm, vs->shm_fd, (int32_t)vs->shm_size);
-    vs->buffer   = wl_shm_pool_create_buffer(vs->shm_pool, 0, (int32_t)w, (int32_t)h,
-                                             (int32_t)(w * 4), WL_SHM_FORMAT_ARGB8888);
-    vs->width    = w;
-    vs->height   = h;
-    return true;
-}
-
-// ---------------------------------------------------------------------------
 // Window filtering helpers
 // ---------------------------------------------------------------------------
 static bool filter_pattern_matches(const std::string &pattern, const std::string &title,
@@ -372,12 +325,17 @@ static bool pending_should_show(ViewerDisplayImpl *impl, const PendingSurface &p
 // ---------------------------------------------------------------------------
 // Create a viewer window for a new surface
 // ---------------------------------------------------------------------------
+static void vs_destroy(ViewerSurface *vs);
+
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn)
 {
     auto *vs               = new ViewerSurface{};
     vs->id                 = sn.surface_id;
     vs->format             = sn.format;
-    vs->shm_fd             = -1;
+    vs->bufs.impl          = impl;
+    vs->bufs.id            = sn.surface_id;
+    vs->width              = sn.width;
+    vs->height             = sn.height;
     vs->configured         = false;
     vs->impl               = impl;
     vs->has_pending_config = false;
@@ -395,9 +353,9 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
     wl_surface_commit(vs->wl_surf);
     wl_display_roundtrip(impl->display); // wait for configure
 
-    if (!vs_alloc_shm(impl, vs, sn.width, sn.height)) {
-        std::cerr << "xw-view: shm alloc failed\n";
-        delete vs;
+    if (sn.width > MAX_SURFACE_DIMENSION || sn.height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", sn.width, sn.height);
+        vs_destroy(vs);
         return nullptr;
     }
 
@@ -409,10 +367,7 @@ static void vs_destroy(ViewerSurface *vs)
 {
     vs->on_outputs.clear();
     if (vs->impl) reselect_output(vs->impl);
-    if (vs->buffer) wl_buffer_destroy(vs->buffer);
-    if (vs->shm_pool) wl_shm_pool_destroy(vs->shm_pool);
-    if (vs->shm_data) munmap(vs->shm_data, vs->shm_size);
-    if (vs->shm_fd >= 0) close(vs->shm_fd);
+    shm_clear(vs->bufs);
     if (vs->toplevel) xdg_toplevel_destroy(vs->toplevel);
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
     if (vs->wl_surf) wl_surface_destroy(vs->wl_surf);
@@ -452,19 +407,11 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
         fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit\n", fr.width, fr.height);
         return;
     }
-    size_t pixel_bytes = (size_t)fr.width * fr.height * 4;
-
-    if (vs->hidden) {
-        // Track dimensions but don't touch the Wayland objects
-        vs->width  = fr.width;
-        vs->height = fr.height;
-        return;
-    }
-
-    bool resized = fr.width != vs->width || fr.height != vs->height;
-    if (resized) {
-        if (!vs_alloc_shm(impl, vs, fr.width, fr.height)) return;
-    }
+    static const std::vector<xwm_rect> everything;
+    vs->width  = fr.width;
+    vs->height = fr.height;
+    shm_note_damage(vs->bufs, fr.width, fr.height, rects ? *rects : everything);
+    if (vs->hidden) return; // vs_show draws it from the framebuffer
 
     // Show scale-N content at its logical size.  A buffer that isn't a
     // multiple of the scale would be a protocol error, so fall back to 1.
@@ -473,24 +420,30 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
     if (scale != vs->buffer_scale) {
         wl_surface_set_buffer_scale(vs->wl_surf, (int32_t)scale);
         vs->buffer_scale = scale;
-        resized          = true; // logical size changed: redraw everything
+        shm_note_damage(vs->bufs, fr.width, fr.height, everything); // logical size changed
     }
+    if (vs->needs_reattach) return; // waiting for the configure after vs_show
+    // No free buffer: drawn from the framebuffer when one is released.
+    if (shm_draw(vs->bufs, vs->wl_surf, pixels)) wl_surface_commit(vs->wl_surf);
+    wl_display_flush(impl->display);
+}
 
-    wl_surface_attach(vs->wl_surf, vs->buffer, 0, 0);
-    if (!resized && rects && !rects->empty() && pixel_bytes <= vs->shm_size) {
-        const size_t stride = (size_t)fr.width * 4;
-        for (const auto &r : *rects) {
-            for (uint32_t y = r.y; y < (uint32_t)r.y + r.h; ++y) {
-                const size_t off = y * stride + (size_t)r.x * 4;
-                memcpy((uint8_t *)vs->shm_data + off, pixels + off, (size_t)r.w * 4);
-            }
-            wl_surface_damage_buffer(vs->wl_surf, r.x, r.y, r.w, r.h);
-        }
-    } else {
-        memcpy(vs->shm_data, pixels, std::min(pixel_bytes, vs->shm_size));
-        wl_surface_damage_buffer(vs->wl_surf, 0, 0, (int32_t)vs->width, (int32_t)vs->height);
+void display_redraw_surface(ViewerDisplayImpl *impl, uint32_t id)
+{
+    auto fb = impl->framebuffers.find(id);
+    if (fb == impl->framebuffers.end() || fb->second.pixels.empty()) return;
+    const xwm_framebuffer &f = fb->second;
+    if (auto it = impl->surfaces.find(id); it != impl->surfaces.end()) {
+        ViewerSurface *vs = it->second;
+        if (vs->hidden || vs->needs_reattach) return;
+        if (vs->bufs.width != f.width || vs->bufs.height != f.height) return;
+        if (shm_draw(vs->bufs, vs->wl_surf, f.pixels.data())) wl_surface_commit(vs->wl_surf);
+    } else if (auto pit = impl->popups.find(id); pit != impl->popups.end()) {
+        ViewerPopup &pop = pit->second;
+        if (!pop.wl_surf || (pop.real && !pop.configured)) return;
+        if (pop.bufs.width != f.width || pop.bufs.height != f.height) return;
+        if (shm_draw(pop.bufs, pop.wl_surf, f.pixels.data())) wl_surface_commit(pop.wl_surf);
     }
-    wl_surface_commit(vs->wl_surf);
     wl_display_flush(impl->display);
 }
 
@@ -563,17 +516,13 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (!vs->hidden) return;
     vs->hidden = false;
 
-    // Ensure SHM buffer matches the latest known dimensions
-    if (vs->width > 0 && vs->height > 0) {
-        size_t needed = (size_t)vs->width * vs->height * 4;
-        if (needed != vs->shm_size || !vs->shm_data) vs_alloc_shm(impl, vs, vs->width, vs->height);
-    }
-    // Restore the surface's current pixels (and their buffer scale, which
-    // may have changed while hidden) into the SHM buffer
+    // The configure after the new role draws the surface's current pixels
+    // (display_redraw_surface), with their buffer scale, which may have
+    // changed while hidden.
     auto fb_it = impl->framebuffers.find(vs->id);
-    if (fb_it != impl->framebuffers.end() && vs->shm_data) {
+    if (fb_it != impl->framebuffers.end()) {
         const auto &fb = fb_it->second;
-        memcpy(vs->shm_data, fb.pixels.data(), std::min(fb.pixels.size(), vs->shm_size));
+        shm_note_damage(vs->bufs, fb.width, fb.height, {});
         uint32_t scale = fb.scale;
         if (scale < 1 || fb.width % scale || fb.height % scale) scale = 1;
         if (scale != vs->buffer_scale) {
@@ -786,7 +735,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             pop.y                        = sn->popup_y;
             pop.width                    = sn->width;
             pop.height                   = sn->height;
-            impl->popups[sn->surface_id] = pop;
+            impl->popups[sn->surface_id] = std::move(pop);
             XWM_LOG_DEBUG << "xw-view: new popup id=" << sn->surface_id
                           << " parent=" << sn->parent_id << " at " << sn->popup_x << ","
                           << sn->popup_y << "\n";
@@ -981,7 +930,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto pop_it = impl->popups.find(fr->surface_id);
         if (pop_it != impl->popups.end()) {
             popup_render_frame(impl, pop_it->second, fr->width, fr->height, fr->buffer_scale,
-                               pixels);
+                               pixels, &rects);
             break;
         }
 
