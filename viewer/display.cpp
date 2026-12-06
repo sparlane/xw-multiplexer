@@ -897,6 +897,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             impl->wl_to_xwm_id.erase(it->second->wl_surf);
             vs_destroy(it->second);
             impl->surfaces.erase(it);
+            wl_display_flush(impl->display); // else the window stays until the next flush
             picker_refresh(impl->picker);
         }
         break;
