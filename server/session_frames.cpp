@@ -347,6 +347,12 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
             if (!v->dead) viewer_forget_surface(v, surf->id);
         viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_NEW, &sn, sizeof(sn)));
 
+        if (!surf->title.empty()) {
+            xwm_surface_title st{};
+            st.surface_id = sn.surface_id;
+            strncpy(st.title, surf->title.c_str(), sizeof(st.title) - 1);
+            viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_TITLE, &st, sizeof(st)));
+        }
         if (!surf->app_id.empty()) {
             xwm_surface_app_id sa{};
             sa.surface_id = sn.surface_id;
