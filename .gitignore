@@ -1,8 +1,8 @@
 xw-server
 xw-view
 *.o
-xdg-shell-server.*
-xdg-shell-client.*
+*-server.[ch]
+*-client.[ch]
 tests/test_client
 tests/test_viewer_connect
 tests/test_input
@@ -37,6 +37,7 @@ tests/test_idle_frames
 tests/test_version
 tests/test_scroll
 tests/test_nested
+tests/test_presentation
 fuzz/fuzz_frame_codec
 fuzz/fuzz_viewer_msgs
 fuzz/crash-*

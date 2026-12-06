@@ -1,6 +1,7 @@
 #include "state.hpp"
 #include "../common/log.hpp"
 #include "compositor.hpp"
+#include "presentation.hpp"
 #include "output.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
@@ -68,6 +69,7 @@ int main(int argc, char *argv[])
 
     // Core globals
     compositor_global_create(state);
+    presentation_global_create(state);
     wl_display_init_shm(display);
     wl_display_add_shm_format(display, WL_SHM_FORMAT_ARGB8888);
     wl_display_add_shm_format(display, WL_SHM_FORMAT_XRGB8888);

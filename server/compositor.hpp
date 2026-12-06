@@ -32,6 +32,8 @@ struct xwm_surface_pending {
     // destructor: all of them fire, and a callback destroyed first (client
     // teardown) is never destroyed twice.  Initialised in create_surface.
     struct wl_list frame_callbacks;
+    // wp_presentation_feedback resources, the same way (presentation.cpp).
+    struct wl_list presentation_feedback;
     // Damage accumulated since the last commit, kept in the coordinate space
     // the client used: wl_surface.damage (surface) or .damage_buffer (buffer).
     struct damage_rect {

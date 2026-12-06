@@ -1,4 +1,5 @@
 #include "compositor.hpp"
+#include "presentation.hpp"
 #include "../common/log.hpp"
 #include "state.hpp"
 #include "session.hpp"
@@ -252,6 +253,11 @@ static void surface_commit(wl_client *, wl_resource *res)
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
 
+    // Feedback for content this commit replaces before it was shown is
+    // discarded; this commit's waits for the next tick.
+    presentation_commit(&d->pending.presentation_feedback, &d->current.presentation_feedback,
+                        d->pending.has_buffer);
+
     // Release previous current buffer before overwriting
     if (d->current.buffer && d->pending.has_buffer) { wl_buffer_send_release(d->current.buffer); }
 
@@ -472,6 +478,7 @@ static void surface_commit(wl_client *, wl_resource *res)
         clock_gettime(CLOCK_MONOTONIC, &ts);
         fire_frame_callbacks(&d->current.frame_callbacks,
                              (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u));
+        presentation_present(&d->current.presentation_feedback, ts, 0, 0);
     }
 }
 
@@ -525,6 +532,8 @@ void surface_resource_destroy(wl_resource *res)
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
     destroy_frame_callbacks(&d->pending.frame_callbacks);
     destroy_frame_callbacks(&d->current.frame_callbacks);
+    presentation_discard(&d->pending.presentation_feedback);
+    presentation_discard(&d->current.presentation_feedback);
     release_held_buffer(d);
 
     delete d;
@@ -597,6 +606,8 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
     state->surfaces_by_id[d->id] = d;
     wl_list_init(&d->pending.frame_callbacks);
     wl_list_init(&d->current.frame_callbacks);
+    wl_list_init(&d->pending.presentation_feedback);
+    wl_list_init(&d->current.presentation_feedback);
 
     uint32_t ver         = std::min((uint32_t)wl_resource_get_version(res), 5U);
     auto    *surface_res = wl_resource_create(client, &wl_surface_interface, ver, id);
@@ -782,9 +793,17 @@ void compositor_tick(struct xwm_state *state)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint32_t ms = (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 
+    // Content committed since the last tick counts as presented now; the
+    // refresh period is only fixed at 60Hz (not while idle-throttled).
+    const uint64_t seq        = ++state->frame_seq;
+    const uint32_t refresh_ns = state->frame_timer_idle ? 0 : 1000000000u / 60;
+
     xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link)
+    {
         fire_frame_callbacks(&surf->current.frame_callbacks, ms);
+        presentation_present(&surf->current.presentation_feedback, ts, refresh_ns, seq);
+    }
 }
 
 static constexpr int FRAME_INTERVAL_MS = 16; // ~60Hz
