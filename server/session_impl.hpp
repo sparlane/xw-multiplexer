@@ -138,6 +138,7 @@ static inline bool viewer_live(const viewer_conn *v) { return !v->dead && v->att
 // away as soon as no viewer queue still holds that frame.
 struct frame_cache {
     uint64_t                                  snapshot_gen = 0;
+    bool                                      zstd         = false; // its encoding
     std::vector<xwm_rect>                     rects;
     std::weak_ptr<const std::vector<uint8_t>> buf;
 };
@@ -158,7 +159,8 @@ struct xwm_session {
     xwm_state                  *state;
     std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
 
-    xwm_encode_options                        frame_opts;
+    xwm_encode_options                        frame_opts;  // .zstd is chosen per viewer
+    bool                                      zstd = true; // for viewers at protocol 12+
     std::unordered_map<uint32_t, frame_cache> frame_cache_by_surface;
 
     // Compression worker (null: disabled, big updates go raw)

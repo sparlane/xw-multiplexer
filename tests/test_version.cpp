@@ -11,6 +11,8 @@
  *  5. xwm_agree_version picks the lower newest version, or none.
  *  6. Before ATTACH_ACK a viewer gets nothing but HELLO (no session state,
  *     no frames) and its input is ignored; the state follows its ACK.
+ *  7. FRAMEs are zstd-compressed for a viewer at version 12, zlib for one
+ *     at 11.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_version <viewer-socket-path>
  */
@@ -126,6 +128,26 @@ int main(int argc, char **argv)
     viewer_send(&early, XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
     CHECK(viewer_wait_type(&early, &a, XWM_MSG_SURFACE_NEW, 2000), "SURFACE_NEW after ATTACH_ACK");
     viewer_close(&early);
+
+    // 7. Compression by version
+    Viewer         v11, v12;
+    xwm_attach_ack ack11{11}, ack12{12};
+    CHECK(open_raw(&v11, path, nullptr) && open_raw(&v12, path, nullptr), "HELLO for 11 and 12");
+    viewer_send(&v11, XWM_MSG_ATTACH_ACK, &ack11, sizeof(ack11));
+    viewer_send(&v12, XWM_MSG_ATTACH_ACK, &ack12, sizeof(ack12));
+    wl_display_roundtrip(a.dpy);
+    wl_surface_attach(t.surf, make_buffer(&a, 32, 32, 0xff123456), 0, 0);
+    wl_surface_damage(t.surf, 0, 0, 32, 32);
+    wl_surface_commit(t.surf);
+    Msg f11, f12;
+    CHECK(viewer_wait_type(&v11, &a, XWM_MSG_FRAME, 2000, &f11), "v11: no FRAME");
+    CHECK(viewer_wait_type(&v12, &a, XWM_MSG_FRAME, 2000, &f12), "v12: no FRAME");
+    CHECK(payload<xwm_frame>(f11).encoding == XWM_ENC_ZLIB, "v11 got encoding %u, want ZLIB",
+          payload<xwm_frame>(f11).encoding);
+    CHECK(payload<xwm_frame>(f12).encoding == XWM_ENC_ZSTD, "v12 got encoding %u, want ZSTD",
+          payload<xwm_frame>(f12).encoding);
+    viewer_close(&v11);
+    viewer_close(&v12);
     app_close(&a);
 
     // 5.

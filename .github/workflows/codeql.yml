@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libwayland-dev libwayland-bin wayland-protocols \
-            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev
+            libxkbcommon-dev libpixman-1-dev zlib1g-dev libzstd-dev libgtk-4-dev
 
       - uses: github/codeql-action/init@v4
         with:

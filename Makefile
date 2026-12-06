@@ -1,5 +1,5 @@
-PC_FILES        := wayland-server xkbcommon pixman-1 zlib
-PC_FILES_VIEWER := wayland-client zlib gtk4
+PC_FILES        := wayland-server xkbcommon pixman-1 zlib libzstd
+PC_FILES_VIEWER := wayland-client zlib libzstd gtk4
 
 # `make` with no target builds the binaries; otherwise the first rule (a
 # generated xdg-shell file) would be the default.
@@ -213,13 +213,13 @@ tests/xdg-shell-client.o: $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) -c $(GEN_CLIENT_C) -o $@
 
 tests/test_frame_codec: tests/test_frame_codec.cpp common/frame_codec.cpp common/frame_codec.hpp common/wire.hpp
-	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -I. tests/test_frame_codec.cpp common/frame_codec.cpp -o $@ -lz
+	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -I. tests/test_frame_codec.cpp common/frame_codec.cpp -o $@ -lz -lzstd
 
 tests/test_frame_damage: tests/test_frame_damage.cpp common/frame_codec.cpp common/frame_codec.hpp common/wire.hpp tests/xdg-shell-client.o
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_frame_damage.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_frame_damage.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
 
 tests/test_primary_env: tests/test_primary_env.cpp common/frame_codec.cpp common/frame_codec.hpp common/wire.hpp tests/xdg-shell-client.o
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon) tests/test_primary_env.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) $(shell pkg-config --libs xkbcommon) -lz
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon) tests/test_primary_env.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) $(shell pkg-config --libs xkbcommon) -lz -lzstd
 
 tests/test_positioner: tests/test_positioner.cpp server/positioner.cpp server/positioner.hpp $(GEN_SERVER_H)
 	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all -I. tests/test_positioner.cpp server/positioner.cpp -o $@
@@ -255,7 +255,7 @@ tests/test_scroll: tests/test_scroll.cpp tests/harness.hpp common/wire.hpp tests
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_scroll.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT)
 
 tests/test_nested: tests/test_nested.cpp tests/harness.hpp common/wire.hpp common/frame_codec.cpp common/frame_codec.hpp tests/xdg-shell-client.o
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
 
 tests/test_hostile_client: tests/test_hostile_client.cpp
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_hostile_client.cpp -o $@ $(LIBS_CLIENT)
@@ -372,7 +372,7 @@ common/%.fuzz.o: common/%.cpp $(FLAGS_STAMP)
 	$(CLANG_CC) $(CFLAGS) $(FUZZ_EXTRA) -fsanitize=fuzzer-no-link -I. -c $< -o $@
 
 fuzz/fuzz_frame_codec: fuzz/fuzz_frame_codec.cpp common/frame_codec.fuzz.o
-	$(CLANG_CXX) $(CXXFLAGS) $(FUZZ_EXTRA) -fsanitize=fuzzer -I. $(filter %.cpp %.o,$^) -o $@ -lz
+	$(CLANG_CXX) $(CXXFLAGS) $(FUZZ_EXTRA) -fsanitize=fuzzer -I. $(filter %.cpp %.o,$^) -o $@ -lz -lzstd
 fuzz/fuzz_viewer_msgs: fuzz/fuzz_viewer_msgs.cpp $(FUZZ_SERVER_OBJS) $(GEN_SERVER_H)
 	$(CLANG_CXX) $(CXXFLAGS) $(FUZZ_EXTRA) -fsanitize=fuzzer -I. \
 	  fuzz/fuzz_viewer_msgs.cpp $(FUZZ_SERVER_OBJS) -o $@ $(LIBS)

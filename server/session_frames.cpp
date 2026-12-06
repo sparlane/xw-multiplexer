@@ -118,9 +118,14 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
     vs.scale  = sc;
     pixman_region32_clear(&vs.dirty);
 
+    // zstd for viewers that know it (protocol 12), else zlib.
+    xwm_encode_options opts = v->sess->frame_opts;
+    opts.zstd               = v->sess->zstd && v->version >= 12;
+
     // Another viewer may already have needed exactly this update.
     frame_cache &cache = v->sess->frame_cache_by_surface[surface_id];
-    if (cache.snapshot_gen == surf->snapshot_gen && cache.rects.size() == rects.size() &&
+    if (cache.snapshot_gen == surf->snapshot_gen && cache.zstd == opts.zstd &&
+        cache.rects.size() == rects.size() &&
         (rects.empty() ||
          memcmp(cache.rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0)) {
         if (auto shared = cache.buf.lock()) return shared;
@@ -136,7 +141,7 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
     if (sess->worker && sess->frame_opts.compress && raw > sess->frame_opts.compress_max_bytes) {
         for (const auto &j : sess->jobs_in_flight) {
             if (j->surface_id == surface_id && j->snapshot_gen == surf->snapshot_gen &&
-                j->rects.size() == rects.size() &&
+                j->opts.zstd == opts.zstd && j->rects.size() == rects.size() &&
                 (rects.empty() ||
                  memcmp(j->rects.data(), rects.data(), rects.size() * sizeof(xwm_rect)) == 0)) {
                 j->waiters.push_back(v->id);
@@ -153,7 +158,7 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
         j->snapshot_gen            = surf->snapshot_gen;
         j->pixels                  = surf->snapshot; // a copy: the snapshot may change meanwhile
         j->rects                   = rects;
-        j->opts                    = sess->frame_opts;
+        j->opts                    = opts;
         j->opts.compress_max_bytes = SIZE_MAX;
         j->waiters.push_back(v->id);
         sess->jobs_in_flight.push_back(j);
@@ -168,7 +173,7 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
 
     auto msg = std::make_shared<std::vector<uint8_t>>();
     xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, sc, surf->snapshot.data(),
-                     rects, v->sess->frame_opts);
+                     rects, opts);
     const size_t payload = msg->size() - sizeof(xwm_msg_header);
     if (payload > UINT32_MAX) {
         fprintf(stderr, "session: FRAME of %zu bytes exceeds wire limit, dropped\n", payload);
@@ -179,6 +184,7 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
     memcpy(msg->data(), &hdr, sizeof(hdr));
 
     cache.snapshot_gen = surf->snapshot_gen;
+    cache.zstd         = opts.zstd;
     cache.rects        = std::move(rects);
     cache.buf          = msg;
     return msg;
@@ -246,6 +252,7 @@ static int on_frame_worker_done(int fd, uint32_t, void *data)
             frame_cache &cache = sess->frame_cache_by_surface[j->surface_id];
             if (cache.snapshot_gen <= j->snapshot_gen) {
                 cache.snapshot_gen = j->snapshot_gen;
+                cache.zstd         = j->opts.zstd;
                 cache.rects        = j->rects;
                 cache.buf          = j->msg;
             }
