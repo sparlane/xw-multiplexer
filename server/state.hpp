@@ -3,6 +3,7 @@
 #include <wayland-server.h>
 #include <stdint.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct xwm_session; // defined in session.cpp
@@ -72,9 +73,11 @@ struct xwm_state {
     bool               allow_run = true; // viewers may start programs (XWM_MSG_RUN)
     uint32_t           next_serial;
     struct wl_list     surfaces; // xwm_surface_data::link
-    struct wl_global  *output_global;
-    struct wl_global  *seat_global;
-    struct wl_list     pointer_resources; // every wl_pointer (resource links)
+    // The same surfaces by id (compositor_surface)
+    std::unordered_map<uint32_t, struct xwm_surface_data *> surfaces_by_id;
+    struct wl_global                                       *output_global;
+    struct wl_global                                       *seat_global;
+    struct wl_list pointer_resources; // every wl_pointer (resource links)
     // Input focus.  Events go to every wl_keyboard / wl_pointer of the focused
     // surface's client; the listeners clear focus when the surface is destroyed.
     struct wl_resource   *keyboard_focus = nullptr;

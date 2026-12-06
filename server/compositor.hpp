@@ -10,6 +10,9 @@
 struct xwm_state;
 struct xwm_subsurface_data;
 
+// The live surface with this id, or nullptr.
+struct xwm_surface_data *compositor_surface(const struct xwm_state *state, uint32_t id);
+
 // Called by the 60Hz frame timer to fire pending frame callbacks
 void compositor_tick(struct xwm_state *state);
 

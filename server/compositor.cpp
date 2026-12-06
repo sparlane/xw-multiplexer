@@ -496,6 +496,7 @@ void surface_resource_destroy(wl_resource *res)
         // Clear stale cursor reference so pointer_set_cursor doesn't touch freed memory
         if (d->state->cursor_surface == res) d->state->cursor_surface = nullptr;
         wl_list_remove(&d->link);
+        d->state->surfaces_by_id.erase(d->id);
     }
     if (d->subsurface) d->subsurface->surface_res = nullptr;
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
@@ -523,14 +524,7 @@ void surface_popup_image_offset(xwm_state *state, const xwm_surface_data *surf, 
                                 int64_t *dy)
 {
     *dx = *dy                = 0;
-    xwm_surface_data *parent = nullptr, *it;
-    wl_list_for_each(it, &state->surfaces, link)
-    {
-        if (it->id == surf->popup_parent) {
-            parent = it;
-            break;
-        }
-    }
+    xwm_surface_data *parent = compositor_surface(state, surf->popup_parent);
     if (!parent) return;
     // To the parent's surface coordinates, then to its image's origin (the
     // crop, in buffer pixels).  The crop isn't always the geometry origin:
@@ -562,6 +556,12 @@ xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res)
 // wl_compositor
 // ---------------------------------------------------------------------------
 
+xwm_surface_data *compositor_surface(const xwm_state *state, uint32_t id)
+{
+    auto it = state->surfaces_by_id.find(id);
+    return it == state->surfaces_by_id.end() ? nullptr : it->second;
+}
+
 static void compositor_create_surface(wl_client *client, wl_resource *res, uint32_t id)
 {
     xwm_state *state = (xwm_state *)wl_resource_get_user_data(res);
@@ -570,6 +570,7 @@ static void compositor_create_surface(wl_client *client, wl_resource *res, uint3
     d->state = state;
     d->id    = state->next_surface_id++;
     wl_list_insert(&state->surfaces, &d->link);
+    state->surfaces_by_id[d->id] = d;
     wl_list_init(&d->pending.frame_callbacks);
     wl_list_init(&d->current.frame_callbacks);
 
