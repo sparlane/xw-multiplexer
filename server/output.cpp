@@ -2,6 +2,7 @@
 #include "../common/log.hpp"
 #include "state.hpp"
 #include "compositor.hpp"
+#include "fractional_scale.hpp"
 #include <wayland-server.h>
 #include <algorithm>
 #include <iostream>
@@ -58,11 +59,13 @@ void output_global_create(struct xwm_state *state)
 bool output_update(struct xwm_state *state, const xwm_output_info &info)
 {
     if (info == state->output) return false;
-    state->output = info;
+    const bool fractional = info.scale120 != state->output.scale120;
+    state->output         = info;
+    if (fractional) fractional_scale_changed(state);
     wl_resource *res;
     wl_resource_for_each(res, &state->output_resources) send_output_state(res, info, false);
     XWM_LOG_INFO << "output: now " << info.width << "x" << info.height << " @" << info.refresh_mhz
-                 << "mHz scale " << info.scale << std::endl;
+                 << "mHz scale " << info.scale << " (" << info.scale120 << "/120)" << std::endl;
     return true;
 }
 
