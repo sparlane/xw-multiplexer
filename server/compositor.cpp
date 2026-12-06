@@ -5,9 +5,12 @@
 #include "session.hpp"
 #include "output.hpp"
 #include "xdg_shell.hpp"
+#include "viewporter.hpp"
+#include "../viewporter-server.h"
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
 #include <algorithm>
+#include <cmath>
 #include <string.h>
 #include <iostream>
 
@@ -228,6 +231,22 @@ bool surface_viewer_input_region(const xwm_surface_data *surf, std::vector<xwm_r
 {
     out->clear();
     if (surf->current.input_infinite) return false;
+    // With a viewport the image is in surface units: origin and size.
+    if (surf->snapshot_vp) {
+        const auto       &vp = surf->snapshot_viewport;
+        pixman_region32_t r;
+        pixman_region32_init_rects(&r, surf->current.input_boxes.data(),
+                                   (int)surf->current.input_boxes.size());
+        pixman_region32_translate(&r, -surf->snapshot_origin_x, -surf->snapshot_origin_y);
+        pixman_region32_intersect_rect(&r, &r, 0, 0, (unsigned)vp.dst_w, (unsigned)vp.dst_h);
+        region_cap(&r);
+        int                   n = 0;
+        const pixman_box32_t *b = pixman_region32_rectangles(&r, &n);
+        for (int i = 0; i < n; ++i)
+            out->push_back({b[i].x1, b[i].y1, b[i].x2 - b[i].x1, b[i].y2 - b[i].y1});
+        pixman_region32_fini(&r);
+        return true;
+    }
     const int32_t scale = std::max(surf->snapshot_scale, 1);
     // The scale the viewer shows the image at: like the viewer, 1 if the
     // image isn't a whole number of logical units (its buffer pixels are then
@@ -292,6 +311,116 @@ static void release_held_buffer(xwm_surface_data *d)
     d->held_buffer = nullptr;
 }
 
+// How a surface with a wp_viewport maps onto its buffer (w x h pixels at
+// `scale`): surface point s is at buffer pixel (src + s * src_size / size)
+// * scale, `size` being the surface size (the destination, else the source
+// size).  The image viewers show is the window geometry within the surface
+// (g*, surface units), else the whole surface.
+struct vp_map {
+    double  sx, sy, sw, sh; // source rect, buffer coordinates / scale
+    double  lw, lh;         // surface size
+    int32_t scale;
+    int32_t gx, gy, gw, gh;                                           // image, surface coordinates
+    double  px(double s) const { return (sx + s * sw / lw) * scale; } // surface x → pixel
+    double  py(double s) const { return (sy + s * sh / lh) * scale; }
+};
+
+// Whether the current state has a viewport that applies to a w x h buffer;
+// false without one, or (after posting the error) if it doesn't fit.
+static bool surface_viewport_map(xwm_surface_data *d, int32_t w, int32_t h, int32_t scale,
+                                 vp_map *m)
+{
+    const auto &c       = d->current;
+    const bool  has_src = c.vp_src_w > 0, has_dst = c.vp_dst_w > 0;
+    if ((!has_src && !has_dst) || d->role == XWM_SURFACE_ROLE_CURSOR) return false;
+    m->scale        = scale;
+    const double bw = (double)w / scale, bh = (double)h / scale;
+    if (has_src) {
+        m->sx = wl_fixed_to_double(c.vp_src_x);
+        m->sy = wl_fixed_to_double(c.vp_src_y);
+        m->sw = wl_fixed_to_double(c.vp_src_w);
+        m->sh = wl_fixed_to_double(c.vp_src_h);
+        if (m->sx + m->sw > bw || m->sy + m->sh > bh) {
+            if (d->viewport)
+                wl_resource_post_error(d->viewport, WP_VIEWPORT_ERROR_OUT_OF_BUFFER,
+                                       "source rectangle extends outside the buffer");
+            return false;
+        }
+        if (!has_dst && (c.vp_src_w % 256 || c.vp_src_h % 256)) {
+            if (d->viewport)
+                wl_resource_post_error(d->viewport, WP_VIEWPORT_ERROR_BAD_SIZE,
+                                       "source size isn't integer and no destination is set");
+            return false;
+        }
+    } else {
+        m->sx = m->sy = 0;
+        m->sw         = bw;
+        m->sh         = bh;
+    }
+    m->lw = has_dst ? c.vp_dst_w : std::floor(m->sw);
+    m->lh = has_dst ? c.vp_dst_h : std::floor(m->sh);
+    if (m->lw < 1 || m->lh < 1) return false;
+    const auto iw = (int32_t)m->lw, ih = (int32_t)m->lh;
+    m->gx = m->gy = 0;
+    m->gw         = iw;
+    m->gh         = ih;
+    if (d->wgeom_w > 0 && d->wgeom_h > 0) {
+        const int32_t gx = std::clamp(d->wgeom_x, 0, iw), gy = std::clamp(d->wgeom_y, 0, ih);
+        const int32_t gw = (int32_t)std::min<int64_t>(d->wgeom_w, iw - gx);
+        const int32_t gh = (int32_t)std::min<int64_t>(d->wgeom_h, ih - gy);
+        if (gw > 0 && gh > 0) {
+            m->gx = gx;
+            m->gy = gy;
+            m->gw = gw;
+            m->gh = gh;
+        }
+    }
+    return true;
+}
+
+// Record the viewport the snapshot is shown with (`m`, or none); true if it
+// changed.
+static bool set_snapshot_viewport(xwm_surface_data *d, const vp_map *m)
+{
+    xwm_surface_viewport v{};
+    v.surface_id = d->id;
+    if (m) {
+        const double x1 = m->px(m->gx), y1 = m->py(m->gy);
+        v.src_x = wl_fixed_from_double(x1);
+        v.src_y = wl_fixed_from_double(y1);
+        v.src_w = wl_fixed_from_double(m->px(m->gx + m->gw) - x1);
+        v.src_h = wl_fixed_from_double(m->py(m->gy + m->gh) - y1);
+        v.dst_w = m->gw;
+        v.dst_h = m->gh;
+        // Viewers without viewports show the whole buffer at scale 1
+        d->vp_kx = m->lw / (m->sw * m->scale);
+        d->vp_ky = m->lh / (m->sh * m->scale);
+        d->vp_ox = -m->sx * m->lw / m->sw;
+        d->vp_oy = -m->sy * m->lh / m->sh;
+    }
+    const bool changed =
+        (bool)m != d->snapshot_vp || memcmp(&v, &d->snapshot_viewport, sizeof(v)) != 0;
+    d->snapshot_vp       = m != nullptr;
+    d->snapshot_viewport = v;
+    d->snapshot_origin_x = m ? m->gx : 0;
+    d->snapshot_origin_y = m ? m->gy : 0;
+    return changed;
+}
+
+// The image moved within the surface (crop, scale or viewport): popups
+// placed on it follow.
+static void children_follow(xwm_surface_data *d)
+{
+    if (!d->state) return;
+    xwm_surface_data *child;
+    wl_list_for_each(child, &d->state->surfaces, link)
+    {
+        if (child->popup_parent == d->id && child->announced &&
+            child->role == XWM_SURFACE_ROLE_POPUP)
+            xdg_shell_popup_parent_moved(d->state, child);
+    }
+}
+
 // Make `st` (the pending state, or a synchronized sub-surface's cache) the
 // surface's current state, and show it.
 static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
@@ -323,6 +452,12 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
     st.damage_overflow          = false;
     d->current.buffer_scale     = st.buffer_scale;
     d->current.buffer_transform = st.buffer_transform;
+    d->current.vp_src_x         = st.vp_src_x;
+    d->current.vp_src_y         = st.vp_src_y;
+    d->current.vp_src_w         = st.vp_src_w;
+    d->current.vp_src_h         = st.vp_src_h;
+    d->current.vp_dst_w         = st.vp_dst_w;
+    d->current.vp_dst_h         = st.vp_dst_h;
     if (st.input_set) {
         d->current.input_infinite = st.input_infinite;
         d->current.input_boxes    = std::move(st.input_boxes);
@@ -350,9 +485,14 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
 
             // Crop to the window geometry if set.  The geometry is in surface
             // (logical) coordinates; the buffer has `scale` pixels per unit.
-            const int32_t scale = std::max(d->current.buffer_scale, 1);
+            // With a viewport the whole buffer is kept (viewers crop and
+            // scale it), and the snapshot's own scale is 1.
+            const int32_t bscale = std::max(d->current.buffer_scale, 1);
+            vp_map        vm{};
+            const bool    vp    = surface_viewport_map(d, w, h, bscale, &vm);
+            const int32_t scale = vp ? 1 : bscale;
             int32_t       cx = 0, cy = 0, cw = w, ch = h;
-            if (d->wgeom_w > 0 && d->wgeom_h > 0) {
+            if (!vp && d->wgeom_w > 0 && d->wgeom_h > 0) {
                 int64_t g64x = std::max<int64_t>((int64_t)d->wgeom_x * scale, 0);
                 int64_t g64y = std::max<int64_t>((int64_t)d->wgeom_y * scale, 0);
                 int32_t gx   = (int32_t)std::min<int64_t>(g64x, w);
@@ -368,7 +508,8 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
             }
 
             // Anything that changes the frame's shape needs a full update.
-            const bool reshaped = d->snapshot.empty() || cw != d->snapshot_width ||
+            const bool vp_changed = set_snapshot_viewport(d, vp ? &vm : nullptr);
+            const bool reshaped   = d->snapshot.empty() || cw != d->snapshot_width ||
                                   ch != d->snapshot_height || fmt != d->snapshot_format ||
                                   cx != d->snapshot_crop_x || cy != d->snapshot_crop_y ||
                                   scale != d->snapshot_scale;
@@ -400,8 +541,19 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
                 for (const auto &r : cur.damage) add(r.x, r.y, r.w, r.h);
                 // Surface coordinates -> buffer coordinates
                 const int64_t sc = cur.buffer_scale;
-                for (const auto &r : cur.surface_damage)
-                    add((int64_t)r.x * sc, (int64_t)r.y * sc, (int64_t)r.w * sc, (int64_t)r.h * sc);
+                for (const auto &r : cur.surface_damage) {
+                    if (vp) {
+                        // Rounded out, in doubles (client values are int32)
+                        const double x1 = std::floor(vm.px(r.x)), y1 = std::floor(vm.py(r.y));
+                        const double x2 = std::ceil(vm.px((double)r.x + r.w));
+                        const double y2 = std::ceil(vm.py((double)r.y + r.h));
+                        auto cl = [](double v) { return (int64_t)std::clamp(v, -1e15, 1e15); };
+                        add(cl(x1), cl(y1), cl(x2 - x1), cl(y2 - y1));
+                    } else {
+                        add((int64_t)r.x * sc, (int64_t)r.y * sc, (int64_t)r.w * sc,
+                            (int64_t)r.h * sc);
+                    }
+                }
             }
 
             // Copy what changed into the snapshot, dropping any row padding in
@@ -424,23 +576,16 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
             }
             wl_shm_buffer_end_access(shm);
 
-            d->snapshot_width  = cw;
-            d->snapshot_height = ch;
-            d->snapshot_format = fmt;
-            const bool crop_moved =
-                cx != d->snapshot_crop_x || cy != d->snapshot_crop_y || scale != d->snapshot_scale;
+            d->snapshot_width     = cw;
+            d->snapshot_height    = ch;
+            d->snapshot_format    = fmt;
+            const bool crop_moved = cx != d->snapshot_crop_x || cy != d->snapshot_crop_y ||
+                                    scale != d->snapshot_scale || vp_changed;
             d->snapshot_crop_x = cx;
             d->snapshot_crop_y = cy;
             d->snapshot_scale  = scale;
-            if (crop_moved && d->state) {
-                xwm_surface_data *child;
-                wl_list_for_each(child, &d->state->surfaces, link)
-                {
-                    if (child->popup_parent == d->id && child->announced &&
-                        child->role == XWM_SURFACE_ROLE_POPUP)
-                        xdg_shell_popup_parent_moved(d->state, child);
-                }
-            }
+            if (vp_changed && d->announced && d->state) session_surface_viewport(d->state, d);
+            if (crop_moved) children_follow(d);
             new_content = true;
 
             // We have our copy: release the buffer back to the client now,
@@ -457,10 +602,24 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
         }
     }
 
+    // A viewport or window geometry change without a new buffer: a viewport
+    // surface's snapshot is its whole buffer, so viewers just show another
+    // part of it.  (A viewport set on a surface whose snapshot is cropped
+    // shows with its next buffer.)
+    if (!new_content && d->snapshot_vp) {
+        vp_map     vm{};
+        const bool vp = surface_viewport_map(d, d->snapshot_width, d->snapshot_height,
+                                             std::max(d->current.buffer_scale, 1), &vm);
+        if (set_snapshot_viewport(d, vp ? &vm : nullptr)) {
+            if (d->announced && d->state) session_surface_viewport(d->state, d);
+            children_follow(d);
+        }
+    }
+
     // A buffer scale change without a new buffer: the pixels we have are now
     // shown at the new scale (the buffer itself was already released).
     // Resend them; children positions depend on the scale too.
-    if (!new_content && !d->snapshot.empty()) {
+    if (!new_content && !d->snapshot.empty() && !d->snapshot_vp) {
         const int32_t scale = std::max(d->current.buffer_scale, 1);
         if (scale != d->snapshot_scale) {
             d->snapshot_scale = scale;
@@ -468,15 +627,7 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
             pixman_region32_fini(&damage);
             pixman_region32_init_rect(&damage, 0, 0, (unsigned)d->snapshot_width,
                                       (unsigned)d->snapshot_height);
-            if (d->state) {
-                xwm_surface_data *child;
-                wl_list_for_each(child, &d->state->surfaces, link)
-                {
-                    if (child->popup_parent == d->id && child->announced &&
-                        child->role == XWM_SURFACE_ROLE_POPUP)
-                        xdg_shell_popup_parent_moved(d->state, child);
-                }
-            }
+            children_follow(d);
         }
     }
 
@@ -567,6 +718,12 @@ static void cache_pending(xwm_surface_data *d)
     p.damage_overflow  = false;
     c.buffer_scale     = p.buffer_scale;
     c.buffer_transform = p.buffer_transform;
+    c.vp_src_x         = p.vp_src_x;
+    c.vp_src_y         = p.vp_src_y;
+    c.vp_src_w         = p.vp_src_w;
+    c.vp_src_h         = p.vp_src_h;
+    c.vp_dst_w         = p.vp_dst_w;
+    c.vp_dst_h         = p.vp_dst_h;
     if (p.input_set) {
         c.input_set      = true;
         c.input_infinite = p.input_infinite;
@@ -666,6 +823,7 @@ void surface_resource_destroy(wl_resource *res)
         d->state->surfaces_by_id.erase(d->id);
     }
     if (d->subsurface) d->subsurface->surface_res = nullptr;
+    if (d->viewport) viewport_surface_destroyed(d->viewport);
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
     for (auto *p : {&d->pending, &d->cached, &d->current}) {
         destroy_frame_callbacks(&p->frame_callbacks);
@@ -704,9 +862,29 @@ void surface_popup_image_offset(xwm_state *state, const xwm_surface_data *surf, 
         *dx += parent->wgeom_x;
         *dy += parent->wgeom_y;
     }
+    if (parent->snapshot_vp) {
+        *dx -= parent->snapshot_origin_x;
+        *dy -= parent->snapshot_origin_y;
+        return;
+    }
     const int32_t scale = std::max(parent->snapshot_scale, 1);
     *dx -= parent->snapshot_crop_x / scale;
     *dy -= parent->snapshot_crop_y / scale;
+}
+
+void surface_from_image(const xwm_surface_data *s, bool viewports, wl_fixed_t *x, wl_fixed_t *y)
+{
+    if (s->snapshot_vp && viewports) {
+        *x += wl_fixed_from_int(s->snapshot_origin_x);
+        *y += wl_fixed_from_int(s->snapshot_origin_y);
+    } else if (s->snapshot_vp) {
+        *x = wl_fixed_from_double(s->vp_ox + wl_fixed_to_double(*x) * s->vp_kx);
+        *y = wl_fixed_from_double(s->vp_oy + wl_fixed_to_double(*y) * s->vp_ky);
+    } else if (s->wgeom_w > 0) {
+        // The viewer shows the snapshot cropped to the window geometry
+        *x += wl_fixed_from_int(s->wgeom_x);
+        *y += wl_fixed_from_int(s->wgeom_y);
+    }
 }
 
 void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, int32_t *x,

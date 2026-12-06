@@ -50,6 +50,9 @@ void session_surface_resize_requested(struct xwm_state *state, uint32_t surface_
 // its position relative to the parent's image (surface_popup_viewer_pos).
 void session_popup_moved(struct xwm_state *state, const struct xwm_surface_data *surf);
 
+// `surf`'s viewport changed: tell viewers (SURFACE_VIEWPORT).
+void session_surface_viewport(struct xwm_state *state, const struct xwm_surface_data *surf);
+
 // The app restacked `surf`'s sub-surfaces: tell viewers (SURFACE_STACK).
 void session_surface_stack(struct xwm_state *state, const struct xwm_surface_data *surf);
 

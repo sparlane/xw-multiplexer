@@ -40,6 +40,7 @@ tests/test_nested
 tests/test_presentation
 tests/test_cursor_shape
 tests/test_primary_selection
+tests/test_viewporter
 fuzz/fuzz_frame_codec
 fuzz/fuzz_viewer_msgs
 fuzz/crash-*
