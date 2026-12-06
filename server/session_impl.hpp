@@ -91,7 +91,11 @@ struct viewer_conn {
     bool         dead       = false;
     bool         is_primary = false; // owns input
     // Protocol version agreed with this viewer (its oldest until ATTACH_ACK)
-    uint32_t                version    = XWM_PROTOCOL_MIN_VERSION;
+    uint32_t version = XWM_PROTOCOL_MIN_VERSION;
+    // ATTACH_ACK received: only then does it get the session's state and
+    // broadcasts, count as a viewer, and become primary.  A connection that
+    // never sends it (xw-view --run) only gets HELLO and its RUN_RESULT.
+    bool                    attached   = false;
     bool                    want_write = false; // WL_EVENT_WRITABLE armed
     struct wl_event_source *source     = nullptr;
 
@@ -125,6 +129,9 @@ struct viewer_conn {
     long                    last_keymap_compile_ms = -100000;
     struct wl_event_source *keymap_timer           = nullptr;
 };
+
+// Connected and attached: gets broadcasts and the session's state.
+static inline bool viewer_live(const viewer_conn *v) { return !v->dead && v->attached; }
 
 // Last FRAME encoded for a surface, reused when another viewer needs exactly
 // the same update (same snapshot, same rects).  Held weakly: the memory goes

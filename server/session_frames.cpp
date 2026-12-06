@@ -352,6 +352,6 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
 
     // Index loop: viewer_mark_frame may disconnect (but never erases) viewers.
     for (size_t i = 0; i < sess->viewers.size(); ++i)
-        if (!sess->viewers[i]->dead)
+        if (viewer_live(sess->viewers[i]))
             viewer_mark_frame(sess->viewers[i], surf->id, announce ? nullptr : damage);
 }

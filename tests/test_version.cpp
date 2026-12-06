@@ -9,11 +9,23 @@
  *  4. A message type the server doesn't know is skipped: the connection
  *     stays up and later messages are still handled.
  *  5. xwm_agree_version picks the lower newest version, or none.
+ *  6. Before ATTACH_ACK a viewer gets nothing but HELLO (no session state,
+ *     no frames) and its input is ignored; the state follows its ACK.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_version <viewer-socket-path>
  */
 #define TEST_NAME "test_version"
 #include "harness.hpp"
+
+static int  keys = 0;
+static void kb_keymap(void *, wl_keyboard *, uint32_t, int fd, uint32_t) { close(fd); }
+static void kb_enter(void *, wl_keyboard *, uint32_t, wl_surface *, wl_array *) {}
+static void kb_leave(void *, wl_keyboard *, uint32_t, wl_surface *) {}
+static void kb_key(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t) { keys++; }
+static void kb_mods(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void kb_repeat(void *, wl_keyboard *, int32_t, int32_t) {}
+static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
+                                                 kb_key,    kb_mods,  kb_repeat};
 
 static bool open_raw(Viewer *v, const char *path, xwm_hello *hello)
 {
@@ -91,6 +103,29 @@ int main(int argc, char **argv)
     CHECK(viewer_wait_type(&new_v, &a, XWM_MSG_SEL_DATA, 2000),
           "no answer after an unknown message");
     viewer_close(&new_v);
+
+    // 6. Not attached yet
+    wl_keyboard *kb = wl_seat_get_keyboard(a.seat);
+    wl_keyboard_add_listener(kb, &kb_listener, nullptr);
+    wl_display_roundtrip(a.dpy);
+    Viewer early;
+    CHECK(open_raw(&early, path, nullptr), "HELLO before ATTACH_ACK");
+    xwm_input_key key{};
+    key.key   = 30;
+    key.state = 1;
+    viewer_send(&early, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    wl_surface_attach(t.surf, make_buffer(&a, 32, 32, 0xff00ff00), 0, 0);
+    wl_surface_damage(t.surf, 0, 0, 32, 32);
+    wl_surface_commit(t.surf);
+    Msg  m;
+    bool got = viewer_next(&early, &a, &m, 400);
+    CHECK(!got, "message type 0x%x before ATTACH_ACK", m.type);
+    wl_display_roundtrip(a.dpy);
+    CHECK(keys == 0, "a key from a viewer that hasn't attached reached the app");
+    xwm_attach_ack ack{XWM_PROTOCOL_VERSION};
+    viewer_send(&early, XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
+    CHECK(viewer_wait_type(&early, &a, XWM_MSG_SURFACE_NEW, 2000), "SURFACE_NEW after ATTACH_ACK");
+    viewer_close(&early);
     app_close(&a);
 
     // 5.
