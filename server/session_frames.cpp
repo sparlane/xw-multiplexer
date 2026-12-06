@@ -359,6 +359,8 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
             strncpy(sa.app_id, surf->app_id.c_str(), sizeof(sa.app_id) - 1);
             viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa)));
         }
+        // Its sub-surfaces' stacking, if the app changed it
+        session_surface_stack(state, surf);
         // Its input region (if limited) before its first frame
         surface_update_viewer_input(state, surf);
     }

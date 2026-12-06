@@ -45,6 +45,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
     XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
+    XWM_MSG_SURFACE_STACK        = 0x42, // server→viewer: sub-surface stacking order (v15)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -112,7 +113,8 @@ enum xwm_encoding : uint32_t {
 //  12: FRAME may be XWM_ENC_ZSTD (sent instead of ZLIB to viewers at 12+)
 //  13: CURSOR_SHAPE (wp_cursor_shape_v1)
 //  14: PSEL_* (primary selection)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 14;
+//  15: SURFACE_STACK (wl_subsurface.place_above/place_below)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 15;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -446,6 +448,21 @@ struct __attribute__((packed)) xwm_cursor_shape {
     uint32_t shape; // wp_cursor_shape_device_v1.shape, 1 (default) to XWM_CURSOR_SHAPE_MAX
 };
 static constexpr uint32_t XWM_CURSOR_SHAPE_MAX = 34; // zoom_out: the last shape of version 1
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_STACK (v15): the stacking order of a surface's
+// sub-surfaces, bottom to top, followed by `count` uint32 surface ids; the
+// parent's own id marks where the parent is (sub-surfaces before it are
+// below it).  Sent when the app restacks them (applied on the parent's
+// commit), and with the parent's SURFACE_NEW once it has been restacked.
+// Ids the viewer doesn't know (not yet shown) still hold their place.
+// Popups (xdg_popup) aren't listed; they stay above.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_stack {
+    uint32_t parent_id;
+    uint32_t count;
+};
+static constexpr uint32_t XWM_MAX_STACK_ENTRIES = 4096;
 
 // ---------------------------------------------------------------------------
 // XWM_MSG_ATTACH_ACK payload: the newest version the viewer speaks.  An

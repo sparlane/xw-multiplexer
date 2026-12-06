@@ -877,6 +877,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->framebuffers.erase(sd->surface_id);
         impl->ignored_surfaces.erase(sd->surface_id);
         impl->input_regions.erase(sd->surface_id);
+        impl->stack_orders.erase(sd->surface_id);
         impl->unresponsive.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
@@ -955,6 +956,9 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         handle_popup_place(impl, m);
         break;
     }
+    case XWM_MSG_SURFACE_STACK:
+        popup_set_stack(impl, payload);
+        break;
     case XWM_MSG_POPUP_POSITION: {
         if (payload.size() < sizeof(xwm_popup_position)) break;
         xwm_popup_position pp;

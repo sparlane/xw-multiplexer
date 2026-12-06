@@ -11,6 +11,8 @@
  *  1. The app's window reaches the outer viewer with its title and pixels;
  *     a damaged rect update converges on the new image, and so does a
  *     burst of updates faster than xw-view's buffers are released.
+ *     Sub-surfaces restacked by the app (place_below the parent) are
+ *     restacked by xw-view in the outer server.
  *  2. A key typed into the outer window reaches the app.
  *  3. Pointer enter at a position, and a click, reach the app there.
  *  4. A scroll frame reaches the app as one frame (source, value120, axis).
@@ -194,19 +196,20 @@ static const wl_data_source_listener src_listener = {src_target, src_send, src_c
 // The outer viewer: what xw-view shows
 // ---------------------------------------------------------------------------
 struct Outer {
-    Viewer                              v;
-    std::map<uint32_t, std::string>     titles;
-    std::map<uint32_t, xwm_surface_new> surfaces;
-    std::map<uint32_t, xwm_framebuffer> fbs;
-    std::vector<std::string>            sel_mimes; // last SEL_OFFER
-    bool                                sel_data_seen = false;
-    std::string                         sel_data;
-    std::vector<std::string>            fetches;          // SEL_FETCH mimes
-    uint32_t                            cursor_shape = 0; // last CURSOR_SHAPE
-    std::vector<std::string>            psel_mimes;       // last PSEL_OFFER
-    bool                                psel_data_seen = false;
-    std::string                         psel_data;
-    std::vector<std::string>            psel_fetches; // PSEL_FETCH mimes
+    Viewer                                    v;
+    std::map<uint32_t, std::string>           titles;
+    std::map<uint32_t, xwm_surface_new>       surfaces;
+    std::map<uint32_t, xwm_framebuffer>       fbs;
+    std::vector<std::string>                  sel_mimes; // last SEL_OFFER
+    bool                                      sel_data_seen = false;
+    std::string                               sel_data;
+    std::vector<std::string>                  fetches;          // SEL_FETCH mimes
+    uint32_t                                  cursor_shape = 0; // last CURSOR_SHAPE
+    std::vector<std::string>                  psel_mimes;       // last PSEL_OFFER
+    bool                                      psel_data_seen = false;
+    std::string                               psel_data;
+    std::vector<std::string>                  psel_fetches; // PSEL_FETCH mimes
+    std::map<uint32_t, std::vector<uint32_t>> stacks;       // SURFACE_STACK by parent
 };
 static Outer out;
 static App   app;
@@ -286,6 +289,14 @@ static void handle(const Msg &m)
         auto r                     = payload<xwm_sel_req>(m);
         r.mime[sizeof(r.mime) - 1] = 0;
         out.fetches.emplace_back(r.mime);
+        break;
+    }
+    case XWM_MSG_SURFACE_STACK: {
+        auto h = payload<xwm_surface_stack>(m);
+        if (m.data.size() < sizeof(h) + (size_t)h.count * 4) break;
+        auto &ids = out.stacks[h.parent_id];
+        ids.assign(h.count, 0);
+        if (h.count) memcpy(ids.data(), m.data.data() + sizeof(h), (size_t)h.count * 4);
         break;
     }
     case XWM_MSG_CURSOR_SHAPE:
@@ -575,6 +586,48 @@ int main(int argc, char **argv)
     }
     CHECK(pump_until([&] { return shows(win, px); }, 5000),
           "after a burst of updates the outer viewer doesn't show the last image");
+
+    // Sub-surfaces A (10x10) and B (12x12); A is then put below the window
+    {
+        wl_surface    *sa  = wl_compositor_create_surface(app.comp);
+        wl_surface    *sb  = wl_compositor_create_surface(app.comp);
+        wl_subsurface *ssa = wl_subcompositor_get_subsurface(app.sub, sa, t.surf);
+        wl_subsurface *ssb = wl_subcompositor_get_subsurface(app.sub, sb, t.surf);
+        wl_surface_attach(sa, make_buffer(&app, 10, 10, 0xff0000ff), 0, 0);
+        wl_surface_commit(sa);
+        wl_surface_attach(sb, make_buffer(&app, 12, 12, 0xff00ff00), 0, 0);
+        wl_surface_commit(sb);
+        wl_subsurface_place_below(ssa, t.surf);
+        wl_surface_commit(t.surf);
+        auto child_of_width = [&](uint32_t w) -> uint32_t {
+            for (const auto &[id, sn] : out.surfaces)
+                if (sn.parent_id == win && out.fbs.count(id) && out.fbs[id].width == w) return id;
+            return 0;
+        };
+        uint32_t a_out = 0, b_out = 0;
+        CHECK(pump_until(
+                  [&] {
+                      a_out = child_of_width(10);
+                      b_out = child_of_width(12);
+                      return a_out && b_out && out.stacks.count(win) &&
+                             out.stacks[win] == std::vector<uint32_t>{a_out, win, b_out};
+                  },
+                  5000),
+              "sub-surfaces not restacked outside (A %u, B %u, %zu entries)", a_out, b_out,
+              out.stacks.count(win) ? out.stacks[win].size() : (size_t)0);
+        wl_subsurface_destroy(ssa);
+        wl_subsurface_destroy(ssb);
+        wl_surface_destroy(sa);
+        wl_surface_destroy(sb);
+        CHECK(pump_until(
+                  [&] {
+                      for (const auto &[id, sn] : out.surfaces)
+                          if (sn.parent_id == win) return false;
+                      return true;
+                  },
+                  3000),
+              "the sub-surfaces didn't go away outside");
+    }
 
     // 2. Keyboard
     in.ev.clear();

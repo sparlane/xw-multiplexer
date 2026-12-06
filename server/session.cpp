@@ -490,6 +490,10 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_APP_ID, &sa, sizeof(sa));
     }
 
+    // Its sub-surfaces' stacking, if the app changed it
+    if (v->version >= 15)
+        if (auto stack = surface_stack_msg(surf)) viewer_enqueue(v, stack);
+
     // Not answering pings (the default is responsive)
     if (surf->role == XWM_SURFACE_ROLE_TOPLEVEL &&
         !xdg_shell_client_responsive(v->sess->state, wl_resource_get_client(surf->self))) {
@@ -1317,6 +1321,31 @@ void session_send_cursor_shape(struct xwm_state *state, uint32_t shape)
         viewer_conn *v = sess->viewers[i];
         if (viewer_live(v) && v->version >= 13) viewer_enqueue(v, buf, CURSOR_KEY);
     }
+}
+
+msg_buf surface_stack_msg(const xwm_surface_data *surf)
+{
+    if (!surf->restacked) return {};
+    auto              ids = surface_stack_ids(surf);
+    xwm_surface_stack hdr{surf->id, (uint32_t)ids.size()};
+    return build_msg2(XWM_MSG_SURFACE_STACK, &hdr, sizeof(hdr), ids.data(),
+                      ids.size() * sizeof(uint32_t));
+}
+
+static void send_stack(xwm_session *sess, const xwm_surface_data *surf, viewer_conn *only)
+{
+    auto buf = surface_stack_msg(surf);
+    if (!buf) return;
+    // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if ((!only || v == only) && viewer_live(v) && v->version >= 15) viewer_enqueue(v, buf);
+    }
+}
+
+void session_surface_stack(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    if (state->session) send_stack(state->session, surf, nullptr);
 }
 
 void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)
