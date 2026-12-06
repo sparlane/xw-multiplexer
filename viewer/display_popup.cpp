@@ -27,31 +27,10 @@
 // ---------------------------------------------------------------------------
 // Popup subsurface helpers
 // ---------------------------------------------------------------------------
-static void popup_free_shm(ViewerPopup &pop)
-{
-    if (pop.buffer) {
-        wl_buffer_destroy(pop.buffer);
-        pop.buffer = nullptr;
-    }
-    if (pop.shm_pool) {
-        wl_shm_pool_destroy(pop.shm_pool);
-        pop.shm_pool = nullptr;
-    }
-    if (pop.shm_data) {
-        munmap(pop.shm_data, pop.shm_size);
-        pop.shm_data = nullptr;
-    }
-    if (pop.shm_fd >= 0) {
-        close(pop.shm_fd);
-        pop.shm_fd = -1;
-    }
-    pop.shm_size = 0;
-}
-
 void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop)
 {
     if (pop.wl_surf) impl->wl_to_xwm_id.erase(pop.wl_surf);
-    popup_free_shm(pop);
+    shm_clear(pop.bufs);
     if (pop.xdg_pop) {
         xdg_popup_destroy(pop.xdg_pop);
         pop.xdg_pop = nullptr;
@@ -361,10 +340,18 @@ void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y)
     wl_display_flush(impl->display);
 }
 
-// Upload new pixel data to the popup subsurface.
 void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width, uint32_t height,
-                        uint32_t scale, const uint8_t *pixels)
+                        uint32_t scale, const uint8_t *pixels, const std::vector<xwm_rect> *rects)
 {
+    static const std::vector<xwm_rect> everything;
+    if (width > MAX_SURFACE_DIMENSION || height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: popup %ux%u exceeds dimension limit\n", width, height);
+        return;
+    }
+    pop.bufs.impl = impl;
+    pop.bufs.id   = pop.id;
+    shm_note_damage(pop.bufs, width, height, rects ? *rects : everything);
+
     bool created = false;
     if (pop.real) {
         if (!pop.configured) return; // shown from the framebuffer once configured
@@ -373,52 +360,8 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
         created = pop.wl_surf != nullptr;
     }
     if (!pop.wl_surf) return;
-
-    if (width > MAX_SURFACE_DIMENSION || height > MAX_SURFACE_DIMENSION) {
-        fprintf(stderr, "xw-view: popup %ux%u exceeds dimension limit\n", width, height);
-        return;
-    }
-    size_t new_size = (size_t)width * height * 4;
-
-    if (new_size > pop.shm_size) {
-        popup_free_shm(pop);
-        pop.shm_size = new_size;
-        pop.shm_fd   = memfd_create("xwm-popup-buf", MFD_CLOEXEC);
-        if (pop.shm_fd < 0) {
-            pop.shm_size = 0;
-            return;
-        }
-        if (ftruncate(pop.shm_fd, (off_t)pop.shm_size) < 0) {
-            close(pop.shm_fd);
-            pop.shm_fd   = -1;
-            pop.shm_size = 0;
-            return;
-        }
-        pop.shm_data =
-            mmap(nullptr, pop.shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, pop.shm_fd, 0);
-        if (pop.shm_data == MAP_FAILED) {
-            pop.shm_data = nullptr;
-            close(pop.shm_fd);
-            pop.shm_fd   = -1;
-            pop.shm_size = 0;
-            return;
-        }
-        pop.shm_pool = wl_shm_create_pool(impl->shm, pop.shm_fd, (int32_t)pop.shm_size);
-        pop.buffer   = wl_shm_pool_create_buffer(pop.shm_pool, 0, (int32_t)width, (int32_t)height,
-                                                 (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
-    } else if (pop.width != width || pop.height != height) {
-        // Same pool but different dimensions — recreate buffer only
-        if (pop.buffer) {
-            wl_buffer_destroy(pop.buffer);
-            pop.buffer = nullptr;
-        }
-        pop.buffer = wl_shm_pool_create_buffer(pop.shm_pool, 0, (int32_t)width, (int32_t)height,
-                                               (int32_t)(width * 4), WL_SHM_FORMAT_ARGB8888);
-    }
-
     pop.width  = width;
     pop.height = height;
-    memcpy(pop.shm_data, pixels, new_size);
 
     // Reposition subsurface if position changed
     if (pop.subsurface) wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
@@ -427,9 +370,11 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
     if (scale != pop.buffer_scale) {
         wl_surface_set_buffer_scale(pop.wl_surf, (int32_t)scale);
         pop.buffer_scale = scale;
+        shm_note_damage(pop.bufs, width, height, everything);
     }
-    wl_surface_attach(pop.wl_surf, pop.buffer, 0, 0);
-    wl_surface_damage_buffer(pop.wl_surf, 0, 0, (int32_t)width, (int32_t)height);
+    // No free buffer: drawn from the framebuffer when one is released (the
+    // position and scale above still take effect with this commit).
+    shm_draw(pop.bufs, pop.wl_surf, pixels);
     wl_surface_commit(pop.wl_surf);
     wl_display_flush(impl->display);
     if (created) popup_show_children(impl, pop.id);

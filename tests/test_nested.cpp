@@ -9,7 +9,8 @@
  * windows the way a real compositor would deliver input:
  *
  *  1. The app's window reaches the outer viewer with its title and pixels;
- *     a damaged rect update converges on the new image.
+ *     a damaged rect update converges on the new image, and so does a
+ *     burst of updates faster than xw-view's buffers are released.
  *  2. A key typed into the outer window reaches the app.
  *  3. Pointer enter at a position, and a click, reach the app there.
  *  4. A scroll frame reaches the app as one frame (source, value120, axis).
@@ -295,14 +296,17 @@ static uint32_t window_id(const char *title)
     return 0;
 }
 
-// A W x H ARGB8888 buffer: a gradient, with `rect` filled with `color`.
+// A W x H ARGB8888 buffer holding the image `px` (a gradient to begin with)
+// with `rect` filled with `color`: only `rect` differs from the last one.
 static wl_buffer *pattern_buffer(std::vector<uint32_t> &px, const xwm_rect &rect, uint32_t color)
 {
-    px.assign((size_t)W * H, 0);
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-            px[(size_t)y * W + x] =
-                0xff000000u | (uint32_t)(x * 4) << 16 | (uint32_t)(y * 5) << 8 | 0x40;
+    if (px.size() != (size_t)W * H) {
+        px.assign((size_t)W * H, 0);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                px[(size_t)y * W + x] =
+                    0xff000000u | (uint32_t)(x * 4) << 16 | (uint32_t)(y * 5) << 8 | 0x40;
+    }
     for (uint32_t y = rect.y; y < rect.y + rect.h; ++y)
         for (uint32_t x = rect.x; x < rect.x + rect.w; ++x) px[(size_t)y * W + x] = color;
     int   size = W * H * 4;
@@ -438,6 +442,19 @@ int main(int argc, char **argv)
     wl_surface_damage(t.surf, (int)damage.x, (int)damage.y, (int)damage.w, (int)damage.h);
     wl_surface_commit(t.surf);
     CHECK(pump_until([&] { return shows(win, px); }, 3000), "the damaged update didn't arrive");
+
+    // A burst of small updates, faster than buffers come back: xw-view draws
+    // into whichever buffer is free, bringing it up to date, so the outer
+    // viewer ends on the last image.
+    for (uint32_t i = 0; i < 30; ++i) {
+        const xwm_rect r{(uint16_t)((i * 7) % (W - 6)), (uint16_t)((i * 5) % (H - 6)), 6, 6};
+        wl_surface_attach(t.surf, pattern_buffer(px, r, 0xff000000u | i * 0x081020u), 0, 0);
+        wl_surface_damage(t.surf, (int)r.x, (int)r.y, (int)r.w, (int)r.h);
+        wl_surface_commit(t.surf);
+        wl_display_flush(app.dpy);
+    }
+    CHECK(pump_until([&] { return shows(win, px); }, 5000),
+          "after a burst of updates the outer viewer doesn't show the last image");
 
     // 2. Keyboard
     in.ev.clear();

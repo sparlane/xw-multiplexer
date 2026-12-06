@@ -5,6 +5,7 @@
 #include "../xdg-shell-client.h"
 #include "../common/wire.hpp"
 #include "../common/frame_codec.hpp"
+#include "shm_buffers.hpp"
 #include <glib.h>
 #include <string>
 #include <unordered_map>
@@ -53,11 +54,7 @@ struct ViewerSurface {
     struct wl_surface   *wl_surf  = nullptr;
     struct xdg_surface  *xdg_surf = nullptr;
     struct xdg_toplevel *toplevel = nullptr;
-    struct wl_shm_pool  *shm_pool = nullptr;
-    struct wl_buffer    *buffer   = nullptr;
-    void                *shm_data = nullptr;
-    size_t               shm_size = 0;
-    int                  shm_fd   = -1;
+    ShmBufferSet         bufs;
 
     uint32_t buffer_scale = 1; // wl_surface buffer scale last set
 
@@ -96,11 +93,7 @@ struct ViewerPopup {
     bool                configured  = false; // first xdg_surface.configure acked
     uint32_t            place_token = 0;     // POPUP_PLACE awaiting its answer
     int32_t             cfg_x = 0, cfg_y = 0, cfg_w = 0, cfg_h = 0; // last xdg_popup.configure
-    struct wl_shm_pool *shm_pool = nullptr;
-    struct wl_buffer   *buffer   = nullptr;
-    void               *shm_data = nullptr;
-    size_t              shm_size = 0;
-    int                 shm_fd   = -1;
+    ShmBufferSet        bufs;
 };
 
 // ---------------------------------------------------------------------------
@@ -251,9 +244,11 @@ void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop);
 void popup_destroy_children(ViewerDisplayImpl *impl, uint32_t parent_id);
 // `parent_id` was just shown: show the popups below it from their framebuffers.
 void popup_show_children(ViewerDisplayImpl *impl, uint32_t parent_id);
-// Upload new pixel data to a popup.
+// Show a popup's framebuffer (`pixels`, the whole surface); `rects` are the
+// parts that changed (nullptr: everything).
 void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t width, uint32_t height,
-                        uint32_t scale, const uint8_t *pixels);
+                        uint32_t scale, const uint8_t *pixels,
+                        const std::vector<xwm_rect> *rects = nullptr);
 // XWM_MSG_POPUP_POSITION
 void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
 // XWM_MSG_POPUP_PLACE
