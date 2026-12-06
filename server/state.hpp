@@ -110,6 +110,7 @@ struct xwm_state {
     // replaces it (or the surface goes), as most compositors do, instead of
     // releasing it once copied.  For testing clients' buffer handling.
     bool                hold_buffers     = false;
+    uint64_t            frame_seq        = 0;     // frame ticks so far (wp_presentation's sequence)
     bool                frame_timer_idle = false; // the timer is waiting the idle interval
     struct wl_resource *cursor_surface;           // current cursor wl_surface (or nullptr)
     struct wl_listener  cursor_surface_listener;  // fires when cursor surface is destroyed
