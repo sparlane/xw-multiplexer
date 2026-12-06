@@ -110,6 +110,26 @@ While no viewer is attached the server answers apps' frame requests only once a 
 animating apps left running in a detached session use little CPU; set
 `XWM_IDLE_FRAME_INTERVAL_MS` to change that (16 keeps them at 60Hz).
 
+### Viewing a session on another machine
+
+The viewer socket is a plain Unix socket, so OpenSSH can forward it. Run the server on the remote
+machine as usual, then forward its viewer socket to a local one named like a session's and attach
+to that:
+
+```sh
+ssh -N -o StreamLocalBindUnlink=yes \
+    -L "$XDG_RUNTIME_DIR/xwm-remote-work.viewer.sock:/run/user/1000/xwm-work.viewer.sock" host &
+./xw-view --session remote-work
+```
+
+Use the remote `$XDG_RUNTIME_DIR` in the second path (`ssh host 'echo $XDG_RUNTIME_DIR'`). The
+server only accepts viewers running as its own user; over the tunnel the connection comes from
+your `sshd` process on the remote machine, which runs as you, so it is accepted. ssh creates the
+local socket readable by you only. `./xw-view --session remote-work --run foot` starts `foot` on
+the remote machine, since the server does the starting. Updates are already compressed, so ssh's
+`-C` gains little; on a slow link a full-window update can take a moment, while small changes
+(typing, a blinking cursor) are sent as small rectangles.
+
 ## Limitations
 
 - Software rendering only (`wl_shm`); apps that require GPU buffers (EGL/dmabuf) won't display.
