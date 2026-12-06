@@ -14,14 +14,16 @@
  *  2. A key typed into the outer window reaches the app.
  *  3. Pointer enter at a position, and a click, reach the app there.
  *  4. A scroll frame reaches the app as one frame (source, value120, axis).
- *  5. Clipboard app → outside: the app's selection is offered to the outer
+ *  5. A cursor shape the app sets (wp_cursor_shape_v1) is set on xw-view's
+ *     pointer in the outer server.
+ *  6. Clipboard app → outside: the app's selection is offered to the outer
  *     viewer, and fetching it returns the app's data through both servers.
- *  6. Clipboard outside → app: a selection set by the outer viewer is
+ *  7. Clipboard outside → app: a selection set by the outer viewer is
  *     offered to the app, and receiving it returns the viewer's data.
- *  7. With --real-popups, a grabbing popup is placed by the outer server
+ *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
- *  8. xw-view exits 0 on SIGTERM.
+ *  9. xw-view exits 0 on SIGTERM.
  *
  * Usage: WAYLAND_DISPLAY=<inner> test_nested <inner-viewer-socket>
  *            <outer-display-name> <outer-viewer-socket> <xw-view>
@@ -29,6 +31,7 @@
 #define TEST_NAME "test_nested"
 #include "harness.hpp"
 #include "../common/frame_codec.hpp"
+#include "../cursor-shape-v1-client.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -104,8 +107,10 @@ static void kb_repeat(void *, wl_keyboard *, int32_t, int32_t) {}
 static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
                                                  kb_key,    kb_mods,  kb_repeat};
 
-static void p_enter(void *, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y)
+static uint32_t ptr_enter_serial = 0;
+static void p_enter(void *, wl_pointer *, uint32_t serial, wl_surface *, wl_fixed_t x, wl_fixed_t y)
 {
+    ptr_enter_serial = serial;
     in.ev.push_back("enter " + fx(x) + " " + fx(y));
 }
 static void p_leave(void *, wl_pointer *, uint32_t, wl_surface *) { in.ev.emplace_back("leave"); }
@@ -194,7 +199,8 @@ struct Outer {
     std::vector<std::string>            sel_mimes; // last SEL_OFFER
     bool                                sel_data_seen = false;
     std::string                         sel_data;
-    std::vector<std::string>            fetches; // SEL_FETCH mimes
+    std::vector<std::string>            fetches;          // SEL_FETCH mimes
+    uint32_t                            cursor_shape = 0; // last CURSOR_SHAPE
 };
 static Outer out;
 static App   app;
@@ -260,6 +266,9 @@ static void handle(const Msg &m)
         out.fetches.emplace_back(r.mime);
         break;
     }
+    case XWM_MSG_CURSOR_SHAPE:
+        out.cursor_shape = payload<xwm_cursor_shape>(m).shape;
+        break;
     case XWM_MSG_POPUP_PLACE: {
         // The test is the outer server's primary viewer: let the outer
         // server place xw-view's popups itself, as a real compositor would.
@@ -275,6 +284,16 @@ static void handle(const Msg &m)
         break;
     }
 }
+
+static wp_cursor_shape_manager_v1 *shape_mgr = nullptr;
+static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface, uint32_t)
+{
+    if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name))
+        shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
+            r, name, &wp_cursor_shape_manager_v1_interface, 1);
+}
+static void                       reg_remove(void *, wl_registry *, uint32_t) {}
+static const wl_registry_listener reg_listener = {reg_global, reg_remove};
 
 // Handle the outer viewer's messages and the app's events until pred holds.
 static bool pump_until(const std::function<bool()> &pred, int timeout_ms)
@@ -500,7 +519,25 @@ int main(int argc, char **argv)
     CHECK(joined(in.ev) == want_scroll, "scroll: got [%s], want [%s]", joined(in.ev).c_str(),
           want_scroll.c_str());
 
-    // 5. Clipboard, app → outside
+    // 5. Cursor shape (the pointer is still in the window)
+    {
+        wl_registry *reg = wl_display_get_registry(app.dpy);
+        wl_registry_add_listener(reg, &reg_listener, nullptr);
+        wl_display_roundtrip(app.dpy);
+        CHECK(shape_mgr, "no wp_cursor_shape_manager_v1");
+        if (shape_mgr) {
+            auto *dev = wp_cursor_shape_manager_v1_get_pointer(shape_mgr, ptr);
+            wp_cursor_shape_device_v1_set_shape(dev, ptr_enter_serial,
+                                                WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT);
+            CHECK(
+                pump_until([] { return out.cursor_shape == WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT; },
+                           3000),
+                "the cursor shape didn't reach the outer server (shape %u)", out.cursor_shape);
+            wp_cursor_shape_device_v1_destroy(dev);
+        }
+    }
+
+    // 6. Clipboard, app → outside
     wl_data_source *src = wl_data_device_manager_create_data_source(app.ddm);
     wl_data_source_add_listener(src, &src_listener, nullptr);
     wl_data_source_offer(src, "text/plain;charset=utf-8");
@@ -519,7 +556,7 @@ int main(int argc, char **argv)
     CHECK(out.sel_data == APP_CLIP, "outside got \"%s\", want \"%s\"", out.sel_data.c_str(),
           APP_CLIP);
 
-    // 6. Clipboard, outside → app
+    // 7. Clipboard, outside → app
     static const char OUT_CLIP[] = "clipboard text from outside";
     {
         const char           mimes[] = "\0\0\0\0text/plain";
@@ -570,7 +607,7 @@ int main(int argc, char **argv)
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");
 
-    // 7. Real popups
+    // 8. Real popups
     out.titles.clear();
     viewer = spawn_viewer(true);
     win    = 0;

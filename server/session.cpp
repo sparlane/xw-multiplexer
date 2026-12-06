@@ -659,6 +659,10 @@ static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
         if (!surf->snapshot.empty() && (surf->announced || surf->role == XWM_SURFACE_ROLE_CURSOR))
             send_surface_snapshot(v, surf);
     }
+    if (sess->state->cursor_shape && v->version >= 13) {
+        xwm_cursor_shape cs{sess->state->cursor_shape};
+        viewer_enqueue(v, build_msg(XWM_MSG_CURSOR_SHAPE, &cs, sizeof(cs)), CURSOR_KEY);
+    }
 }
 
 static void on_viewer_output(viewer_conn *v, const uint8_t *data, size_t size)
@@ -1253,6 +1257,19 @@ void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf,
                                  has_px ? surf->snapshot.data() : nullptr,
                                  has_px ? surf->snapshot.size() : 0),
                       CURSOR_KEY);
+}
+
+void session_send_cursor_shape(struct xwm_state *state, uint32_t shape)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_cursor_shape cs{shape};
+    auto             buf = build_msg(XWM_MSG_CURSOR_SHAPE, &cs, sizeof(cs));
+    // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 13) viewer_enqueue(v, buf, CURSOR_KEY);
+    }
 }
 
 void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)

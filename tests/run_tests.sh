@@ -107,6 +107,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_scroll "$vsock"
 check test_scroll $?
 WAYLAND_DISPLAY=$sock ./tests/test_presentation "$vsock"
 check test_presentation $?
+WAYLAND_DISPLAY=$sock ./tests/test_cursor_shape "$vsock"
+check test_cursor_shape $?
 # xw-view end to end: it views this session, inside a second ("outer")
 # server playing the real compositor, whose viewer is the test.
 osock=xwm-$label-outer-$$

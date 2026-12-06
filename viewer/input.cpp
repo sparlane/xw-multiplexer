@@ -2,6 +2,7 @@
 #include "display_impl.hpp"
 #include "connection.hpp"
 #include "../common/wire.hpp"
+#include "../cursor-shape-v1-client.h"
 
 #include <wayland-client.h>
 #include <linux/input-event-codes.h>
@@ -532,6 +533,10 @@ void input_cleanup(ViewerDisplayImpl *impl)
     if (in->keyboard) {
         wl_keyboard_destroy(in->keyboard);
         in->keyboard = nullptr;
+    }
+    if (impl->cursor_shape_dev) {
+        wp_cursor_shape_device_v1_destroy(impl->cursor_shape_dev);
+        impl->cursor_shape_dev = nullptr;
     }
     if (in->pointer) {
         wl_pointer_destroy(in->pointer);

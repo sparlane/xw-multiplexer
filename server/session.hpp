@@ -35,6 +35,10 @@ void session_surface_set_app_id(struct xwm_state *state, uint32_t surface_id, co
 void session_send_cursor(struct xwm_state *state, struct xwm_surface_data *surf, int32_t hotspot_x,
                          int32_t hotspot_y);
 
+// Send a named cursor shape (wp_cursor_shape_v1) to the viewers that know
+// CURSOR_SHAPE.
+void session_send_cursor_shape(struct xwm_state *state, uint32_t shape);
+
 // Notify the primary viewer that a surface requested an interactive move.
 void session_surface_move_requested(struct xwm_state *state, uint32_t surface_id);
 

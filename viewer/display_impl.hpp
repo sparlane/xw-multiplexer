@@ -118,21 +118,28 @@ struct ViewerDisplayImpl {
     struct xdg_wm_base      *wm_base       = nullptr;
 
     // Pointer / cursor state
-    struct wl_pointer *pointer            = nullptr;
-    struct wl_seat    *seat               = nullptr;
-    struct wl_surface *cursor_surf        = nullptr;
-    uint32_t           cursor_scale       = 1; // buffer scale set on cursor_surf
-    struct wl_buffer  *cursor_buf         = nullptr;
-    void              *cursor_shm         = nullptr;
-    size_t             cursor_size        = 0;
-    int                cursor_fd          = -1;
-    uint32_t           cursor_width       = 0;
-    uint32_t           cursor_height      = 0;
-    uint32_t           pointer_serial     = 0;
-    uint32_t           last_button_serial = 0;
-    uint32_t           last_input_serial  = 0; // latest button or key press (popup grabs)
-    uint32_t           keyboard_serial    = 0; // latest wl_keyboard.enter
-    ViewerConnection  *conn               = nullptr;
+    struct wl_pointer *pointer        = nullptr;
+    struct wl_seat    *seat           = nullptr;
+    struct wl_surface *cursor_surf    = nullptr;
+    uint32_t           cursor_scale   = 1; // buffer scale set on cursor_surf
+    struct wl_buffer  *cursor_buf     = nullptr;
+    void              *cursor_shm     = nullptr;
+    size_t             cursor_size    = 0;
+    int                cursor_fd      = -1;
+    uint32_t           cursor_width   = 0;
+    uint32_t           cursor_height  = 0;
+    uint32_t           pointer_serial = 0;
+    // CURSOR_SHAPE: the real compositor's wp_cursor_shape_v1 if it has one
+    // (the device is made for `pointer` when first needed), else a cursor
+    // from the theme (XCURSOR_THEME / XCURSOR_SIZE) at the output scale
+    struct wp_cursor_shape_manager_v1 *cursor_shape_mgr   = nullptr;
+    struct wp_cursor_shape_device_v1  *cursor_shape_dev   = nullptr;
+    struct wl_cursor_theme            *cursor_theme       = nullptr;
+    int                                cursor_theme_scale = 0;
+    uint32_t                           last_button_serial = 0;
+    uint32_t          last_input_serial = 0; // latest button or key press (popup grabs)
+    uint32_t          keyboard_serial   = 0; // latest wl_keyboard.enter
+    ViewerConnection *conn              = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
     // reverse map: real-compositor wl_surface* → XWM surface_id

@@ -46,6 +46,10 @@ void seat_release_all(struct xwm_state *state);
 //  - input: a recent key or button press sent to `client` (xdg_popup.grab,
 //    wl_data_device.set_selection); enters are not user input.
 bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_resource *pointer, uint32_t serial);
+
+// The cursor becomes a named shape (wp_cursor_shape_v1; the caller has
+// checked the serial): any cursor surface stops being one.
+void seat_set_cursor_shape(struct xwm_state *state, uint32_t shape);
 bool seat_grab_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
 bool seat_input_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
 // Move keyboard focus (nullptr = none): leave to the old client's keyboards,
