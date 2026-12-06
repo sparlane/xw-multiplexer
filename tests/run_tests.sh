@@ -105,6 +105,18 @@ WAYLAND_DISPLAY=$sock ./tests/test_version "$vsock"
 check test_version $?
 WAYLAND_DISPLAY=$sock ./tests/test_scroll "$vsock"
 check test_scroll $?
+# xw-view end to end: it views this session, inside a second ("outer")
+# server playing the real compositor, whose viewer is the test.
+osock=xwm-$label-outer-$$
+ovsock=$XDG_RUNTIME_DIR/xwm-$osock.viewer.sock
+"$server" --no-run --socket "$osock" >/dev/null &
+opid=$!
+i=0
+while [ ! -S "$ovsock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+WAYLAND_DISPLAY=$sock ./tests/test_nested "$vsock" "$osock" "$ovsock" ./xw-view
+check test_nested $?
+kill -TERM $opid 2>/dev/null
+wait $opid; check outer/xw-server $?
 # xw-view --run: the server starts the program, in its own environment
 # (XWM_TEST_ENV and the working directory are the server's), with the
 # session's display and never the real one.

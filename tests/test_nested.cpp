@@ -1,0 +1,618 @@
+/*
+ * test_nested: xw-view end to end, with a second xw-server as its "real"
+ * compositor.
+ *
+ *   app ──Wayland──▶ inner xw-server ──XWM──▶ xw-view ──Wayland──▶ outer xw-server ──XWM──▶ test
+ *
+ * The test is the app (on the inner server) and the outer server's only
+ * viewer, so it sees what xw-view shows and types/clicks into xw-view's
+ * windows the way a real compositor would deliver input:
+ *
+ *  1. The app's window reaches the outer viewer with its title and pixels;
+ *     a damaged rect update converges on the new image.
+ *  2. A key typed into the outer window reaches the app.
+ *  3. Pointer enter at a position, and a click, reach the app there.
+ *  4. A scroll frame reaches the app as one frame (source, value120, axis).
+ *  5. Clipboard app → outside: the app's selection is offered to the outer
+ *     viewer, and fetching it returns the app's data through both servers.
+ *  6. Clipboard outside → app: a selection set by the outer viewer is
+ *     offered to the app, and receiving it returns the viewer's data.
+ *  7. With --real-popups, a grabbing popup is placed by the outer server
+ *     (as xw-view's real compositor) and configured in the app at the
+ *     position the outer viewer shows it; a click outside dismisses it.
+ *  8. xw-view exits 0 on SIGTERM.
+ *
+ * Usage: WAYLAND_DISPLAY=<inner> test_nested <inner-viewer-socket>
+ *            <outer-display-name> <outer-viewer-socket> <xw-view>
+ */
+#define TEST_NAME "test_nested"
+#include "harness.hpp"
+#include "../common/frame_codec.hpp"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+#include <map>
+#include <string>
+
+static const char *inner_vsock, *outer_display, *outer_vsock, *viewer_bin;
+static const char *APP_TITLE = "nested-app";
+static const int   W = 64, H = 48;
+
+// ---------------------------------------------------------------------------
+// xw-view
+// ---------------------------------------------------------------------------
+static pid_t spawn_viewer(bool real_popups)
+{
+    pid_t pid = fork();
+    if (pid != 0) return pid;
+    setenv("WAYLAND_DISPLAY", outer_display, 1);
+    setenv("GSK_RENDERER", "cairo", 1); // the outer server has no GL
+    setenv("GTK_A11Y", "none", 1);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0 && !getenv("NESTED_VERBOSE")) dup2(devnull, STDOUT_FILENO);
+    if (real_popups)
+        execl(viewer_bin, viewer_bin, "--server", inner_vsock, "--real-popups", (char *)nullptr);
+    else
+        execl(viewer_bin, viewer_bin, "--server", inner_vsock, (char *)nullptr);
+    _exit(127);
+}
+
+static bool stop_viewer(pid_t pid)
+{
+    kill(pid, SIGTERM);
+    int  status = 0;
+    long until  = now_ms() + 5000;
+    while (waitpid(pid, &status, WNOHANG) == 0) {
+        if (now_ms() > until) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+        usleep(20000);
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// The app's input and clipboard
+// ---------------------------------------------------------------------------
+struct AppInput {
+    std::vector<std::string> ev;
+    uint32_t                 key_serial   = 0;
+    uint32_t                 press_serial = 0;
+    wl_data_offer           *offer        = nullptr; // the current selection
+    std::vector<std::string> offer_mimes;
+    std::vector<std::string> pending_mimes;
+};
+static AppInput in;
+
+static std::string fx(wl_fixed_t v) { return std::to_string(wl_fixed_to_int(v)); }
+
+static void kb_keymap(void *, wl_keyboard *, uint32_t, int fd, uint32_t) { close(fd); }
+static void kb_enter(void *, wl_keyboard *, uint32_t, wl_surface *, wl_array *) {}
+static void kb_leave(void *, wl_keyboard *, uint32_t, wl_surface *) {}
+static void kb_key(void *, wl_keyboard *, uint32_t serial, uint32_t, uint32_t key, uint32_t st)
+{
+    if (st == WL_KEYBOARD_KEY_STATE_PRESSED) in.key_serial = serial;
+    in.ev.push_back("key " + std::to_string(key) + " " + std::to_string(st));
+}
+static void kb_mods(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void kb_repeat(void *, wl_keyboard *, int32_t, int32_t) {}
+static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
+                                                 kb_key,    kb_mods,  kb_repeat};
+
+static void p_enter(void *, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y)
+{
+    in.ev.push_back("enter " + fx(x) + " " + fx(y));
+}
+static void p_leave(void *, wl_pointer *, uint32_t, wl_surface *) { in.ev.emplace_back("leave"); }
+static void p_motion(void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y)
+{
+    in.ev.push_back("motion " + fx(x) + " " + fx(y));
+}
+static void p_button(void *, wl_pointer *, uint32_t serial, uint32_t, uint32_t b, uint32_t st)
+{
+    if (st == WL_POINTER_BUTTON_STATE_PRESSED) in.press_serial = serial;
+    in.ev.push_back("button " + std::to_string(b) + " " + std::to_string(st));
+}
+static void p_axis(void *, wl_pointer *, uint32_t, uint32_t axis, wl_fixed_t v)
+{
+    in.ev.push_back("axis " + std::to_string(axis) + " " + fx(v));
+}
+static void p_frame(void *, wl_pointer *) { in.ev.emplace_back("frame"); }
+static void p_source(void *, wl_pointer *, uint32_t s)
+{
+    in.ev.push_back("source " + std::to_string(s));
+}
+static void p_stop(void *, wl_pointer *, uint32_t, uint32_t axis)
+{
+    in.ev.push_back("stop " + std::to_string(axis));
+}
+static void p_discrete(void *, wl_pointer *, uint32_t axis, int32_t n)
+{
+    in.ev.push_back("discrete " + std::to_string(axis) + " " + std::to_string(n));
+}
+static void p_v120(void *, wl_pointer *, uint32_t axis, int32_t n)
+{
+    in.ev.push_back("v120 " + std::to_string(axis) + " " + std::to_string(n));
+}
+static const wl_pointer_listener ptr_listener = {p_enter,    p_leave, p_motion, p_button,
+                                                 p_axis,     p_frame, p_source, p_stop,
+                                                 p_discrete, p_v120,  nullptr};
+
+static void offer_mime(void *, wl_data_offer *, const char *mime)
+{
+    in.pending_mimes.emplace_back(mime);
+}
+static void                         offer_actions(void *, wl_data_offer *, uint32_t) {}
+static void                         offer_action(void *, wl_data_offer *, uint32_t) {}
+static const wl_data_offer_listener offer_listener = {offer_mime, offer_actions, offer_action};
+
+static void dd_offer(void *, wl_data_device *, wl_data_offer *o)
+{
+    in.pending_mimes.clear();
+    wl_data_offer_add_listener(o, &offer_listener, nullptr);
+}
+static void dd_enter(void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t,
+                     wl_data_offer *)
+{
+}
+static void dd_leave(void *, wl_data_device *) {}
+static void dd_motion(void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {}
+static void dd_drop(void *, wl_data_device *) {}
+static void dd_selection(void *, wl_data_device *, wl_data_offer *o)
+{
+    if (in.offer && in.offer != o) wl_data_offer_destroy(in.offer);
+    in.offer       = o;
+    in.offer_mimes = o ? in.pending_mimes : std::vector<std::string>{};
+}
+static const wl_data_device_listener dd_listener = {dd_offer,  dd_enter, dd_leave,
+                                                    dd_motion, dd_drop,  dd_selection};
+
+static const char APP_CLIP[] = "clipboard text from the app";
+static void       src_target(void *, wl_data_source *, const char *) {}
+static void       src_send(void *, wl_data_source *, const char *, int32_t fd)
+{
+    if (write(fd, APP_CLIP, strlen(APP_CLIP)) < 0) perror("write");
+    close(fd);
+}
+static void src_cancelled(void *, wl_data_source *s) { wl_data_source_destroy(s); }
+static const wl_data_source_listener src_listener = {src_target, src_send, src_cancelled,
+                                                     nullptr,    nullptr,  nullptr};
+
+// ---------------------------------------------------------------------------
+// The outer viewer: what xw-view shows
+// ---------------------------------------------------------------------------
+struct Outer {
+    Viewer                              v;
+    std::map<uint32_t, std::string>     titles;
+    std::map<uint32_t, xwm_surface_new> surfaces;
+    std::map<uint32_t, xwm_framebuffer> fbs;
+    std::vector<std::string>            sel_mimes; // last SEL_OFFER
+    bool                                sel_data_seen = false;
+    std::string                         sel_data;
+    std::vector<std::string>            fetches; // SEL_FETCH mimes
+};
+static Outer out;
+static App   app;
+
+static std::vector<std::string> parse_mimes(const Msg &m)
+{
+    std::vector<std::string> mimes;
+    if (m.data.size() < 4) return mimes;
+    uint32_t n;
+    memcpy(&n, m.data.data(), 4);
+    size_t pos = 4;
+    while (mimes.size() < n && pos < m.data.size()) {
+        std::string s((const char *)m.data.data() + pos,
+                      strnlen((const char *)m.data.data() + pos, m.data.size() - pos));
+        pos += s.size() + 1;
+        mimes.push_back(s);
+    }
+    return mimes;
+}
+
+static void handle(const Msg &m)
+{
+    switch (m.type) {
+    case XWM_MSG_SURFACE_NEW: {
+        auto s                     = payload<xwm_surface_new>(m);
+        out.surfaces[s.surface_id] = s;
+        break;
+    }
+    case XWM_MSG_SURFACE_DEL: {
+        auto id = payload<xwm_surface_del>(m).surface_id;
+        out.surfaces.erase(id);
+        out.titles.erase(id);
+        out.fbs.erase(id);
+        break;
+    }
+    case XWM_MSG_SURFACE_TITLE: {
+        auto t                       = payload<xwm_surface_title>(m);
+        t.title[sizeof(t.title) - 1] = 0;
+        out.titles[t.surface_id]     = t.title;
+        break;
+    }
+    case XWM_MSG_FRAME: {
+        if (m.data.size() < sizeof(xwm_frame)) break;
+        auto        fr  = payload<xwm_frame>(m);
+        const char *err = nullptr;
+        if (!xwm_apply_frame(out.fbs[fr.surface_id], m.data.data(), m.data.size(), nullptr, &err))
+            fprintf(stderr, TEST_NAME ": bad FRAME for %u: %s\n", fr.surface_id, err);
+        break;
+    }
+    case XWM_MSG_SEL_OFFER:
+        out.sel_mimes = parse_mimes(m);
+        break;
+    case XWM_MSG_SEL_DATA: {
+        auto h            = payload<xwm_sel_data_hdr>(m);
+        out.sel_data_seen = true;
+        if (m.data.size() >= sizeof(h) + h.nbytes)
+            out.sel_data.assign((const char *)m.data.data() + sizeof(h), h.nbytes);
+        break;
+    }
+    case XWM_MSG_SEL_FETCH: {
+        auto r                     = payload<xwm_sel_req>(m);
+        r.mime[sizeof(r.mime) - 1] = 0;
+        out.fetches.emplace_back(r.mime);
+        break;
+    }
+    case XWM_MSG_POPUP_PLACE: {
+        // The test is the outer server's primary viewer: let the outer
+        // server place xw-view's popups itself, as a real compositor would.
+        auto             p = payload<xwm_popup_place>(m);
+        xwm_popup_placed a{};
+        a.surface_id = p.surface_id;
+        a.token      = p.token;
+        a.status     = XWM_POPUP_PLACED_DECLINED;
+        viewer_send(&out.v, XWM_MSG_POPUP_PLACED, &a, sizeof(a));
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// Handle the outer viewer's messages and the app's events until pred holds.
+static bool pump_until(const std::function<bool()> &pred, int timeout_ms)
+{
+    long deadline = now_ms() + timeout_ms;
+    for (;;) {
+        if (pred()) return true;
+        long left = deadline - now_ms();
+        if (left <= 0) return false;
+        Msg m;
+        if (viewer_next(&out.v, &app, &m, (int)std::min(left, 50L))) handle(m);
+    }
+}
+
+static uint32_t window_id(const char *title)
+{
+    for (const auto &[id, t] : out.titles)
+        if (t.find(title) != std::string::npos && out.surfaces.count(id)) return id;
+    return 0;
+}
+
+// A W x H ARGB8888 buffer: a gradient, with `rect` filled with `color`.
+static wl_buffer *pattern_buffer(std::vector<uint32_t> &px, const xwm_rect &rect, uint32_t color)
+{
+    px.assign((size_t)W * H, 0);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            px[(size_t)y * W + x] =
+                0xff000000u | (uint32_t)(x * 4) << 16 | (uint32_t)(y * 5) << 8 | 0x40;
+    for (uint32_t y = rect.y; y < rect.y + rect.h; ++y)
+        for (uint32_t x = rect.x; x < rect.x + rect.w; ++x) px[(size_t)y * W + x] = color;
+    int   size = W * H * 4;
+    int   fd   = memfd_create("buf", MFD_CLOEXEC);
+    void *map  = MAP_FAILED;
+    if (fd >= 0 && ftruncate(fd, size) == 0)
+        map = mmap(nullptr, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) return nullptr;
+    memcpy(map, px.data(), (size_t)size);
+    munmap(map, (size_t)size);
+    wl_shm_pool *pool = wl_shm_create_pool(app.shm, fd, size);
+    wl_buffer   *b    = wl_shm_pool_create_buffer(pool, 0, W, H, W * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    return b;
+}
+
+static bool shows(uint32_t id, const std::vector<uint32_t> &px)
+{
+    auto it = out.fbs.find(id);
+    if (it == out.fbs.end() || it->second.width != (uint32_t)W ||
+        it->second.height != (uint32_t)H || it->second.pixels.size() != px.size() * 4)
+        return false;
+    const auto *got = (const uint32_t *)it->second.pixels.data();
+    for (size_t i = 0; i < px.size(); ++i)
+        if ((got[i] & 0xffffff) != (px[i] & 0xffffff)) return false;
+    return true;
+}
+
+static std::string joined(const std::vector<std::string> &v)
+{
+    std::string s;
+    for (const auto &e : v) s += (s.empty() ? "" : ", ") + e;
+    return s;
+}
+static bool has_event(const std::string &e)
+{
+    return std::find(in.ev.begin(), in.ev.end(), e) != in.ev.end();
+}
+
+static void send_ptr(uint32_t surface, uint32_t type, int x, int y, uint32_t button = 0,
+                     uint32_t state = 0)
+{
+    xwm_input_ptr p{};
+    p.surface_id   = surface;
+    p.event_type   = type;
+    p.x            = wl_fixed_from_int(x);
+    p.y            = wl_fixed_from_int(y);
+    p.button       = button;
+    p.button_state = state;
+    viewer_send(&out.v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+}
+
+static void click(uint32_t surface, int x, int y)
+{
+    send_ptr(surface, XWM_PTR_MOTION, x, y);
+    send_ptr(surface, XWM_PTR_BUTTON, x, y, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
+    send_ptr(surface, XWM_PTR_BUTTON, x, y, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+}
+
+// ---------------------------------------------------------------------------
+// Popup
+// ---------------------------------------------------------------------------
+struct Popup {
+    wl_surface  *surf = nullptr;
+    xdg_surface *xs   = nullptr;
+    xdg_popup   *pp   = nullptr;
+    int          x = -1, y = -1;
+    bool         configured = false, done = false;
+};
+static void pp_configure(void *d, xdg_popup *, int32_t x, int32_t y, int32_t, int32_t)
+{
+    ((Popup *)d)->x = x;
+    ((Popup *)d)->y = y;
+}
+static void                     pp_done(void *d, xdg_popup *) { ((Popup *)d)->done = true; }
+static void                     pp_repositioned(void *, xdg_popup *, uint32_t) {}
+static const xdg_popup_listener pp_listener = {pp_configure, pp_done, pp_repositioned};
+static void                     pxs_configure(void *d, xdg_surface *xs, uint32_t serial)
+{
+    xdg_surface_ack_configure(xs, serial);
+    ((Popup *)d)->configured = true;
+}
+static const xdg_surface_listener pxs_listener = {pxs_configure};
+
+int main(int argc, char **argv)
+{
+    if (argc < 5) {
+        fprintf(stderr,
+                "usage: %s <inner-viewer-socket> <outer-display> <outer-viewer-socket> "
+                "<xw-view>\n",
+                argv[0]);
+        return 2;
+    }
+    inner_vsock   = argv[1];
+    outer_display = argv[2];
+    outer_vsock   = argv[3];
+    viewer_bin    = argv[4];
+    signal(SIGPIPE, SIG_IGN);
+
+    CHECK(viewer_connect(&out.v, outer_vsock), "outer viewer connect");
+    if (!app_open(&app) || !app.seat || !app.ddm) {
+        fprintf(stderr, TEST_NAME ": can't connect the app\n");
+        return 1;
+    }
+    wl_keyboard *kb = wl_seat_get_keyboard(app.seat);
+    wl_keyboard_add_listener(kb, &kb_listener, nullptr);
+    wl_pointer *ptr = wl_seat_get_pointer(app.seat);
+    wl_pointer_add_listener(ptr, &ptr_listener, nullptr);
+    wl_data_device *dd = wl_data_device_manager_get_data_device(app.ddm, app.seat);
+    wl_data_device_add_listener(dd, &dd_listener, nullptr);
+
+    pid_t viewer = spawn_viewer(false);
+
+    // 1. The window and its pixels
+    Toplevel t;
+    CHECK(map_toplevel(&app, &t, W, H, APP_TITLE), "toplevel");
+    std::vector<uint32_t> px;
+    wl_surface_attach(t.surf, pattern_buffer(px, {0, 0, 0, 0}, 0), 0, 0);
+    wl_surface_damage(t.surf, 0, 0, W, H);
+    wl_surface_commit(t.surf);
+    uint32_t win = 0;
+    CHECK(pump_until([&] { return (win = window_id(APP_TITLE)) && shows(win, px); }, 10000),
+          "the app's window (title %s, its pixels) didn't reach the outer viewer (window %u)",
+          APP_TITLE, win);
+    if (!win) {
+        stop_viewer(viewer);
+        return 1;
+    }
+
+    const xwm_rect damage{10, 20, 8, 6};
+    wl_surface_attach(t.surf, pattern_buffer(px, damage, 0xffff0000), 0, 0);
+    wl_surface_damage(t.surf, (int)damage.x, (int)damage.y, (int)damage.w, (int)damage.h);
+    wl_surface_commit(t.surf);
+    CHECK(pump_until([&] { return shows(win, px); }, 3000), "the damaged update didn't arrive");
+
+    // 2. Keyboard
+    in.ev.clear();
+    xwm_input_key key{};
+    key.surface_id = win;
+    key.key        = 30;
+    key.state      = WL_KEYBOARD_KEY_STATE_PRESSED;
+    viewer_send(&out.v, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    key.state = WL_KEYBOARD_KEY_STATE_RELEASED;
+    viewer_send(&out.v, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    CHECK(pump_until([] { return has_event("key 30 0"); }, 3000),
+          "the key didn't reach the app (got [%s])", joined(in.ev).c_str());
+    CHECK(has_event("key 30 1"), "no press before the release (got [%s])", joined(in.ev).c_str());
+
+    // 3. Pointer
+    in.ev.clear();
+    send_ptr(win, XWM_PTR_ENTER, 10, 12);
+    click(win, 20, 30);
+    CHECK(pump_until([] { return has_event("button 272 0"); }, 3000),
+          "the click didn't reach the app (got [%s])", joined(in.ev).c_str());
+    CHECK(has_event("enter 10 12") && has_event("motion 20 30") && has_event("button 272 1"),
+          "pointer events [%s]", joined(in.ev).c_str());
+
+    // 4. Scroll: one frame, as the real compositor sent it
+    in.ev.clear();
+    xwm_ptr_scroll s{};
+    s.flags       = XWM_SCROLL_HAS_SOURCE | XWM_SCROLL_VALUE | XWM_SCROLL_VALUE120;
+    s.source      = WL_POINTER_AXIS_SOURCE_WHEEL;
+    s.value[0]    = wl_fixed_from_int(15);
+    s.value120[0] = 120;
+    {
+        uint8_t       buf[sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)];
+        xwm_input_ptr p{};
+        p.surface_id = win;
+        p.event_type = XWM_PTR_SCROLL;
+        memcpy(buf, &p, sizeof(p));
+        memcpy(buf + sizeof(p), &s, sizeof(s));
+        viewer_send(&out.v, XWM_MSG_INPUT_PTR, buf, sizeof(buf));
+    }
+    CHECK(pump_until([] { return has_event("frame"); }, 3000), "no scroll frame (got [%s])",
+          joined(in.ev).c_str());
+    const std::string want_scroll = "source 0, v120 0 120, axis 0 15, frame";
+    CHECK(joined(in.ev) == want_scroll, "scroll: got [%s], want [%s]", joined(in.ev).c_str(),
+          want_scroll.c_str());
+
+    // 5. Clipboard, app → outside
+    wl_data_source *src = wl_data_device_manager_create_data_source(app.ddm);
+    wl_data_source_add_listener(src, &src_listener, nullptr);
+    wl_data_source_offer(src, "text/plain;charset=utf-8");
+    wl_data_device_set_selection(dd, src, in.key_serial);
+    CHECK(pump_until(
+              [] {
+                  return std::find(out.sel_mimes.begin(), out.sel_mimes.end(),
+                                   "text/plain;charset=utf-8") != out.sel_mimes.end();
+              },
+              3000),
+          "the app's selection wasn't offered outside (mimes [%s])", joined(out.sel_mimes).c_str());
+    xwm_sel_req req{};
+    snprintf(req.mime, sizeof(req.mime), "text/plain;charset=utf-8");
+    viewer_send(&out.v, XWM_MSG_SEL_REQ, &req, sizeof(req));
+    CHECK(pump_until([] { return out.sel_data_seen; }, 5000), "no SEL_DATA");
+    CHECK(out.sel_data == APP_CLIP, "outside got \"%s\", want \"%s\"", out.sel_data.c_str(),
+          APP_CLIP);
+
+    // 6. Clipboard, outside → app
+    static const char OUT_CLIP[] = "clipboard text from outside";
+    {
+        const char           mimes[] = "\0\0\0\0text/plain";
+        std::vector<uint8_t> p(mimes, mimes + sizeof(mimes));
+        p[0] = 1;
+        viewer_send(&out.v, XWM_MSG_SEL_INCOMING, p.data(), (uint32_t)p.size());
+    }
+    CHECK(pump_until(
+              [] {
+                  return in.offer && std::find(in.offer_mimes.begin(), in.offer_mimes.end(),
+                                               "text/plain") != in.offer_mimes.end();
+              },
+              3000),
+          "the outside selection wasn't offered to the app (mimes [%s])",
+          joined(in.offer_mimes).c_str());
+    if (in.offer) {
+        int fds[2];
+        CHECK(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0, "pipe");
+        wl_data_offer_receive(in.offer, "text/plain", fds[1]);
+        close(fds[1]);
+        wl_display_flush(app.dpy);
+        bool        answered = false, eof = false;
+        std::string got;
+        pump_until(
+            [&] {
+                if (!answered && !out.fetches.empty()) {
+                    std::vector<uint8_t> d(sizeof(xwm_sel_data_hdr) + strlen(OUT_CLIP));
+                    xwm_sel_data_hdr     h{};
+                    snprintf(h.mime, sizeof(h.mime), "%s", out.fetches.front().c_str());
+                    h.nbytes = (uint32_t)strlen(OUT_CLIP);
+                    memcpy(d.data(), &h, sizeof(h));
+                    memcpy(d.data() + sizeof(h), OUT_CLIP, h.nbytes);
+                    viewer_send(&out.v, XWM_MSG_SEL_FETCHED, d.data(), (uint32_t)d.size());
+                    answered = true;
+                }
+                char    buf[256];
+                ssize_t r;
+                while ((r = read(fds[0], buf, sizeof(buf))) > 0) got.append(buf, (size_t)r);
+                if (r == 0) eof = true;
+                return eof;
+            },
+            5000);
+        close(fds[0]);
+        CHECK(answered, "the outer viewer was never asked for its selection");
+        CHECK(eof && got == OUT_CLIP, "the app got \"%s\"%s, want \"%s\"", got.c_str(),
+              eof ? "" : " (no EOF)", OUT_CLIP);
+    }
+
+    CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");
+
+    // 7. Real popups
+    out.titles.clear();
+    viewer = spawn_viewer(true);
+    win    = 0;
+    CHECK(pump_until([&] { return (win = window_id(APP_TITLE)) && shows(win, px); }, 10000),
+          "--real-popups: the window didn't come back");
+    if (win) {
+        in.press_serial = 0;
+        send_ptr(win, XWM_PTR_ENTER, 5, 5);
+        send_ptr(win, XWM_PTR_BUTTON, 5, 5, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
+        CHECK(pump_until([] { return in.press_serial != 0; }, 3000), "no press for the grab");
+
+        Popup           pop;
+        xdg_positioner *pos = xdg_wm_base_create_positioner(app.wm);
+        xdg_positioner_set_size(pos, 30, 20);
+        xdg_positioner_set_anchor_rect(pos, 5, 5, 1, 1);
+        xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);
+        xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        pop.surf = wl_compositor_create_surface(app.comp);
+        pop.xs   = xdg_wm_base_get_xdg_surface(app.wm, pop.surf);
+        xdg_surface_add_listener(pop.xs, &pxs_listener, &pop);
+        pop.pp = xdg_surface_get_popup(pop.xs, t.xs, pos);
+        xdg_popup_add_listener(pop.pp, &pp_listener, &pop);
+        xdg_positioner_destroy(pos);
+        xdg_popup_grab(pop.pp, app.seat, in.press_serial);
+        wl_surface_commit(pop.surf);
+        CHECK(pump_until([&] { return pop.configured || pop.done; }, 3000),
+              "the popup wasn't configured");
+        CHECK(!pop.done, "the popup was dismissed at once");
+        CHECK(pop.x == 6 && pop.y == 6, "popup configured at %d,%d, want 6,6", pop.x, pop.y);
+        wl_surface_attach(pop.surf, make_buffer(&app, 30, 20, 0xff00ff00), 0, 0);
+        wl_surface_commit(pop.surf);
+
+        uint32_t popup_id = 0;
+        CHECK(pump_until(
+                  [&] {
+                      for (const auto &[id, sn] : out.surfaces)
+                          if (sn.parent_id == win && sn.role == XWM_SURFACE_ROLE_POPUP)
+                              popup_id = id;
+                      return popup_id != 0 && out.fbs.count(popup_id) &&
+                             out.fbs[popup_id].width == 30;
+                  },
+                  3000),
+              "the real popup didn't reach the outer viewer");
+        if (popup_id) {
+            const auto &sn = out.surfaces[popup_id];
+            CHECK(sn.popup_x == 6 && sn.popup_y == 6, "outside, the popup is at %d,%d, want 6,6",
+                  sn.popup_x, sn.popup_y);
+        }
+
+        send_ptr(win, XWM_PTR_BUTTON, 5, 5, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+        click(win, 60, 44); // outside the popup
+        CHECK(pump_until([&] { return pop.done; }, 3000),
+              "a click outside didn't dismiss the popup");
+    }
+    CHECK(stop_viewer(viewer), "xw-view (--real-popups) didn't exit 0 on SIGTERM");
+
+    app_close(&app);
+    viewer_close(&out.v);
+    if (failures) return 1;
+    printf(TEST_NAME ": OK\n");
+    return 0;
+}
