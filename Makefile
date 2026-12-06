@@ -117,14 +117,13 @@ server/%.lsan.o: server/%.cpp
 common/%.lsan.o: common/%.cpp
 	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -I. -c $< -o $@
 
-# The viewer's LSan build uses clang: GCC 13's LSan runtime recurses until
-# the stack overflows when GTK dlopens a module using TLS (glibc 2.39), so a
-# gcc-built xw-view-lsan crashes in gtk_init.  clang can't link LSan with the
-# UBSan runtime, so UBSan traps instead (SIGILL, no report: rerun in a
-# debugger to see where).
+# The viewer's leak-checking build uses clang: GCC 13's LSan runtime recurses
+# until the stack overflows when GTK dlopens a module using TLS (glibc 2.39),
+# so a gcc-built xw-view-lsan crashes in gtk_init.  It is ASan (which checks
+# leaks too) + UBSan: clang can't link standalone LSan with the UBSan runtime.
 CLANG_CC          ?= clang
 CLANG_CXX         ?= clang++
-VIEWER_LSAN_EXTRA := -fsanitize=leak,undefined -fsanitize-trap=undefined
+VIEWER_LSAN_EXTRA := -fsanitize=address,undefined -fno-omit-frame-pointer
 
 viewer/%.vlsan.o: viewer/%.cpp
 	$(CLANG_CXX) $(CXXFLAGS_VIEWER) $(VIEWER_LSAN_EXTRA) -I. -c $< -o $@
