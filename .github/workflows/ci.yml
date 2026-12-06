@@ -112,3 +112,31 @@ jobs:
           name: scan-build-report
           path: scan-report/
           if-no-files-found: ignore
+
+  # libFuzzer: each target runs for a short while from the seeds in
+  # fuzz/corpus/; a crash fails the job and its input is uploaded.
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev \
+            clang-18 libclang-rt-18-dev
+
+      - name: make fuzz-run
+        run: make -j"$(nproc)" fuzz-run FUZZ_SECONDS=120 CLANG_CC=clang-18 CLANG_CXX=clang++-18
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: fuzz/crash-*
+          if-no-files-found: ignore
