@@ -3,8 +3,7 @@
 #include <vector>
 #include <string>
 #include <stdint.h>
-
-struct xwm_state;
+#include "state.hpp"
 
 // Register the wl_data_device_manager global and initialise clipboard state.
 void data_device_global_create(struct xwm_state *state);
@@ -19,7 +18,14 @@ void data_device_set_incoming_selection(struct xwm_state               *state,
 // Queues the bytes for a non-blocking write into the app's pipe fd captured
 // in offer_receive().  Data from a viewer that wasn't asked is ignored.
 void data_device_deliver_incoming_fetch(struct xwm_state *state, uint64_t viewer_id,
-                                        const char *mime, const uint8_t *data, uint32_t nbytes);
+                                        xwm_sel_kind kind, const char *mime, const uint8_t *data,
+                                        uint32_t nbytes);
+
+// An app called receive() on an offer of the real compositor's selection:
+// ask the primary viewer for the data, to be written into fd (the app's
+// pipe; closed at once, giving the app EOF, when no viewer can be asked).
+void data_device_request_incoming(struct xwm_state *state, xwm_sel_kind kind, const char *mime,
+                                  int fd);
 
 // A viewer went away: close the pipes of app receives it was asked to serve,
 // so the apps see EOF instead of waiting forever.

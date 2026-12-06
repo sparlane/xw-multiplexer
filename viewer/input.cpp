@@ -521,6 +521,7 @@ bool input_init(ViewerDisplayImpl *impl, ViewerConnection *conn)
             wl_display_roundtrip(impl->display);
         }
     }
+    primary_selection_init(impl, in->seat);
 
     return true;
 }

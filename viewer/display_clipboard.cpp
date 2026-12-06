@@ -62,6 +62,7 @@ void write_and_close(int fd, const uint8_t *buf, uint32_t len)
 // SEL_FETCHED back to the server.
 struct PendingFetch {
     ViewerDisplayImpl   *impl;
+    xwm_msg_type         reply; // SEL_FETCHED or PSEL_FETCHED
     std::string          mime;
     std::vector<uint8_t> data;
     int                  read_fd = -1;
@@ -105,18 +106,19 @@ static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_da
         memcpy(payload.data(), &hdr, sizeof(hdr));
         if (!pf->data.empty())
             memcpy(payload.data() + sizeof(hdr), pf->data.data(), pf->data.size());
-        xwm_send(pf->impl->conn->fd(), XWM_MSG_SEL_FETCHED, payload.data(),
-                 (uint32_t)payload.size());
+        xwm_send(pf->impl->conn->fd(), pf->reply, payload.data(), (uint32_t)payload.size());
     }
 
     delete pf;
     return G_SOURCE_REMOVE;
 }
 
-void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd)
+void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd,
+                      xwm_msg_type reply)
 {
     auto *pf    = new PendingFetch{};
     pf->impl    = impl;
+    pf->reply   = reply;
     pf->mime    = mime;
     pf->read_fd = read_fd;
     g_unix_fd_add(read_fd, (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_ERR), on_fetch_pipe_readable,

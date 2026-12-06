@@ -57,6 +57,16 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SEL_FETCH    = 0x55, // server→viewer: request data from compositor selection
     XWM_MSG_SEL_FETCHED  = 0x56, // viewer→server: compositor selection data response
 
+    // Primary selection (v14): the same messages and payloads as SEL_*, for
+    // zwp_primary_selection_v1 (middle-click paste)
+    XWM_MSG_PSEL_OFFER    = 0x58, // server→viewer: app set its primary selection
+    XWM_MSG_PSEL_CLEAR    = 0x59, // server→viewer: app cleared it
+    XWM_MSG_PSEL_REQ      = 0x5A, // viewer→server: request its data in a MIME type
+    XWM_MSG_PSEL_DATA     = 0x5B, // server→viewer: answer to PSEL_REQ
+    XWM_MSG_PSEL_INCOMING = 0x5C, // viewer→server: the compositor's primary selection
+    XWM_MSG_PSEL_FETCH    = 0x5D, // server→viewer: request its data
+    XWM_MSG_PSEL_FETCHED  = 0x5E, // viewer→server: answer to PSEL_FETCH
+
     // Drag-and-drop (app → real compositor direction)
     XWM_MSG_DND_START    = 0x60, // server→viewer: app initiated drag (MIME list + actions)
     XWM_MSG_DND_CANCEL   = 0x61, // server→viewer: drag was cancelled
@@ -101,7 +111,8 @@ enum xwm_encoding : uint32_t {
 //      value120, stop, direction)
 //  12: FRAME may be XWM_ENC_ZSTD (sent instead of ZLIB to viewers at 12+)
 //  13: CURSOR_SHAPE (wp_cursor_shape_v1)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 13;
+//  14: PSEL_* (primary selection)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 14;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -511,7 +522,8 @@ struct __attribute__((packed)) xwm_sel_data_hdr {
 // Largest clipboard / DnD transfer (nbytes) either side sends; with its
 // header it is the server's largest inbound message (16 MiB).  Data that
 // doesn't fit isn't transferred: the reader gets an empty transfer.  Every
-// SEL_REQ / DND_DATA_REQ / SEL_FETCH gets exactly one answer.
+// SEL_REQ / PSEL_REQ / DND_DATA_REQ / SEL_FETCH / PSEL_FETCH gets exactly one
+// answer.
 static constexpr uint32_t XWM_MAX_SEL_DATA_BYTES =
     16 * 1024 * 1024 - (uint32_t)sizeof(xwm_sel_data_hdr);
 

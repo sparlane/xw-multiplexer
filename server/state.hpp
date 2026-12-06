@@ -8,11 +8,19 @@
 
 struct xwm_session; // defined in session.cpp
 
-// Pending incoming fetch: app called wl_data_offer.receive(), waiting for viewer data.
+// The two selections apps can set and paste from.
+enum xwm_sel_kind : uint8_t {
+    XWM_SEL_CLIPBOARD = 0, // wl_data_device (SEL_* messages)
+    XWM_SEL_PRIMARY   = 1, // zwp_primary_selection_device_v1 (PSEL_* messages)
+};
+
+// Pending incoming fetch: an app called receive() on an offer of the real
+// compositor's selection and waits for the viewer's data.
 struct xwm_pending_fetch {
-    int         fd; // write end of app's pipe (close after writing)
-    std::string mime;
-    uint64_t    viewer_id; // viewer that was sent SEL_FETCH for this request
+    int          fd; // write end of app's pipe (close after writing)
+    std::string  mime;
+    uint64_t     viewer_id; // viewer that was sent SEL_FETCH / PSEL_FETCH for this request
+    xwm_sel_kind kind = XWM_SEL_CLIPBOARD;
 };
 
 struct xwm_incoming_writer; // data_device.cpp: async write of clipboard data to an app
@@ -125,7 +133,12 @@ struct xwm_state {
     // Incoming selection from real compositor (forwarded by viewer)
     std::vector<std::string> incoming_mimes;
     bool                     has_incoming_sel = false;
-    // Pending receive() calls: app is waiting for data from the incoming selection
+    // Primary selection (primary_selection.cpp): the app's source, the
+    // devices, and the real compositor's selection (forwarded by the viewer)
+    struct wl_resource      *psel_source = nullptr; // zwp_primary_selection_source_v1
+    struct wl_list           primary_devices;       // psel_device::link
+    std::vector<std::string> incoming_primary_mimes;
+    // Pending receive() calls (both selections): an app waits for data from the incoming selection
     std::vector<xwm_pending_fetch> incoming_pending;
     // Clipboard data being written (non-blocking) into apps' receive pipes
     std::vector<xwm_incoming_writer *> incoming_writers;

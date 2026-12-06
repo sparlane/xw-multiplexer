@@ -77,7 +77,7 @@ static void data_source_resource_destroy(struct wl_resource *res)
     // Clear global references
     if (state->sel_source == res) {
         state->sel_source = nullptr;
-        session_send_sel_clear(state);
+        session_send_sel_clear(state, XWM_SEL_CLIPBOARD);
     }
     if (state->dnd_source == res) {
         state->dnd_source = nullptr;
@@ -112,14 +112,20 @@ static void offer_receive(wl_client *, wl_resource *res, const char *mime_type, 
         return;
     }
 
+    data_device_request_incoming(state, XWM_SEL_CLIPBOARD, mime_type, fd);
+}
+
+void data_device_request_incoming(struct xwm_state *state, xwm_sel_kind kind, const char *mime,
+                                  int fd)
+{
     // Ask the primary viewer for the data; the app waits on its pipe.  With
     // no viewer to ask, close the pipe now so the app sees EOF.
-    uint64_t viewer_id = session_send_sel_fetch(state, mime_type);
+    uint64_t viewer_id = session_send_sel_fetch(state, kind, mime);
     if (viewer_id == 0) {
         close(fd);
         return;
     }
-    state->incoming_pending.push_back({fd, std::string(mime_type), viewer_id});
+    state->incoming_pending.push_back({fd, std::string(mime), viewer_id, kind});
 }
 
 static void offer_finish(wl_client *, wl_resource *) {}
@@ -134,6 +140,25 @@ static const struct wl_data_offer_interface data_offer_impl = {
     .finish      = offer_finish,
     .set_actions = offer_set_actions,
 };
+
+// Tell a data device about the real compositor's selection (none: cleared).
+static void send_incoming_selection(xwm_data_device *dd)
+{
+    struct xwm_state *state = dd->state;
+    if (state->incoming_mimes.empty()) {
+        wl_data_device_send_selection(dd->resource, nullptr);
+        return;
+    }
+    // A server-created offer (id 0), announced, then its MIME types, then
+    // made the selection.
+    auto *offer_res = wl_resource_create(dd->client, &wl_data_offer_interface,
+                                         wl_resource_get_version(dd->resource), 0);
+    if (!offer_res) return;
+    wl_resource_set_implementation(offer_res, &data_offer_impl, state, nullptr);
+    wl_data_device_send_data_offer(dd->resource, offer_res);
+    for (auto &m : state->incoming_mimes) wl_data_offer_send_offer(offer_res, m.c_str());
+    wl_data_device_send_selection(dd->resource, offer_res);
+}
 
 // ---------------------------------------------------------------------------
 // wl_data_device implementation
@@ -181,12 +206,14 @@ static void dd_set_selection(wl_client *client, wl_resource *device_res, wl_reso
         return;
     }
 
-    // Update current selection source
+    // The source it replaces is cancelled (its app no longer owns the clipboard).
+    if (state->sel_source && state->sel_source != source_res)
+        wl_data_source_send_cancelled(state->sel_source);
     state->sel_source = source_res;
 
     if (!source_res) {
         // App cleared the clipboard
-        session_send_sel_clear(state);
+        session_send_sel_clear(state, XWM_SEL_CLIPBOARD);
         return;
     }
 
@@ -195,7 +222,7 @@ static void dd_set_selection(wl_client *client, wl_resource *device_res, wl_reso
 
     // Broadcast the new selection MIME types to the primary viewer
     auto payload = build_sel_offer_payload(src->mimes);
-    session_send_sel_offer(state, payload.data(), (uint32_t)payload.size());
+    session_send_sel_offer(state, XWM_SEL_CLIPBOARD, payload.data(), (uint32_t)payload.size());
 }
 
 static void dd_release(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -245,6 +272,8 @@ static void ddm_get_data_device(wl_client *client, wl_resource *mgr_res, uint32_
     wl_list_insert(&state->data_devices, &dd->link);
 
     wl_resource_set_implementation(r, &data_device_impl, dd, data_device_resource_destroy);
+    // An app started after the real clipboard was set can paste it too.
+    if (state->has_incoming_sel) send_incoming_selection(dd);
 }
 
 static const struct wl_data_device_manager_interface ddm_impl = {
@@ -279,25 +308,7 @@ void data_device_set_incoming_selection(struct xwm_state               *state,
     state->has_incoming_sel = !mimes.empty();
 
     xwm_data_device *dd;
-    wl_list_for_each(dd, &state->data_devices, link)
-    {
-        if (mimes.empty()) {
-            // Clear selection
-            wl_data_device_send_selection(dd->resource, nullptr);
-            continue;
-        }
-
-        // Create server-side data offer resource (ID 0 = server-allocated)
-        auto *offer_res = wl_resource_create(dd->client, &wl_data_offer_interface, 3, 0);
-        if (!offer_res) continue;
-        wl_resource_set_implementation(offer_res, &data_offer_impl, state, nullptr);
-
-        // Announce the offer to the client, then enumerate MIME types, then
-        // set as the active selection.
-        wl_data_device_send_data_offer(dd->resource, offer_res);
-        for (auto &m : mimes) wl_data_offer_send_offer(offer_res, m.c_str());
-        wl_data_device_send_selection(dd->resource, offer_res);
-    }
+    wl_list_for_each(dd, &state->data_devices, link) send_incoming_selection(dd);
 }
 
 // ---------------------------------------------------------------------------
@@ -412,10 +423,11 @@ static void start_incoming_write(struct xwm_state *state, int fd, const uint8_t 
 // app that called wl_data_offer.receive().
 // ---------------------------------------------------------------------------
 void data_device_deliver_incoming_fetch(struct xwm_state *state, uint64_t viewer_id,
-                                        const char *mime, const uint8_t *data, uint32_t nbytes)
+                                        xwm_sel_kind kind, const char *mime, const uint8_t *data,
+                                        uint32_t nbytes)
 {
     for (auto it = state->incoming_pending.begin(); it != state->incoming_pending.end(); ++it) {
-        if (it->viewer_id == viewer_id && it->mime == mime) {
+        if (it->viewer_id == viewer_id && it->kind == kind && it->mime == mime) {
             int fd = it->fd;
             state->incoming_pending.erase(it);
             start_incoming_write(state, fd, data, nbytes);

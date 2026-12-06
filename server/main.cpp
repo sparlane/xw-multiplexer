@@ -3,6 +3,7 @@
 #include "compositor.hpp"
 #include "presentation.hpp"
 #include "cursor_shape.hpp"
+#include "primary_selection.hpp"
 #include "output.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
@@ -88,6 +89,7 @@ int main(int argc, char *argv[])
 
     // Data device manager (clipboard/DnD — GTK requires this to start)
     data_device_global_create(state);
+    primary_selection_global_create(state);
 
     // Session manager: viewer socket (separate from Wayland socket)
     const char *sess_name = socket_name ? socket_name : socket;

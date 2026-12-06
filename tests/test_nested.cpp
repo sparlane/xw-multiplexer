@@ -20,6 +20,7 @@
  *     viewer, and fetching it returns the app's data through both servers.
  *  7. Clipboard outside → app: a selection set by the outer viewer is
  *     offered to the app, and receiving it returns the viewer's data.
+ *     The primary selection does the same, both ways.
  *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
@@ -32,6 +33,7 @@
 #include "harness.hpp"
 #include "../common/frame_codec.hpp"
 #include "../cursor-shape-v1-client.h"
+#include "../primary-selection-unstable-v1-client.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -201,6 +203,10 @@ struct Outer {
     std::string                         sel_data;
     std::vector<std::string>            fetches;          // SEL_FETCH mimes
     uint32_t                            cursor_shape = 0; // last CURSOR_SHAPE
+    std::vector<std::string>            psel_mimes;       // last PSEL_OFFER
+    bool                                psel_data_seen = false;
+    std::string                         psel_data;
+    std::vector<std::string>            psel_fetches; // PSEL_FETCH mimes
 };
 static Outer out;
 static App   app;
@@ -253,6 +259,22 @@ static void handle(const Msg &m)
     case XWM_MSG_SEL_OFFER:
         out.sel_mimes = parse_mimes(m);
         break;
+    case XWM_MSG_PSEL_OFFER:
+        out.psel_mimes = parse_mimes(m);
+        break;
+    case XWM_MSG_PSEL_DATA: {
+        auto h             = payload<xwm_sel_data_hdr>(m);
+        out.psel_data_seen = true;
+        if (m.data.size() >= sizeof(h) + h.nbytes)
+            out.psel_data.assign((const char *)m.data.data() + sizeof(h), h.nbytes);
+        break;
+    }
+    case XWM_MSG_PSEL_FETCH: {
+        auto r                     = payload<xwm_sel_req>(m);
+        r.mime[sizeof(r.mime) - 1] = 0;
+        out.psel_fetches.emplace_back(r.mime);
+        break;
+    }
     case XWM_MSG_SEL_DATA: {
         auto h            = payload<xwm_sel_data_hdr>(m);
         out.sel_data_seen = true;
@@ -285,12 +307,91 @@ static void handle(const Msg &m)
     }
 }
 
-static wp_cursor_shape_manager_v1 *shape_mgr = nullptr;
+static wp_cursor_shape_manager_v1              *shape_mgr = nullptr;
+static zwp_primary_selection_device_manager_v1 *psel_mgr  = nullptr;
 static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface, uint32_t)
 {
     if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name))
         shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
             r, name, &wp_cursor_shape_manager_v1_interface, 1);
+    else if (!strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name))
+        psel_mgr = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
+            r, name, &zwp_primary_selection_device_manager_v1_interface, 1);
+}
+
+// The app's primary selection: what it is offered, and what it offers.
+static zwp_primary_selection_offer_v1 *psel_offer = nullptr;
+static std::vector<std::string>        psel_pending_mimes, psel_offer_mimes;
+static void psel_offer_mime(void *, zwp_primary_selection_offer_v1 *, const char *mime)
+{
+    psel_pending_mimes.emplace_back(mime);
+}
+static const zwp_primary_selection_offer_v1_listener psel_offer_listener = {psel_offer_mime};
+static void psel_data_offer(void *, zwp_primary_selection_device_v1 *,
+                            zwp_primary_selection_offer_v1 *o)
+{
+    psel_pending_mimes.clear();
+    zwp_primary_selection_offer_v1_add_listener(o, &psel_offer_listener, nullptr);
+}
+static void psel_selection(void *, zwp_primary_selection_device_v1 *,
+                           zwp_primary_selection_offer_v1 *o)
+{
+    if (psel_offer && psel_offer != o) zwp_primary_selection_offer_v1_destroy(psel_offer);
+    psel_offer       = o;
+    psel_offer_mimes = o ? psel_pending_mimes : std::vector<std::string>{};
+}
+static const zwp_primary_selection_device_v1_listener psel_dev_listener = {psel_data_offer,
+                                                                           psel_selection};
+static const char APP_PRIMARY[] = "primary selection from the app";
+static void       psel_send(void *, zwp_primary_selection_source_v1 *, const char *, int32_t fd)
+{
+    if (write(fd, APP_PRIMARY, strlen(APP_PRIMARY)) < 0) perror("write");
+    close(fd);
+}
+static void psel_cancelled(void *, zwp_primary_selection_source_v1 *s)
+{
+    zwp_primary_selection_source_v1_destroy(s);
+}
+static const zwp_primary_selection_source_v1_listener psel_src_listener = {psel_send,
+                                                                           psel_cancelled};
+
+static bool pump_until(const std::function<bool()> &pred, int timeout_ms);
+
+// Receive the app's offer of `mime` into a pipe, answering the outer
+// viewer's first fetch (in `fetches`) with `data` as `reply`; what the app read.
+static std::string receive_through_outer(const std::function<void(int)> &receive,
+                                         std::vector<std::string> &fetches, uint32_t reply,
+                                         const char *data, bool *answered)
+{
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) return "<pipe>";
+    receive(fds[1]);
+    close(fds[1]);
+    wl_display_flush(app.dpy);
+    bool        eof = false;
+    std::string got;
+    *answered = false;
+    pump_until(
+        [&] {
+            if (!*answered && !fetches.empty()) {
+                std::vector<uint8_t> d(sizeof(xwm_sel_data_hdr) + strlen(data));
+                xwm_sel_data_hdr     h{};
+                snprintf(h.mime, sizeof(h.mime), "%s", fetches.front().c_str());
+                h.nbytes = (uint32_t)strlen(data);
+                memcpy(d.data(), &h, sizeof(h));
+                memcpy(d.data() + sizeof(h), data, h.nbytes);
+                viewer_send(&out.v, reply, d.data(), (uint32_t)d.size());
+                *answered = true;
+            }
+            char    buf[256];
+            ssize_t r;
+            while ((r = read(fds[0], buf, sizeof(buf))) > 0) got.append(buf, (size_t)r);
+            if (r == 0) eof = true;
+            return eof;
+        },
+        5000);
+    close(fds[0]);
+    return eof ? got : got + " (no EOF)";
 }
 static void                       reg_remove(void *, wl_registry *, uint32_t) {}
 static const wl_registry_listener reg_listener = {reg_global, reg_remove};
@@ -603,6 +704,54 @@ int main(int argc, char **argv)
         CHECK(answered, "the outer viewer was never asked for its selection");
         CHECK(eof && got == OUT_CLIP, "the app got \"%s\"%s, want \"%s\"", got.c_str(),
               eof ? "" : " (no EOF)", OUT_CLIP);
+    }
+
+    // 7b. Primary selection, both ways
+    CHECK(psel_mgr, "no zwp_primary_selection_device_manager_v1");
+    if (psel_mgr) {
+        auto *pdev = zwp_primary_selection_device_manager_v1_get_device(psel_mgr, app.seat);
+        zwp_primary_selection_device_v1_add_listener(pdev, &psel_dev_listener, nullptr);
+        auto *psrc = zwp_primary_selection_device_manager_v1_create_source(psel_mgr);
+        zwp_primary_selection_source_v1_add_listener(psrc, &psel_src_listener, nullptr);
+        zwp_primary_selection_source_v1_offer(psrc, "text/plain");
+        zwp_primary_selection_device_v1_set_selection(pdev, psrc, in.key_serial);
+        CHECK(pump_until(
+                  [] {
+                      return std::find(out.psel_mimes.begin(), out.psel_mimes.end(),
+                                       "text/plain") != out.psel_mimes.end();
+                  },
+                  3000),
+              "the app's primary selection wasn't offered outside");
+        xwm_sel_req preq{};
+        snprintf(preq.mime, sizeof(preq.mime), "text/plain");
+        viewer_send(&out.v, XWM_MSG_PSEL_REQ, &preq, sizeof(preq));
+        CHECK(pump_until([] { return out.psel_data_seen; }, 5000), "no PSEL_DATA");
+        CHECK(out.psel_data == APP_PRIMARY, "outside got primary \"%s\"", out.psel_data.c_str());
+
+        static const char    OUT_PRIMARY[] = "primary selection from outside";
+        const char           pm[]          = "\0\0\0\0UTF8_STRING";
+        std::vector<uint8_t> pp(pm, pm + sizeof(pm));
+        pp[0] = 1;
+        viewer_send(&out.v, XWM_MSG_PSEL_INCOMING, pp.data(), (uint32_t)pp.size());
+        CHECK(pump_until(
+                  [] {
+                      return psel_offer &&
+                             std::find(psel_offer_mimes.begin(), psel_offer_mimes.end(),
+                                       "UTF8_STRING") != psel_offer_mimes.end();
+                  },
+                  3000),
+              "the outside primary selection wasn't offered to the app (mimes [%s])",
+              joined(psel_offer_mimes).c_str());
+        if (psel_offer) {
+            bool        answered = false;
+            std::string got      = receive_through_outer(
+                [](int fd) {
+                    zwp_primary_selection_offer_v1_receive(psel_offer, "UTF8_STRING", fd);
+                },
+                out.psel_fetches, XWM_MSG_PSEL_FETCHED, OUT_PRIMARY, &answered);
+            CHECK(answered, "the outer viewer was never asked for its primary selection");
+            CHECK(got == OUT_PRIMARY, "the app got primary \"%s\"", got.c_str());
+        }
     }
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");
