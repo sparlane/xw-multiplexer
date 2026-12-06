@@ -37,19 +37,19 @@ multi-viewer** sessions for native Wayland apps.
   scrolled in, or moved the pointer into. Its input reaches the apps, and the session follows its screen size, scale and
   keyboard layout.
 
-Updates are sent as damaged rectangles (zlib-compressed when worthwhile), and a slow viewer never
+Updates are sent as damaged rectangles (zstd-compressed when worthwhile), and a slow viewer never
 stalls the apps or the other viewers.
 
 ## Building
 
 Requirements: a C++17 compiler, `make`, `pkg-config`, and the development packages for
-libwayland (server and client), `wayland-protocols`, `wayland-scanner`, xkbcommon, pixman, zlib and
+libwayland (server and client), `wayland-protocols`, `wayland-scanner`, xkbcommon, pixman, zlib, zstd and
 GTK 4 (for the viewer). On Debian/Ubuntu:
 
 ```sh
 sudo apt-get install build-essential pkg-config \
     libwayland-dev libwayland-bin wayland-protocols \
-    libxkbcommon-dev libpixman-1-dev zlib1g-dev libgtk-4-dev
+    libxkbcommon-dev libpixman-1-dev zlib1g-dev libzstd-dev libgtk-4-dev
 make            # builds xw-server and xw-view
 make check      # runs the test suite (needs XDG_RUNTIME_DIR)
 ```

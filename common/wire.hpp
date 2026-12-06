@@ -69,6 +69,7 @@ enum xwm_encoding : uint32_t {
     XWM_ENC_RAW   = 0, // uncompressed ARGB/XRGB pixels
     XWM_ENC_ZLIB  = 1, // zlib-deflated pixels
     XWM_ENC_DIRTY = 2, // accepted as an alias of XWM_ENC_ZLIB; not sent
+    XWM_ENC_ZSTD  = 3, // v12: one zstd frame (with its content size)
 };
 
 // Protocol versions.  The server's HELLO carries the newest version it
@@ -97,7 +98,8 @@ enum xwm_encoding : uint32_t {
 //      viewer's version
 //  11: INPUT_PTR XWM_PTR_SCROLL (a whole wl_pointer scroll frame: source,
 //      value120, stop, direction)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 11;
+//  12: FRAME may be XWM_ENC_ZSTD (sent instead of ZLIB to viewers at 12+)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 12;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share

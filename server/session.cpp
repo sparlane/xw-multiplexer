@@ -1075,9 +1075,12 @@ bool session_init(struct xwm_state *state, const char *name)
 
     // Frame compression: XWM_FRAME_COMPRESS=0 disables it; updates larger
     // than XWM_FRAME_COMPRESS_MAX bytes (raw) are compressed on a worker
-    // thread, or sent uncompressed with XWM_FRAME_WORKER=0.
+    // thread, or sent uncompressed with XWM_FRAME_WORKER=0.  Viewers at
+    // protocol 12+ get zstd, unless XWM_FRAME_ZSTD=0 (then zlib, as older
+    // viewers do).
     if (const char *c = getenv("XWM_FRAME_COMPRESS"))
         sess->frame_opts.compress = strcmp(c, "0") != 0;
+    if (const char *z = getenv("XWM_FRAME_ZSTD")) sess->zstd = strcmp(z, "0") != 0;
     if (const char *m = getenv("XWM_FRAME_COMPRESS_MAX")) {
         char *end            = nullptr;
         errno                = 0;

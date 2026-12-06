@@ -10,7 +10,8 @@
  * Pixel data is the covered pixels packed tightly (width*4 bytes per row):
  * the whole surface for a full frame, otherwise each rect's rows in order.
  * With XWM_ENC_ZLIB (or the older alias XWM_ENC_DIRTY) that byte stream is
- * zlib-deflated; with XWM_ENC_RAW it is sent as is.
+ * zlib-deflated, with XWM_ENC_ZSTD it is one zstd frame recording its
+ * content size (protocol 12), and with XWM_ENC_RAW it is sent as is.
  *
  * A rect update is only valid against a framebuffer of the same width,
  * height, format and buffer scale; the server sends a full frame first and
@@ -38,6 +39,8 @@ struct xwm_encode_options {
     size_t compress_max_bytes = 1u << 20;  // larger updates are sent raw
     size_t sample_bytes       = 64u << 10; // trial-compress this much first...
     double min_sample_ratio   = 1.5;       // ...and send raw if it shrinks less
+    bool   zstd               = false;     // XWM_ENC_ZSTD rather than ZLIB (viewers at 12+)
+    int    zstd_level         = 1;
 };
 
 // Encode a FRAME payload into out (which is cleared), leaving `prefix` zero

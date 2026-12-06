@@ -1,6 +1,7 @@
 #include "frame_codec.hpp"
 #include <string.h>
 #include <zlib.h>
+#include <zstd.h>
 
 // Largest surface either side will handle (matches the viewer's limit), and a
 // cap on its area so one frame can't demand more than 256 MiB of pixels.
@@ -64,6 +65,35 @@ static size_t try_deflate(uint8_t *dst, size_t dst_cap, const uint8_t *src, size
     return out;
 }
 
+// Compress src into dst with zstd.  Returns the compressed size, or 0 as
+// try_deflate does.
+static size_t try_zstd(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t n,
+                       const xwm_encode_options &opt)
+{
+    // One context per thread (the server encodes on the event loop and its
+    // worker), freed when the thread ends.
+    struct ctx_holder {
+        ZSTD_CCtx *c = ZSTD_createCCtx();
+        ~ctx_holder() { ZSTD_freeCCtx(c); }
+    };
+    static thread_local ctx_holder holder;
+    ZSTD_CCtx                     *cc = holder.c;
+    if (!cc) return 0;
+    ZSTD_CCtx_reset(cc, ZSTD_reset_session_and_parameters);
+    ZSTD_CCtx_setParameter(cc, ZSTD_c_compressionLevel, opt.zstd_level);
+    ZSTD_CCtx_setParameter(cc, ZSTD_c_checksumFlag, 1); // corruption is detected, as with zlib
+
+    // Trial run on a prefix: bail out early on incompressible content.
+    if (n > opt.sample_bytes * 2) {
+        size_t z = ZSTD_compress2(cc, dst, dst_cap, src, opt.sample_bytes);
+        if (ZSTD_isError(z) || (double)opt.sample_bytes < opt.min_sample_ratio * (double)z)
+            return 0;
+    }
+    size_t z = ZSTD_compress2(cc, dst, dst_cap, src, n);
+    if (ZSTD_isError(z) || z >= n) return 0;
+    return z;
+}
+
 void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
                       uint32_t height, uint32_t format, uint32_t buffer_scale,
                       const uint8_t *pixels, const std::vector<xwm_rect> &rects,
@@ -84,12 +114,14 @@ void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface
     if (opt.compress && raw > 0 && raw <= opt.compress_max_bytes) {
         std::vector<uint8_t> packed(raw);
         gather(packed.data(), width, height, pixels, rects);
-        size_t cap = compressBound((uLong)raw);
+        size_t cap = opt.zstd ? ZSTD_compressBound(raw) : compressBound((uLong)raw);
         out.resize(prefix + hdr_len + cap);
-        size_t z = try_deflate(out.data() + prefix + hdr_len, cap, packed.data(), raw, opt);
+        uint8_t *dst = out.data() + prefix + hdr_len;
+        size_t   z   = opt.zstd ? try_zstd(dst, cap, packed.data(), raw, opt)
+                                : try_deflate(dst, cap, packed.data(), raw, opt);
         if (z > 0) {
             out.resize(prefix + hdr_len + z);
-            fr.encoding         = XWM_ENC_ZLIB;
+            fr.encoding         = opt.zstd ? XWM_ENC_ZSTD : XWM_ENC_ZLIB;
             fr.pixel_data_bytes = (uint32_t)z;
         } else {
             out.resize(prefix + hdr_len + raw);
@@ -164,6 +196,20 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
         uLongf got = (uLongf)expected;
         if (uncompress(inflated.data(), &got, data, fr.pixel_data_bytes) != Z_OK || got != expected)
             return fail(error, "zlib data corrupt or wrong size");
+        src = inflated.data();
+        break;
+    }
+    case XWM_ENC_ZSTD: {
+        // The frame must say it holds exactly the covered pixels, and can't
+        // be shorter than that much data takes (a 128 KiB block is at least
+        // 4 bytes): don't allocate for anything else.
+        if (ZSTD_getFrameContentSize(data, fr.pixel_data_bytes) != expected ||
+            expected / ((size_t)128 * 1024) * 4 > (size_t)fr.pixel_data_bytes + 64)
+            return fail(error, "zstd frame missing or of the wrong size");
+        inflated.resize(expected);
+        size_t got = ZSTD_decompress(inflated.data(), expected, data, fr.pixel_data_bytes);
+        if (ZSTD_isError(got) || got != expected)
+            return fail(error, "zstd data corrupt or wrong size");
         src = inflated.data();
         break;
     }

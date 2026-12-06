@@ -62,14 +62,18 @@ static bool apply_msg(xwm_framebuffer &fb, const std::vector<uint8_t> &msg,
 static void test_round_trips()
 {
     const xwm_encode_options variants[] = {
-        {},                                   // default: compress up to 1 MiB
-        {false, 1, 1u << 20, 64u << 10, 1.5}, // never compress
-        {true, 1, 4096, 1024, 1.5},           // tiny cap: big updates go raw
-        {true, 6, 1u << 30, 512, 100.0},      // demanding sample ratio
+        {},                                        // default: compress up to 1 MiB
+        {false, 1, 1u << 20, 64u << 10, 1.5},      // never compress
+        {true, 1, 4096, 1024, 1.5},                // tiny cap: big updates go raw
+        {true, 6, 1u << 30, 512, 100.0},           // demanding sample ratio
+        {true, 1, 1u << 20, 64u << 10, 1.5, true}, // zstd
+        {true, 1, 4096, 1024, 1.5, true, 3},       // zstd, tiny cap
+        {true, 1, 1u << 30, 512, 100.0, true, -1}, // zstd, demanding sample ratio
     };
-    int frames = 0;
-    for (int iter = 0; iter < 200; ++iter) {
-        const xwm_encode_options &opt = variants[iter % 4];
+    const int nvariants = sizeof(variants) / sizeof(variants[0]);
+    int       frames    = 0;
+    for (int iter = 0; iter < 280; ++iter) {
+        const xwm_encode_options &opt = variants[iter % nvariants];
         uint32_t                  w = 1 + rnd() % 300, h = 1 + rnd() % 200;
         bool                      noisy = (iter % 3) == 0;
 
@@ -143,6 +147,17 @@ static void test_compression_choice()
     xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {{0, 0, 10, 10}}, capped);
     memcpy(&fr, msg.data(), sizeof(fr));
     CHECK(fr.encoding == XWM_ENC_ZLIB, "small update under the cap not compressed");
+
+    xwm_encode_options zstd;
+    zstd.zstd = true;
+    xwm_encode_frame(msg, 0, 1, w, h, 1, 1, flat.data(), {}, zstd);
+    memcpy(&fr, msg.data(), sizeof(fr));
+    CHECK(fr.encoding == XWM_ENC_ZSTD, "flat frame not zstd-compressed");
+    CHECK(fr.pixel_data_bytes * 50 < w * h * 4, "flat frame zstd-compressed only to %u bytes",
+          fr.pixel_data_bytes);
+    xwm_encode_frame(msg, 0, 1, nw, nh, 1, 1, big_noise.data(), {}, zstd);
+    memcpy(&fr, msg.data(), sizeof(fr));
+    CHECK(fr.encoding == XWM_ENC_RAW, "noise frame should fall back to RAW with zstd too");
 }
 
 static void test_rejects()
@@ -237,6 +252,29 @@ static void test_rejects()
         xwm_apply_frame(scratch, m.data(), m.size(), nullptr, &err);
         CHECK(err && strstr(err, "too short"), "short zlib data not refused up front (%s)",
               err ? err : "accepted");
+    }
+    {
+        xwm_encode_options zo;
+        zo.zstd = true;
+        std::vector<uint8_t> z;
+        xwm_encode_frame(z, 0, 3, w, h, 1, 1, img.data(), {}, zo);
+        CHECK(hdr_of(z)->encoding == XWM_ENC_ZSTD, "expected a zstd frame");
+        xwm_framebuffer zfb;
+        CHECK(apply_msg(zfb, z) && zfb.pixels == img, "zstd frame didn't round-trip");
+        std::vector<uint8_t> m = z;
+        m[m.size() - 6] ^= 0x5A; // corrupt the data: the checksum catches it
+        expect_reject("corrupt zstd", m, fb);
+        // The frame's content size doesn't match the surface: refused
+        m                 = z;
+        hdr_of(m)->height = h / 2;
+        expect_reject("zstd content size mismatch", m, fb);
+        m                 = z;
+        hdr_of(m)->width  = 4096;
+        hdr_of(m)->height = 4096;
+        expect_reject("zstd frame too short for 4096x4096", m, fb);
+        m = z;
+        m[sizeof(xwm_frame)] ^= 0xFF; // not a zstd frame
+        expect_reject("bad zstd magic", m, fb);
     }
     CHECK(fb.pixels == before.pixels, "framebuffer changed by rejected frames");
 
