@@ -233,6 +233,21 @@ void surface_update_viewer_input(xwm_state *state, xwm_surface_data *surf)
     if (!same) session_surface_input_region(state, surf);
 }
 
+static void held_buffer_destroyed(wl_listener *l, void *)
+{
+    xwm_surface_data *d = wl_container_of(l, d, held_buffer_destroy);
+    wl_list_remove(&d->held_buffer_destroy.link);
+    d->held_buffer = nullptr;
+}
+
+static void release_held_buffer(xwm_surface_data *d)
+{
+    if (!d->held_buffer) return;
+    wl_buffer_send_release(d->held_buffer);
+    wl_list_remove(&d->held_buffer_destroy.link);
+    d->held_buffer = nullptr;
+}
+
 static void surface_commit(wl_client *, wl_resource *res)
 {
     auto *d = (xwm_surface_data *)wl_resource_get_user_data(res);
@@ -377,9 +392,17 @@ static void surface_commit(wl_client *, wl_resource *res)
             }
             new_content = true;
 
-            // Release the buffer back to the client immediately
-            wl_buffer_send_release(d->current.buffer);
-            d->current.buffer = nullptr; // we have our copy
+            // We have our copy: release the buffer back to the client now,
+            // or (XWM_HOLD_BUFFERS) when the next one replaces it.
+            release_held_buffer(d);
+            if (d->state && d->state->hold_buffers) {
+                d->held_buffer                = d->current.buffer;
+                d->held_buffer_destroy.notify = held_buffer_destroyed;
+                wl_resource_add_destroy_listener(d->held_buffer, &d->held_buffer_destroy);
+            } else {
+                wl_buffer_send_release(d->current.buffer);
+            }
+            d->current.buffer = nullptr;
         }
     }
 
@@ -502,6 +525,7 @@ void surface_resource_destroy(wl_resource *res)
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
     destroy_frame_callbacks(&d->pending.frame_callbacks);
     destroy_frame_callbacks(&d->current.frame_callbacks);
+    release_held_buffer(d);
 
     delete d;
 }
@@ -743,6 +767,7 @@ static void compositor_bind(wl_client *client, void *data, uint32_t version, uin
 void compositor_global_create(struct xwm_state *state)
 {
     wl_list_init(&state->surfaces);
+    if (const char *h = getenv("XWM_HOLD_BUFFERS")) state->hold_buffers = strcmp(h, "0") != 0;
     wl_global_create(state->display, &wl_compositor_interface, 5, state, compositor_bind);
 }
 
