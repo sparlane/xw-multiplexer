@@ -192,7 +192,7 @@ void viewer_disconnect(viewer_conn *v)
     // If this was the primary, promote the first surviving viewer
     if (was_primary) {
         for (auto *other : sess->viewers) {
-            if (!other->dead) {
+            if (viewer_live(other)) {
                 other->is_primary = true;
                 XWM_LOG_INFO << "session: promoted fd=" << other->fd << " to primary\n";
                 seat_release_all(sess->state);
@@ -371,7 +371,7 @@ void viewers_broadcast(xwm_session *sess, const std::shared_ptr<const std::vecto
     if (!buf) return;
     // Index loop: viewer_enqueue may disconnect (but never erases) viewers.
     for (size_t i = 0; i < sess->viewers.size(); ++i)
-        if (!sess->viewers[i]->dead) viewer_enqueue(sess->viewers[i], buf, coalesce_key);
+        if (viewer_live(sess->viewers[i])) viewer_enqueue(sess->viewers[i], buf, coalesce_key);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +499,7 @@ bool session_has_viewers(const struct xwm_state *state)
 {
     if (!state->session) return false;
     for (const viewer_conn *v : state->session->viewers)
-        if (!v->dead) return true;
+        if (viewer_live(v)) return true;
     return false;
 }
 
@@ -522,13 +522,12 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         return;
     }
 
-    auto *v       = new viewer_conn{};
-    v->sess       = sess;
-    v->id         = sess->next_viewer_id++;
-    v->fd         = client_fd;
-    v->is_primary = (primary_viewer(sess) == nullptr);
-    v->source     = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), client_fd,
-                                         WL_EVENT_READABLE, on_viewer_event, v);
+    auto *v   = new viewer_conn{};
+    v->sess   = sess;
+    v->id     = sess->next_viewer_id++;
+    v->fd     = client_fd;
+    v->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), client_fd,
+                                     WL_EVENT_READABLE, on_viewer_event, v);
     if (!v->source) {
         fprintf(stderr, "session: failed to watch viewer fd=%d\n", client_fd);
         close(client_fd);
@@ -536,17 +535,10 @@ static void accept_viewer(xwm_session *sess, int client_fd)
         return;
     }
     sess->viewers.push_back(v);
-    compositor_viewer_attached(sess->state);
 
+    // The session's state follows its ATTACH_ACK (on_attach_ack), once its
+    // protocol version is known.
     send_hello(v, sess->name.c_str());
-
-    // Send current state of all surfaces: announced windows and the cursor
-    xwm_surface_data *surf;
-    wl_list_for_each(surf, &sess->state->surfaces, link)
-    {
-        if (!surf->snapshot.empty() && (surf->announced || surf->role == XWM_SURFACE_ROLE_CURSOR))
-            send_surface_snapshot(v, surf);
-    }
 }
 
 static int on_viewer_accept(int /*fd*/, uint32_t /*mask*/, void *data)
@@ -651,8 +643,22 @@ static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
         viewer_disconnect(v);
         return;
     }
-    v->version = agreed;
+    if (v->attached) return; // a repeated ACK changes nothing
+    v->version  = agreed;
+    v->attached = true;
     XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
+
+    xwm_session *sess = v->sess;
+    if (!primary_viewer(sess)) v->is_primary = true;
+    compositor_viewer_attached(sess->state);
+
+    // Current state of all surfaces: announced windows and the cursor
+    xwm_surface_data *surf;
+    wl_list_for_each(surf, &sess->state->surfaces, link)
+    {
+        if (!surf->snapshot.empty() && (surf->announced || surf->role == XWM_SURFACE_ROLE_CURSOR))
+            send_surface_snapshot(v, surf);
+    }
 }
 
 static void on_viewer_output(viewer_conn *v, const uint8_t *data, size_t size)
@@ -875,7 +881,10 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
 {
     xwm_state *state   = v->sess->state;
     const bool primary = v->is_primary;
-    switch ((xwm_msg_type)hdr.msg_type) {
+    const auto type    = (xwm_msg_type)hdr.msg_type;
+    // Before ATTACH_ACK a connection may only attach or ask to run a program.
+    if (!v->attached && type != XWM_MSG_ATTACH_ACK && type != XWM_MSG_RUN) return;
+    switch (type) {
     case XWM_MSG_ATTACH_ACK:
         on_attach_ack(v, data, size);
         break;

@@ -77,9 +77,9 @@ enum xwm_encoding : uint32_t {
 // be at least either side's oldest (else the viewer gives up, or the server
 // closes the connection).  Messages a side doesn't know are skipped, so a
 // side only needs to check the agreed version before sending something
-// newer (xwm_agree_version).  Before ATTACH_ACK the server assumes the
-// viewer speaks only its oldest version: the session state sent on accept
-// holds nothing newer.
+// newer (xwm_agree_version).  The server sends the session's state (and
+// everything else but HELLO and RUN_RESULT) only after ATTACH_ACK, so it is
+// always in the agreed version.
 //   1: FRAME always covers the whole surface
 //   2: FRAME may carry damage rects (num_rects > 0), RAW or ZLIB
 //   3: FRAME carries the buffer scale; VIEWER_OUTPUT / VIEWER_KEYMAP; a
