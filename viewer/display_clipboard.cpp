@@ -127,6 +127,10 @@ void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read
 void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes)
 {
     if (!impl->data_device_manager || !impl->data_device) return;
+    // Compositors check the serial: the latest key or button press, else the
+    // keyboard enter (accepted by most while the window has focus).
+    const uint32_t serial =
+        impl->last_input_serial ? impl->last_input_serial : impl->keyboard_serial;
 
     // Destroy any previous source
     if (impl->sel_source) {
@@ -134,8 +138,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
         impl->sel_source = nullptr;
     }
     if (mimes.empty()) {
-        // Pass nullptr = clear selection (requires v2 seat serial; use 0 as best-effort)
-        wl_data_device_set_selection(impl->data_device, nullptr, 0);
+        wl_data_device_set_selection(impl->data_device, nullptr, serial);
         wl_display_flush(impl->display);
         return;
     }
@@ -177,8 +180,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
     };
     wl_data_source_add_listener(impl->sel_source, &sel_source_listener, impl);
 
-    // Use serial 0 (best-effort; some compositors accept this, others may reject)
-    wl_data_device_set_selection(impl->data_device, impl->sel_source, 0);
+    wl_data_device_set_selection(impl->data_device, impl->sel_source, serial);
     wl_display_flush(impl->display);
 }
 
