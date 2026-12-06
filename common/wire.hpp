@@ -116,7 +116,8 @@ enum xwm_encoding : uint32_t {
 //  14: PSEL_* (primary selection)
 //  15: SURFACE_STACK (wl_subsurface.place_above/place_below)
 //  16: SURFACE_VIEWPORT (wp_viewporter)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 16;
+//  17: VIEWER_OUTPUT may carry a fractional scale (xwm_viewer_output_fractional)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 17;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -504,6 +505,12 @@ struct __attribute__((packed)) xwm_viewer_output {
     int32_t phys_height_mm;
     char    make[32]; // NUL-terminated
     char    model[32];
+};
+// Since 17 it may be followed by the real compositor's preferred fractional
+// scale for the viewer's windows (wp_fractional_scale_v1), in 120ths (180 =
+// 1.5); without it the scale is `scale` * 120.  The server tells apps.
+struct __attribute__((packed)) xwm_viewer_output_fractional {
+    uint32_t scale120;
 };
 
 // ---------------------------------------------------------------------------

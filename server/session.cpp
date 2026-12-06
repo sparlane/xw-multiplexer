@@ -722,11 +722,16 @@ static void on_viewer_output(viewer_conn *v, const uint8_t *data, size_t size)
     v->output.height             = o.height;
     v->output.refresh_mhz        = o.refresh_mhz;
     v->output.scale              = o.scale;
-    v->output.phys_width_mm      = o.phys_width_mm;
-    v->output.phys_height_mm     = o.phys_height_mm;
-    v->output.make               = o.make[0] ? o.make : "xwm";
-    v->output.model              = o.model[0] ? o.model : "virtual";
-    v->has_output                = true;
+    v->output.scale120           = o.scale * 120;
+    xwm_viewer_output_fractional f;
+    if (read_payload(data + sizeof(o), size - sizeof(o), &f) && f.scale120 >= 120 &&
+        f.scale120 <= XWM_MAX_BUFFER_SCALE * 120)
+        v->output.scale120 = (int32_t)f.scale120;
+    v->output.phys_width_mm  = o.phys_width_mm;
+    v->output.phys_height_mm = o.phys_height_mm;
+    v->output.make           = o.make[0] ? o.make : "xwm";
+    v->output.model          = o.model[0] ? o.model : "virtual";
+    v->has_output            = true;
     if (v->is_primary) apply_primary_env(v->sess);
 }
 

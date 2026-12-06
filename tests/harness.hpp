@@ -60,6 +60,7 @@ struct App {
     bool                    answer_pings = true; // pong xdg_wm_base.ping
     int                     pings        = 0;    // pings received
     uint32_t                last_ping    = 0;    // its serial
+    uint32_t                wm_version   = 1;    // xdg_wm_base version to bind
 };
 
 static void harness_ping(void *data, xdg_wm_base *b, uint32_t serial)
@@ -86,7 +87,8 @@ static void harness_global(void *d, wl_registry *r, uint32_t name, const char *i
         a->ddm = (wl_data_device_manager *)wl_registry_bind(r, name,
                                                             &wl_data_device_manager_interface, 3);
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
-        a->wm = (xdg_wm_base *)wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
+        a->wm = (xdg_wm_base *)wl_registry_bind(r, name, &xdg_wm_base_interface,
+                                                std::min(ver, a->wm_version));
         xdg_wm_base_add_listener(a->wm, &harness_wm_listener, a);
     }
 }

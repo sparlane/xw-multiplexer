@@ -128,12 +128,13 @@ struct xdg_toplevel_data {
     std::vector<uint32_t> cfg_states;
 };
 
-// The output's size in logical (surface) coordinates.
+// The output's size in logical (surface) coordinates: at its fractional
+// scale, as real compositors present it.
 static void output_logical_size(const xwm_state *state, int32_t *w, int32_t *h)
 {
-    int32_t scale = std::max(state->output.scale, 1);
-    *w            = state->output.width / scale;
-    *h            = state->output.height / scale;
+    const int64_t s120 = std::max(state->output.scale120, 120);
+    *w                 = (int32_t)((int64_t)state->output.width * 120 / s120);
+    *h                 = (int32_t)((int64_t)state->output.height * 120 / s120);
 }
 
 // Send configure_bounds (v4+) and configure, remember them, then ack-able

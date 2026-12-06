@@ -102,8 +102,9 @@ struct xwm_surface_data {
     xwm_surface_viewport snapshot_viewport{};
     int32_t              snapshot_origin_x = 0, snapshot_origin_y = 0;
     double               vp_ox = 0, vp_oy = 0, vp_kx = 1, vp_ky = 1;
-    wl_resource         *viewport = nullptr; // its wp_viewport, if any
-    bool                 entered  = false;   // wl_surface.enter sent
+    wl_resource         *viewport         = nullptr; // its wp_viewport, if any
+    wl_resource         *fractional_scale = nullptr; // its wp_fractional_scale_v1, if any
+    bool                 entered          = false;   // wl_surface.enter sent
 
     // The wl_subsurface giving this surface its role, and those it is the
     // parent of.  Each side clears the other's pointer when it goes, so a

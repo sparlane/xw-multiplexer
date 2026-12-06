@@ -62,6 +62,7 @@ struct xwm_output_info {
     int32_t     height         = 1080;
     int32_t     refresh_mhz    = 60000;
     int32_t     scale          = 1;
+    int32_t     scale120       = 120; // fractional scale, in 120ths (wp_fractional_scale_v1)
     int32_t     phys_width_mm  = 527;
     int32_t     phys_height_mm = 296;
     std::string make           = "xwm";
@@ -70,7 +71,7 @@ struct xwm_output_info {
     bool operator==(const xwm_output_info &o) const
     {
         return width == o.width && height == o.height && refresh_mhz == o.refresh_mhz &&
-               scale == o.scale && phys_width_mm == o.phys_width_mm &&
+               scale == o.scale && scale120 == o.scale120 && phys_width_mm == o.phys_width_mm &&
                phys_height_mm == o.phys_height_mm && make == o.make && model == o.model;
     }
     bool operator!=(const xwm_output_info &o) const { return !(*this == o); }
@@ -137,6 +138,7 @@ struct xwm_state {
     // devices, and the real compositor's selection (forwarded by the viewer)
     struct wl_resource      *psel_source = nullptr; // zwp_primary_selection_source_v1
     struct wl_list           primary_devices;       // psel_device::link
+    struct wl_list           fractional_scales;     // wp_fractional_scale_v1 resources
     std::vector<std::string> incoming_primary_mimes;
     // Pending receive() calls (both selections): an app waits for data from the incoming selection
     std::vector<xwm_pending_fetch> incoming_pending;

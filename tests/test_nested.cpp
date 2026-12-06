@@ -40,6 +40,7 @@
 #include "../cursor-shape-v1-client.h"
 #include "../primary-selection-unstable-v1-client.h"
 #include "../viewporter-client.h"
+#include "../fractional-scale-v1-client.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -331,6 +332,7 @@ static void handle(const Msg &m)
 static wp_cursor_shape_manager_v1              *shape_mgr = nullptr;
 static zwp_primary_selection_device_manager_v1 *psel_mgr  = nullptr;
 static wp_viewporter                           *vporter   = nullptr;
+static wp_fractional_scale_manager_v1          *frac_mgr  = nullptr;
 static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface, uint32_t)
 {
     if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name))
@@ -338,6 +340,9 @@ static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface,
             r, name, &wp_cursor_shape_manager_v1_interface, 1);
     else if (!strcmp(iface, wp_viewporter_interface.name))
         vporter = (wp_viewporter *)wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+    else if (!strcmp(iface, wp_fractional_scale_manager_v1_interface.name))
+        frac_mgr = (wp_fractional_scale_manager_v1 *)wl_registry_bind(
+            r, name, &wp_fractional_scale_manager_v1_interface, 1);
     else if (!strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name))
         psel_mgr = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
             r, name, &zwp_primary_selection_device_manager_v1_interface, 1);
@@ -861,6 +866,40 @@ int main(int argc, char **argv)
         wl_surface_destroy(t2.surf);
         CHECK(pump_until([&] { return !out.surfaces.count(w2); }, 3000),
               "the viewport window didn't go away");
+    }
+
+    // 7d. A fractional scale outside reaches the app through xw-view
+    CHECK(frac_mgr, "no wp_fractional_scale_manager_v1");
+    if (frac_mgr) {
+        static uint32_t                              app_scale = 0;
+        static const wp_fractional_scale_v1_listener fl        = {
+            [](void *, wp_fractional_scale_v1 *, uint32_t s) { app_scale = s; }};
+        wp_fractional_scale_v1 *fs =
+            wp_fractional_scale_manager_v1_get_fractional_scale(frac_mgr, t.surf);
+        wp_fractional_scale_v1_add_listener(fs, &fl, nullptr);
+        wl_display_roundtrip(app.dpy);
+        CHECK(app_scale == 120, "the app's first preferred_scale %u (want 120)", app_scale);
+        auto outer_output = [](uint32_t scale120) {
+            uint8_t           buf[sizeof(xwm_viewer_output) + sizeof(xwm_viewer_output_fractional)];
+            xwm_viewer_output o{};
+            o.width          = 1920;
+            o.height         = 1080;
+            o.refresh_mhz    = 60000;
+            o.scale          = 1;
+            o.phys_width_mm  = 527;
+            o.phys_height_mm = 296;
+            xwm_viewer_output_fractional f{scale120};
+            memcpy(buf, &o, sizeof(o));
+            memcpy(buf + sizeof(o), &f, sizeof(f));
+            viewer_send(&out.v, XWM_MSG_VIEWER_OUTPUT, buf, sizeof(buf));
+        };
+        outer_output(180);
+        CHECK(pump_until([] { return app_scale == 180; }, 3000),
+              "the app's preferred_scale is %u (want 180)", app_scale);
+        outer_output(120);
+        CHECK(pump_until([] { return app_scale == 120; }, 3000),
+              "the app's preferred_scale is %u after the reset (want 120)", app_scale);
+        wp_fractional_scale_v1_destroy(fs);
     }
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");

@@ -9,6 +9,7 @@
 #include "../cursor-shape-v1-client.h"
 #include "../primary-selection-unstable-v1-client.h"
 #include "../viewporter-client.h"
+#include "../fractional-scale-v1-client.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
@@ -127,12 +128,21 @@ void display_report_output(ViewerDisplayImpl *impl)
     msg.phys_height_mm = o->phys_height_mm;
     strncpy(msg.make, o->make.c_str(), sizeof(msg.make) - 1);
     strncpy(msg.model, o->model.c_str(), sizeof(msg.model) - 1);
-    if (impl->output_sent && memcmp(&msg, &impl->last_output_sent, sizeof(msg)) == 0) return;
-    impl->last_output_sent = msg;
-    impl->output_sent      = true;
-    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_OUTPUT, &msg, sizeof(msg));
+    // The fractional scale (protocol 17; an older server ignores it)
+    xwm_viewer_output_fractional frac{impl->fractional_scale120 ? impl->fractional_scale120
+                                                                : (uint32_t)msg.scale * 120};
+    if (impl->output_sent && memcmp(&msg, &impl->last_output_sent, sizeof(msg)) == 0 &&
+        frac.scale120 == impl->last_fractional_sent.scale120)
+        return;
+    impl->last_output_sent     = msg;
+    impl->last_fractional_sent = frac;
+    impl->output_sent          = true;
+    uint8_t buf[sizeof(msg) + sizeof(frac)];
+    memcpy(buf, &msg, sizeof(msg));
+    memcpy(buf + sizeof(msg), &frac, sizeof(frac));
+    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_OUTPUT, buf, sizeof(buf));
     XWM_LOG_INFO << "xw-view: reporting output " << msg.width << "x" << msg.height << " scale "
-                 << msg.scale << "\n";
+                 << msg.scale << " (" << frac.scale120 << "/120)\n";
 }
 
 static void output_geometry(void *data, struct wl_output *, int32_t, int32_t, int32_t pw,
@@ -234,6 +244,17 @@ static void vs_surface_leave(void *data, struct wl_surface *, struct wl_output *
         reselect_output(impl);
     }
 }
+// The real compositor's preferred scale for a window: the session follows
+// the latest (windows are normally all on the output the session follows).
+static void vs_preferred_scale(void *data, wp_fractional_scale_v1 *, uint32_t scale120)
+{
+    auto *vs = (ViewerSurface *)data;
+    if (scale120 < 120 || vs->impl->fractional_scale120 == scale120) return;
+    vs->impl->fractional_scale120 = scale120;
+    display_report_output(vs->impl);
+}
+static const wp_fractional_scale_v1_listener vs_fractional_listener = {vs_preferred_scale};
+
 static const struct wl_surface_listener vs_surface_listener = {
     .enter                      = vs_surface_enter,
     .leave                      = vs_surface_leave,
@@ -274,6 +295,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
     } else if (strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name) == 0) {
         impl->psel_manager = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
             reg, name, &zwp_primary_selection_device_manager_v1_interface, 1);
+    } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+        impl->fractional_mgr = (wp_fractional_scale_manager_v1 *)wl_registry_bind(
+            reg, name, &wp_fractional_scale_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
         impl->viewporter =
             (wp_viewporter *)wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
@@ -355,6 +379,11 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
 
     vs->wl_surf = wl_compositor_create_surface(impl->compositor);
     wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, vs);
+    if (impl->fractional_mgr) {
+        vs->fractional_scale =
+            wp_fractional_scale_manager_v1_get_fractional_scale(impl->fractional_mgr, vs->wl_surf);
+        wp_fractional_scale_v1_add_listener(vs->fractional_scale, &vs_fractional_listener, vs);
+    }
     apply_input_region(impl, vs->id, vs->wl_surf, false);
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
@@ -382,6 +411,7 @@ static void vs_destroy(ViewerSurface *vs)
     if (vs->impl) reselect_output(vs->impl);
     shm_clear(vs->bufs);
     if (vs->viewport) wp_viewport_destroy(vs->viewport);
+    if (vs->fractional_scale) wp_fractional_scale_v1_destroy(vs->fractional_scale);
     if (vs->toplevel) xdg_toplevel_destroy(vs->toplevel);
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
     if (vs->wl_surf) wl_surface_destroy(vs->wl_surf);
@@ -763,6 +793,7 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_theme) wl_cursor_theme_destroy(impl_->cursor_theme);
     if (impl_->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(impl_->cursor_shape_mgr);
     if (impl_->viewporter) wp_viewporter_destroy(impl_->viewporter);
+    if (impl_->fractional_mgr) wp_fractional_scale_manager_v1_destroy(impl_->fractional_mgr);
     if (impl_->cursor_shm) munmap(impl_->cursor_shm, impl_->cursor_size);
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);

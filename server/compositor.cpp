@@ -6,6 +6,7 @@
 #include "output.hpp"
 #include "xdg_shell.hpp"
 #include "viewporter.hpp"
+#include "fractional_scale.hpp"
 #include "../viewporter-server.h"
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
@@ -824,6 +825,7 @@ void surface_resource_destroy(wl_resource *res)
     }
     if (d->subsurface) d->subsurface->surface_res = nullptr;
     if (d->viewport) viewport_surface_destroyed(d->viewport);
+    if (d->fractional_scale) fractional_scale_surface_destroyed(d->fractional_scale);
     for (auto *sub : d->child_subsurfaces) sub->parent_res = nullptr;
     for (auto *p : {&d->pending, &d->cached, &d->current}) {
         destroy_frame_callbacks(&p->frame_callbacks);
