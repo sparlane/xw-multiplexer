@@ -157,6 +157,9 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
         break;
     case XWM_ENC_ZLIB:
     case XWM_ENC_DIRTY: {
+        // deflate expands at most ~1032:1; don't allocate for data that can't fill it
+        if (expected / 1032 > (size_t)fr.pixel_data_bytes + 64)
+            return fail(error, "zlib data too short for the frame");
         inflated.resize(expected);
         uLongf got = (uLongf)expected;
         if (uncompress(inflated.data(), &got, data, fr.pixel_data_bytes) != Z_OK || got != expected)

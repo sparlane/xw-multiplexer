@@ -227,6 +227,16 @@ static void test_rejects()
         m[sizeof(xwm_frame) + 2] ^= 0xFF;
         m[sizeof(xwm_frame) + 3] ^= 0xFF;
         expect_reject("corrupt zlib", m, fb);
+        // a few bytes can't inflate to 4096x4096 pixels: refused before allocating
+        m                 = full;
+        hdr_of(m)->width  = 4096;
+        hdr_of(m)->height = 4096;
+        expect_reject("zlib data too short for its frame", m, fb);
+        xwm_framebuffer scratch;
+        const char     *err = nullptr;
+        xwm_apply_frame(scratch, m.data(), m.size(), nullptr, &err);
+        CHECK(err && strstr(err, "too short"), "short zlib data not refused up front (%s)",
+              err ? err : "accepted");
     }
     CHECK(fb.pixels == before.pixels, "framebuffer changed by rejected frames");
 
