@@ -492,6 +492,13 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
         if (child->announced && d->state) session_popup_moved(d->state, child);
     }
 
+    // Sub-surface stacking changed since the parent's last commit
+    if (d->stack_pending != d->stack) {
+        d->stack     = d->stack_pending;
+        d->restacked = true;
+        if (d->state) session_surface_stack(d->state, d);
+    }
+
     // First content: the surface is now on the (single) output.
     if (new_content && !d->entered && d->state) {
         d->entered = true;
@@ -582,7 +589,10 @@ static void surface_apply_tree(xwm_surface_data *root, xwm_surface_pending &src)
         auto [d, state] = todo.back();
         todo.pop_back();
         surface_apply(d, *state);
-        for (auto *sub : d->child_subsurfaces) {
+        // Reversed, so siblings are applied in creation order
+        auto &kids = d->child_subsurfaces;
+        for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+            auto *sub   = *it;
             auto *child = sub->surface_res ? surface_data_from_resource(sub->surface_res) : nullptr;
             if (!child || !child->has_cache) continue;
             child->has_cache = false;
@@ -773,8 +783,54 @@ static void subsurface_set_position(wl_client *, wl_resource *res, int32_t x, in
     d->pending_y        = y;
 }
 
-static void subsurface_place_above(wl_client *, wl_resource *, wl_resource *) {}
-static void subsurface_place_below(wl_client *, wl_resource *, wl_resource *) {}
+// place_above/place_below: move the sub-surface right above or below a
+// sibling or the parent in the parent's pending stacking order.
+static void subsurface_restack(wl_resource *res, wl_resource *sibling, bool above)
+{
+    auto *sub    = (xwm_subsurface_data *)wl_resource_get_user_data(res);
+    auto *parent = sub->parent_res ? surface_data_from_resource(sub->parent_res) : nullptr;
+    if (!parent || !sub->surface_res) return; // inert
+    auto                *sib_d = sibling ? surface_data_from_resource(sibling) : nullptr;
+    xwm_subsurface_data *ref;
+    if (sib_d == parent) {
+        ref = nullptr;
+    } else if (sib_d && sib_d->subsurface && sib_d->subsurface != sub &&
+               sib_d->subsurface->parent_res == sub->parent_res) {
+        ref = sib_d->subsurface;
+    } else {
+        wl_resource_post_error(res, WL_SUBSURFACE_ERROR_BAD_SURFACE,
+                               "%s is neither the parent nor a sibling",
+                               above ? "place_above" : "place_below");
+        return;
+    }
+    auto &st = parent->stack_pending;
+    st.erase(std::remove(st.begin(), st.end(), sub), st.end());
+    auto at = std::find(st.begin(), st.end(), ref);
+    st.insert(above ? at + 1 : at, sub);
+}
+static void subsurface_place_above(wl_client *, wl_resource *res, wl_resource *sibling)
+{
+    subsurface_restack(res, sibling, true);
+}
+static void subsurface_place_below(wl_client *, wl_resource *res, wl_resource *sibling)
+{
+    subsurface_restack(res, sibling, false);
+}
+
+std::vector<uint32_t> surface_stack_ids(const xwm_surface_data *surf)
+{
+    std::vector<uint32_t> ids;
+    for (auto *sub : surf->stack) {
+        if (ids.size() >= XWM_MAX_STACK_ENTRIES) break;
+        if (!sub) {
+            ids.push_back(surf->id);
+        } else if (auto *c =
+                       sub->surface_res ? surface_data_from_resource(sub->surface_res) : nullptr) {
+            ids.push_back(c->id);
+        }
+    }
+    return ids;
+}
 static void subsurface_set_sync(wl_client *, wl_resource *res)
 {
     ((xwm_subsurface_data *)wl_resource_get_user_data(res))->sync = true;
@@ -806,8 +862,8 @@ static void subsurface_resource_destroy(wl_resource *res)
         }
     }
     if (auto *parent = d->parent_res ? surface_data_from_resource(d->parent_res) : nullptr) {
-        auto &kids = parent->child_subsurfaces;
-        kids.erase(std::remove(kids.begin(), kids.end(), d), kids.end());
+        for (auto *list : {&parent->child_subsurfaces, &parent->stack, &parent->stack_pending})
+            list->erase(std::remove(list->begin(), list->end(), d), list->end());
     }
     delete d;
 }
@@ -864,6 +920,10 @@ static void subcompositor_get_subsurface(wl_client *client, wl_resource *res, ui
     auto *parent_d     = surface_data_from_resource(parent);
     surf_d->subsurface = sub;
     parent_d->child_subsurfaces.push_back(sub);
+    // A new sub-surface goes on top, at once (not on the parent's commit)
+    parent_d->stack.push_back(sub);
+    parent_d->stack_pending.push_back(sub);
+    if (parent_d->restacked && parent_d->state) session_surface_stack(parent_d->state, parent_d);
 
     surf_d->role                = XWM_SURFACE_ROLE_POPUP;
     surf_d->popup_geom_relative = false;

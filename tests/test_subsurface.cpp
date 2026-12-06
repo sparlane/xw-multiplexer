@@ -13,7 +13,12 @@
  *     the toplevel commits; after set_desync the cache stays until the
  *     sub-surface's own next commit, which applies it.
  *  5. A buffer destroyed after attach (pending or cached) is never read.
- *  6. Protocol errors (own connections): a surface as its own parent, and a
+ *  6. Stacking: place_above/place_below take effect on the parent's commit
+ *     (SURFACE_STACK: bottom to top, the parent's id where it is), an
+ *     unchanged order sends nothing, a late viewer gets the order, a new
+ *     sub-surface is added on top at once (and reported), and a
+ *     viewer at protocol 14 never gets SURFACE_STACK.
+ *  7. Protocol errors (own connections): a surface as its own parent, and a
  *     parent that is a descendant of the surface (bad_parent); a surface
  *     that already has an xdg_surface (bad_surface).
  *
@@ -21,6 +26,9 @@
  */
 #define TEST_NAME "test_subsurface"
 #include "harness.hpp"
+
+#include <string>
+#include <vector>
 
 static Viewer viewer;
 
@@ -193,9 +201,79 @@ int main(int argc, char **argv)
     CHECK(wl_display_roundtrip(a.dpy) >= 0, "the server dropped the app");
     wl_subsurface_destroy(gss);
     wl_subsurface_destroy(sss);
+
+    // 6. Stacking
+    Viewer old;
+    CHECK(viewer_connect(&old, argv[1], 14), "protocol 14 viewer connect");
+    auto stack_of = [&](std::vector<uint32_t> *ids) {
+        return [ids, top_id](const Msg &x) {
+            if (x.type != XWM_MSG_SURFACE_STACK) return false;
+            auto h = payload<xwm_surface_stack>(x);
+            if (h.parent_id != top_id) return false;
+            ids->assign(h.count, 0);
+            if (x.data.size() >= sizeof(h) + h.count * sizeof(uint32_t))
+                memcpy(ids->data(), x.data.data() + sizeof(h), h.count * sizeof(uint32_t));
+            return true;
+        };
+    };
+    auto ids_str = [](const std::vector<uint32_t> &v) {
+        std::string s;
+        for (auto i : v) s += std::to_string(i) + " ";
+        return s;
+    };
+    wl_surface    *sa  = wl_compositor_create_surface(a.comp);
+    wl_surface    *sb  = wl_compositor_create_surface(a.comp);
+    wl_subsurface *ssa = wl_subcompositor_get_subsurface(a.sub, sa, top);
+    wl_subsurface *ssb = wl_subcompositor_get_subsurface(a.sub, sb, top);
+    wl_surface_attach(sa, make_buffer(&a, 8, 8, 0xff0000ff), 0, 0);
+    wl_surface_commit(sa);
+    wl_surface_attach(sb, make_buffer(&a, 8, 8, 0xff00ff00), 0, 0);
+    wl_surface_commit(sb);
+    wl_surface_commit(top);
+    uint32_t a_id = 0, b_id = 0;
+    CHECK(viewer_wait(&viewer, &a, new_of(a_id), 2000), "stacking: no SURFACE_NEW for A");
+    CHECK(viewer_wait(&viewer, &a, new_of(b_id), 2000), "stacking: no SURFACE_NEW for B");
+    std::vector<uint32_t> ids;
+    CHECK(!viewer_wait(&viewer, &a, stack_of(&ids), 300), "SURFACE_STACK for creation order");
+
+    wl_subsurface_place_above(ssa, sb);
+    wl_surface_commit(sa);
+    CHECK(!viewer_wait(&viewer, &a, stack_of(&ids), 300),
+          "SURFACE_STACK before the parent's commit");
+    wl_surface_commit(top);
+    CHECK(viewer_wait(&viewer, &a, stack_of(&ids), 2000), "no SURFACE_STACK after place_above");
+    CHECK((ids == std::vector<uint32_t>{top_id, b_id, a_id}), "order [%s] (want %u %u %u)",
+          ids_str(ids).c_str(), top_id, b_id, a_id);
+
+    wl_subsurface_place_below(ssa, top);
+    wl_surface_commit(top);
+    CHECK(viewer_wait(&viewer, &a, stack_of(&ids), 2000), "no SURFACE_STACK after place_below");
+    CHECK((ids == std::vector<uint32_t>{a_id, top_id, b_id}), "order [%s] (want %u %u %u)",
+          ids_str(ids).c_str(), a_id, top_id, b_id);
+    wl_subsurface_place_below(ssa, top); // unchanged
+    wl_surface_commit(top);
+    CHECK(!viewer_wait(&viewer, &a, stack_of(&ids), 300), "SURFACE_STACK for an unchanged order");
+
+    Viewer late;
+    CHECK(viewer_connect(&late, argv[1]), "late viewer connect");
+    CHECK(viewer_wait(&late, &a, stack_of(&ids), 2000), "late viewer: no SURFACE_STACK");
+    CHECK((ids == std::vector<uint32_t>{a_id, top_id, b_id}), "late viewer: order [%s]",
+          ids_str(ids).c_str());
+    viewer_close(&late);
+    // A new sub-surface goes on top at once, and viewers are told
+    wl_surface    *sc2  = wl_compositor_create_surface(a.comp);
+    wl_subsurface *ssc2 = wl_subcompositor_get_subsurface(a.sub, sc2, top);
+    CHECK(viewer_wait(&viewer, &a, stack_of(&ids), 2000), "no SURFACE_STACK for a new sub-surface");
+    CHECK(ids.size() == 4 && ids[0] == a_id && ids[1] == top_id && ids[2] == b_id,
+          "order with a new sub-surface [%s]", ids_str(ids).c_str());
+    wl_subsurface_destroy(ssc2);
+    CHECK(!viewer_wait(&old, &a, stack_of(&ids), 300), "protocol 14 viewer got SURFACE_STACK");
+    viewer_close(&old);
+    wl_subsurface_destroy(ssa);
+    wl_subsurface_destroy(ssb);
     app_close(&a);
 
-    // 6. Protocol errors
+    // 7. Protocol errors
     {
         App e;
         CHECK(app_open(&e), "connect");
@@ -227,6 +305,29 @@ int main(int argc, char **argv)
         wl_subcompositor_get_subsurface(e.sub, s2, s1);
         expect_error(&e, &wl_subcompositor_interface, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
                      "surface with an xdg_surface");
+        app_close(&e);
+    }
+    {
+        App e;
+        CHECK(app_open(&e), "connect");
+        wl_surface    *p1 = wl_compositor_create_surface(e.comp);
+        wl_surface    *c1 = wl_compositor_create_surface(e.comp);
+        wl_surface    *x  = wl_compositor_create_surface(e.comp);
+        wl_subsurface *s1 = wl_subcompositor_get_subsurface(e.sub, c1, p1);
+        wl_subsurface_place_above(s1, x);
+        expect_error(&e, &wl_subsurface_interface, WL_SUBSURFACE_ERROR_BAD_SURFACE,
+                     "place_above an unrelated surface");
+        app_close(&e);
+    }
+    {
+        App e;
+        CHECK(app_open(&e), "connect");
+        wl_surface    *p1 = wl_compositor_create_surface(e.comp);
+        wl_surface    *c1 = wl_compositor_create_surface(e.comp);
+        wl_subsurface *s1 = wl_subcompositor_get_subsurface(e.sub, c1, p1);
+        wl_subsurface_place_below(s1, c1);
+        expect_error(&e, &wl_subsurface_interface, WL_SUBSURFACE_ERROR_BAD_SURFACE,
+                     "place_below itself");
         app_close(&e);
     }
 

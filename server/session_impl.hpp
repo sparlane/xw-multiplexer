@@ -219,6 +219,8 @@ std::vector<uint8_t> input_region_payload(const xwm_surface_data *surf);
 void viewer_mark_frame(viewer_conn *v, uint32_t surface_id, const pixman_region32_t *damage);
 // Drop what v had queued for a surface; it starts again from a full frame.
 void viewer_forget_surface(viewer_conn *v, uint32_t surface_id);
+// SURFACE_STACK for `surf` (empty if it was never restacked).
+msg_buf surface_stack_msg(const struct xwm_surface_data *surf);
 // Encode the FRAME v needs for surface_id.  Returns it, or null with *job
 // set when the worker compresses it, or null with no job when there's
 // nothing to send.

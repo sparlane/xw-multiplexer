@@ -82,6 +82,58 @@ static wl_surface *popup_parent_surface(ViewerDisplayImpl *impl, uint32_t parent
     return nullptr;
 }
 
+// Restack the subsurfaces shown on `parent_id` as its SURFACE_STACK says
+// (from the parent outwards, each right above or below the previous one
+// shown), and commit the parent, which applies it.  Popups that aren't in
+// the list keep their place.
+static void popup_apply_stack(ViewerDisplayImpl *impl, uint32_t parent_id)
+{
+    auto so = impl->stack_orders.find(parent_id);
+    if (so == impl->stack_orders.end()) return;
+    wl_surface *parent = popup_parent_surface(impl, parent_id);
+    if (!parent) return;
+    const auto &ids = so->second;
+    auto        at  = std::find(ids.begin(), ids.end(), parent_id);
+    if (at == ids.end()) return;
+    auto shown = [&](uint32_t id) -> ViewerPopup * {
+        auto it = impl->popups.find(id);
+        if (it == impl->popups.end() || it->second.parent_id != parent_id || !it->second.subsurface)
+            return nullptr;
+        return &it->second;
+    };
+    wl_surface *ref = parent;
+    for (auto it = at + 1; it != ids.end(); ++it)
+        if (ViewerPopup *p = shown(*it)) {
+            wl_subsurface_place_above(p->subsurface, ref);
+            ref = p->wl_surf;
+        }
+    ref = parent;
+    for (auto it = std::make_reverse_iterator(at); it != ids.rend(); ++it)
+        if (ViewerPopup *p = shown(*it)) {
+            wl_subsurface_place_below(p->subsurface, ref);
+            ref = p->wl_surf;
+        }
+    wl_surface_commit(parent);
+    wl_display_flush(impl->display);
+}
+
+void popup_set_stack(ViewerDisplayImpl *impl, const std::vector<uint8_t> &payload)
+{
+    xwm_surface_stack hdr;
+    if (payload.size() < sizeof(hdr)) return;
+    memcpy(&hdr, payload.data(), sizeof(hdr));
+    if (hdr.count > XWM_MAX_STACK_ENTRIES ||
+        payload.size() < sizeof(hdr) + (size_t)hdr.count * sizeof(uint32_t)) {
+        fprintf(stderr, "xw-view: bad SURFACE_STACK, discarding\n");
+        return;
+    }
+    std::vector<uint32_t> ids(hdr.count);
+    if (!ids.empty())
+        memcpy(ids.data(), payload.data() + sizeof(hdr), ids.size() * sizeof(uint32_t));
+    impl->stack_orders[hdr.parent_id] = std::move(ids);
+    popup_apply_stack(impl, hdr.parent_id);
+}
+
 // Positions are relative to the parent's window geometry, which is the
 // origin of the parent's (cropped) image here: they map 1:1 to subsurface
 // positions.  Created once the parent is shown.
@@ -99,6 +151,7 @@ static void popup_create_subsurface(ViewerDisplayImpl *impl, ViewerPopup &pop)
 
     // Register so ptr_enter can map this wl_surface* → XWM surface ID
     impl->wl_to_xwm_id[pop.wl_surf] = pop.id;
+    popup_apply_stack(impl, pop.parent_id);
 }
 
 // Tear down the Wayland objects of the popups placed on `parent_id` (and

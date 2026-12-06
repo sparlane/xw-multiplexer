@@ -255,8 +255,9 @@ static inline bool viewer_send(Viewer *v, uint32_t type, const void *data, uint3
     return xwm_send(v->fd, (xwm_msg_type)type, data, len);
 }
 
-// Connect, wait for HELLO and send ATTACH_ACK.
-static inline bool viewer_connect(Viewer *v, const char *path)
+// Connect, wait for HELLO and send ATTACH_ACK (at `version`).
+static inline bool viewer_connect(Viewer *v, const char *path,
+                                  uint32_t version = XWM_PROTOCOL_VERSION)
 {
     v->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un addr{};
@@ -264,7 +265,7 @@ static inline bool viewer_connect(Viewer *v, const char *path)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
     if (connect(v->fd, (sockaddr *)&addr, sizeof(addr)) < 0) return false;
     if (!viewer_wait_type(v, nullptr, XWM_MSG_HELLO, 2000)) return false;
-    xwm_attach_ack ack{XWM_PROTOCOL_VERSION};
+    xwm_attach_ack ack{version};
     return viewer_send(v, XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
 }
 

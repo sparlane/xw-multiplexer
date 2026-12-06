@@ -155,6 +155,10 @@ struct ViewerDisplayImpl {
         std::vector<xwm_region_rect> rects;
     };
     std::unordered_map<uint32_t, InputRegion> input_regions;
+    // Sub-surface stacking from SURFACE_STACK, by parent id: surface ids
+    // bottom to top, the parent's own id where it is.  Applied when it
+    // arrives and whenever one of them gets its subsurface.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> stack_orders;
 
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;
@@ -266,6 +270,8 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
 void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
 // XWM_MSG_POPUP_PLACE
 void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m);
+// XWM_MSG_SURFACE_STACK (the payload, validated here)
+void popup_set_stack(ViewerDisplayImpl *impl, const std::vector<uint8_t> &payload);
 
 // ---------------------------------------------------------------------------
 // Clipboard and drag-and-drop — display_clipboard.cpp

@@ -95,6 +95,12 @@ struct xwm_surface_data {
     // wl_subsurface outliving either surface is inert.
     xwm_subsurface_data               *subsurface = nullptr;
     std::vector<xwm_subsurface_data *> child_subsurfaces;
+    // Their stacking order, bottom to top, nullptr standing for this
+    // surface (wl_subsurface.place_above/below change `stack_pending`; this
+    // surface's commit applies it).  `restacked` once it isn't simply
+    // creation order above this surface: viewers are then told.
+    std::vector<xwm_subsurface_data *> stack{nullptr}, stack_pending{nullptr};
+    bool                               restacked = false;
 
     // Linked xdg_surface resource for the top-level role, if any.
     wl_resource *xdg_surface_res = nullptr;
@@ -163,3 +169,7 @@ void surface_update_viewer_input(struct xwm_state *state, xwm_surface_data *surf
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);
+
+// The surface ids of `surf`'s stacking order (SURFACE_STACK), bottom to top,
+// with its own id where it is.  At most XWM_MAX_STACK_ENTRIES.
+std::vector<uint32_t> surface_stack_ids(const xwm_surface_data *surf);
