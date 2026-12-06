@@ -1,0 +1,3 @@
+# libxkbcommon 1.6 leaks on some keymap compile errors (e.g. an include it
+# can't find); the server frees everything it is handed.
+leak:libxkbcommon.so

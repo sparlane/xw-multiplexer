@@ -36,3 +36,8 @@ tests/test_ping
 tests/test_idle_frames
 tests/test_version
 tests/test_scroll
+fuzz/fuzz_frame_codec
+fuzz/fuzz_viewer_msgs
+fuzz/crash-*
+fuzz/work/
+fuzz/*.d

@@ -15,9 +15,11 @@ make viewer-check  # leak-check with the viewer step, under a headless weston (n
 make asan-check    # tests against an ASan+UBSan build (errors fatal)
 make tidy          # clang-tidy with .clang-tidy; any finding fails
 make scan          # clang static analyzer (scan-build) over a rebuild; reports in scan-report/
+make fuzz          # build the libFuzzer targets in fuzz/ (needs clang)
+make fuzz-run      # run each fuzz target for FUZZ_SECONDS (default 60) from fuzz/corpus/
 ```
 
-**CI** (`.github/workflows/ci.yml`) runs `format-check`, `check`, `viewer-check` (i.e. `leak-check` with the viewer) + `asan-check`, and `tidy` + `scan` on every push and PR; all must pass. CI uses the LLVM 18 tools: pass `CLANG_TIDY=clang-tidy-18` / `SCAN_BUILD=scan-build-18` / `CLANG_CC=clang-18 CLANG_CXX=clang++-18` if your defaults differ. `.github/workflows/codeql.yml` runs GitHub CodeQL (results in the Security tab, not a merge gate). New clang-tidy findings should be fixed, not suppressed; if a check is genuinely wrong for this codebase, disable it in `.clang-tidy` with a comment saying why.
+**CI** (`.github/workflows/ci.yml`) runs `format-check`, `check`, `viewer-check` (i.e. `leak-check` with the viewer) + `asan-check`, `tidy` + `scan`, and `fuzz-run` (120 s per target) on every push and PR; all must pass. CI uses the LLVM 18 tools: pass `CLANG_TIDY=clang-tidy-18` / `SCAN_BUILD=scan-build-18` / `CLANG_CC=clang-18 CLANG_CXX=clang++-18` if your defaults differ. `.github/workflows/codeql.yml` runs GitHub CodeQL (results in the Security tab, not a merge gate). New clang-tidy findings should be fixed, not suppressed; if a check is genuinely wrong for this codebase, disable it in `.clang-tidy` with a comment saying why.
 
 **Formatting** is enforced in CI: run `make format` before committing. The style lives in `.clang-format` (LLVM-based, 4-space indent, 100 columns, aligned declarations/assignments, includes not reordered). CI uses clang-format 18 (`CLANG_FORMAT=clang-format-18`); other major versions can format differently. The one-time reformat commit is listed in `.git-blame-ignore-revs`; use `git config blame.ignoreRevsFile .git-blame-ignore-revs` locally.
 
@@ -76,6 +78,11 @@ viewer/
   display_impl.hpp    — internal display state and functions shared between the display*.cpp files
   input.cpp/.hpp      — captures keyboard/pointer from real compositor, sends XWM input events
   picker.cpp/.hpp     — GTK 4 window listing the session's surfaces (show/hide); owns the main loop (picker_run)
+fuzz/
+  fuzz_frame_codec.cpp — libFuzzer: two FRAME payloads applied to one framebuffer (xwm_apply_frame)
+  fuzz_viewer_msgs.cpp — libFuzzer: the server in-process (every server module but main.cpp); each input is a viewer's byte stream after ATTACH_ACK
+  corpus/<target>/    — seed inputs (valid frames; one file per viewer message family)
+  lsan.supp           — libxkbcommon's leak on some keymap compile errors
 tests/
   test_client.c       — Wayland client: creates surface, completes configure handshake, commits buffer
   test_viewer_connect.c — connects to viewer socket, sends ATTACH_ACK, waits for XWM_MSG_FRAME
@@ -150,6 +157,8 @@ tests/
 The run also checks `xw-view --run` (the program gets the server's environment and working directory, not the viewer's, the session's `WAYLAND_DISPLAY` and no `DISPLAY`/`WAYLAND_SOCKET`; an app started that way reaches viewers; a missing program, a session that isn't running and a `--no-run` server are reported as failures), so the test targets also build `xw-view`.
 
 The sequence lives in `tests/run_tests.sh`, shared by `check`, `leak-check` and `asan-check`; add new integration tests there. After the main run it starts a second server (with `--no-run`) with `XWM_FRAME_COMPRESS_MAX=4096` and runs `test_frame_damage` and `test_slow_viewer` again, so nearly every FRAME goes through the compression worker, then a third with `XWM_PING_INTERVAL_MS=300` and `XWM_IDLE_FRAME_INTERVAL_MS=500` (long enough that a stalled test process doesn't look like an unresponsive app or a slow wake-up) for `test_ping` and `test_idle_frames`. It makes UBSan reports fatal (`halt_on_error=1`) and requires the server to exit 0 on SIGTERM, so a sanitizer error in a checking build of the server fails the run even if every test passed. Tests are plain C except `test_viewer_conn.cpp`, `test_frame_codec.cpp`, `test_frame_damage.cpp`, `test_primary_env.cpp`, `test_seat_clients.cpp`, `test_popup.cpp`, `test_input_region.cpp`, `test_subsurface.cpp`, `test_clipboard_limit.cpp`, `test_viewer_uid.cpp`, `test_ping.cpp`, `test_idle_frames.cpp`, `test_version.cpp`, `test_scroll.cpp`, `test_hostile_client.cpp` and `test_positioner.cpp` (C++, linking the code they test); the test clients themselves are not sanitizer-instrumented, except `test_viewer_conn-asan` in `asan-check` and `test_positioner` (UBSan). `leak-check`'s xw-view step needs a compositor (`WAYLAND_DISPLAY`) and is skipped otherwise (xw-view-lsan isn't even built); `make viewer-check` runs it against a headless weston (`tests/with_weston.sh`, which works for any command). The step waits for the viewer to attach, runs `test_client`, checks the window reached the viewer (its debug log), and requires the viewer to exit 0 on SIGTERM, so LSan's leak report counts (`tests/lsan-viewer.supp` suppresses GTK/GLib singletons). Headless weston has no seat, so the viewer's input code isn't exercised. Both programs line-buffer stdout, and the viewer handles SIGTERM/SIGINT from startup (`picker_handle_signals`).
+
+**Fuzzing** (`make fuzz-run`, clang): inputs that reach new code go to `fuzz/work/<target>` (ignored by git; add the useful ones to `fuzz/corpus/<target>`), a crash or leak to `fuzz/crash-<target>-*`; reproduce one with `fuzz/<target> <file>`. The server fuzzer creates its own `XDG_RUNTIME_DIR` if none is set and runs with `allow_run` off.
 
 ## Known gaps
 
