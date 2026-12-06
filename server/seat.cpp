@@ -359,12 +359,8 @@ void seat_global_create(struct xwm_state *state)
 
 static struct wl_resource *find_surface_by_id(struct xwm_state *state, uint32_t surface_id)
 {
-    xwm_surface_data *surf;
-    wl_list_for_each(surf, &state->surfaces, link)
-    {
-        if (surf->id == surface_id) return surf->self;
-    }
-    return nullptr;
+    xwm_surface_data *surf = compositor_surface(state, surface_id);
+    return surf ? surf->self : nullptr;
 }
 
 // Call fn for every resource in `list` that belongs to `surface`'s client.

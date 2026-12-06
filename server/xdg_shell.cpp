@@ -240,12 +240,8 @@ static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
 
 static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surface_id)
 {
-    xwm_surface_data *surf;
-    wl_list_for_each(surf, &state->surfaces, link)
-    {
-        if (surf->id == surface_id) return surf->self;
-    }
-    return nullptr;
+    xwm_surface_data *surf = compositor_surface(state, surface_id);
+    return surf ? surf->self : nullptr;
 }
 
 static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
@@ -503,12 +499,7 @@ static wl_resource *client_wm_base(wl_client *client)
 
 static xwm_surface_data *surface_by_id(xwm_state *state, uint32_t id)
 {
-    xwm_surface_data *it;
-    wl_list_for_each(it, &state->surfaces, link)
-    {
-        if (it->id == id) return it;
-    }
-    return nullptr;
+    return compositor_surface(state, id);
 }
 
 // Copy the rules of `positioner` into the popup.  Returns false after
