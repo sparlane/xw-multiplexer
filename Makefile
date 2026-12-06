@@ -33,14 +33,15 @@ XML_xdg-shell         := $(WL_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml
 XML_presentation-time := $(WL_PROTOCOLS)/stable/presentation-time/presentation-time.xml
 XML_cursor-shape-v1   := $(WL_PROTOCOLS)/staging/cursor-shape/cursor-shape-v1.xml
 XML_viewporter        := $(WL_PROTOCOLS)/stable/viewporter/viewporter.xml
+XML_fractional-scale-v1 := $(WL_PROTOCOLS)/staging/fractional-scale/fractional-scale-v1.xml
 XML_primary-selection-unstable-v1 := $(WL_PROTOCOLS)/unstable/primary-selection/primary-selection-unstable-v1.xml
 # cursor-shape-v1 names zwp_tablet_tool_v2 (get_tablet_tool_v2): its glue
 # needs the tablet interfaces, though no tablet is ever offered
 XML_tablet-unstable-v2 := $(WL_PROTOCOLS)/unstable/tablet/tablet-unstable-v2.xml
 SERVER_PROTOS := xdg-shell presentation-time cursor-shape-v1 tablet-unstable-v2 \
-                 primary-selection-unstable-v1 viewporter
+                 primary-selection-unstable-v1 viewporter fractional-scale-v1
 CLIENT_PROTOS := xdg-shell cursor-shape-v1 tablet-unstable-v2 primary-selection-unstable-v1 \
-                 viewporter
+                 viewporter fractional-scale-v1
 # Protocols only the tests use (as clients)
 TEST_PROTOS   := presentation-time
 
@@ -75,6 +76,7 @@ SERVER_SRCS := $(COMMON_SRCS) \
                server/cursor_shape.cpp \
                server/primary_selection.cpp \
                server/viewporter.cpp \
+               server/fractional_scale.cpp \
                server/output.cpp \
                server/seat.cpp \
                server/xdg_shell.cpp \
@@ -287,8 +289,11 @@ tests/test_primary_selection: tests/test_primary_selection.cpp tests/harness.hpp
 tests/test_viewporter: tests/test_viewporter.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o tests/viewporter-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_viewporter.cpp tests/xdg-shell-client.o tests/viewporter-client.o -o $@ $(LIBS_CLIENT)
 
-tests/test_nested: tests/test_nested.cpp tests/harness.hpp common/wire.hpp common/frame_codec.cpp common/frame_codec.hpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
+tests/test_fractional_scale: tests/test_fractional_scale.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o tests/fractional-scale-v1-client.o
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_fractional_scale.cpp tests/xdg-shell-client.o tests/fractional-scale-v1-client.o -o $@ $(LIBS_CLIENT)
+
+tests/test_nested: tests/test_nested.cpp tests/harness.hpp common/wire.hpp common/frame_codec.cpp common/frame_codec.hpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
 
 tests/test_hostile_client: tests/test_hostile_client.cpp
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_hostile_client.cpp -o $@ $(LIBS_CLIENT)
@@ -303,7 +308,7 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping \
              tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested \
              tests/test_presentation tests/test_cursor_shape \
-             tests/test_primary_selection tests/test_viewporter
+             tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale
 
 # Both sockets live in $XDG_RUNTIME_DIR; libwayland refuses to start without it.
 RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
@@ -334,6 +339,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_cursor_shape    wp_cursor_shape_v1 shapes reach viewers as CURSOR_SHAPE
 #  test_primary_selection  primary selection both ways; late devices; cancelled sources
 #  test_viewporter      wp_viewporter: SURFACE_VIEWPORT, damage/input/pointer mapping, errors
+#  test_fractional_scale  wp_fractional_scale_v1 follows the primary viewer's fractional scale
 #  test_hostile_client  odd/abusive Wayland requests don't crash or corrupt the server
 #  test_viewer_conn     viewer-side reader unit test (no server)
 #  test_frame_codec     FRAME encode/decode unit test (no server)
@@ -379,7 +385,7 @@ clean:
 	      tests/test_clipboard_large \
 	      tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
 	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region tests/test_positioner \
-	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested tests/test_presentation tests/test_cursor_shape tests/test_primary_selection tests/test_viewporter \
+	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested tests/test_presentation tests/test_cursor_shape tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale \
 	      tests/*-client.o \
 	      $(GEN_C) $(GEN_H) \
 	      *.d server/*.d viewer/*.d common/*.d common/*.o
@@ -460,7 +466,7 @@ tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I.
-	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp tests/test_viewer_uid.cpp tests/test_ping.cpp tests/test_idle_frames.cpp tests/test_version.cpp tests/test_scroll.cpp tests/test_nested.cpp tests/test_presentation.cpp tests/test_cursor_shape.cpp tests/test_primary_selection.cpp tests/test_viewporter.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
+	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp tests/test_viewer_uid.cpp tests/test_ping.cpp tests/test_idle_frames.cpp tests/test_version.cpp tests/test_scroll.cpp tests/test_nested.cpp tests/test_presentation.cpp tests/test_cursor_shape.cpp tests/test_primary_selection.cpp tests/test_viewporter.cpp tests/test_fractional_scale.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
 
 SCAN_DIR := .scan-build
 

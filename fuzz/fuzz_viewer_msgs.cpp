@@ -10,6 +10,7 @@
 #include "../server/output.hpp"
 #include "../server/primary_selection.hpp"
 #include "../server/viewporter.hpp"
+#include "../server/fractional_scale.hpp"
 #include "../server/seat.hpp"
 #include "../server/session.hpp"
 #include "../server/state.hpp"
@@ -51,6 +52,7 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
     data_device_global_create(state);
     primary_selection_global_create(state);
     viewporter_global_create(state);
+    fractional_scale_global_create(state);
     std::string name = "fuzz-" + std::to_string(getpid());
     if (!session_init(state, name.c_str())) abort();
     viewer_sock = std::string(getenv("XDG_RUNTIME_DIR")) + "/xwm-" + name + ".viewer.sock";

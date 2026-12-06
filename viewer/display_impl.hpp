@@ -58,6 +58,8 @@ struct ViewerSurface {
 
     uint32_t            buffer_scale = 1;       // wl_surface buffer scale last set
     struct wp_viewport *viewport     = nullptr; // for a SURFACE_VIEWPORT
+    // The real compositor's preferred fractional scale for this window
+    struct wp_fractional_scale_v1 *fractional_scale = nullptr;
 
     // Real outputs this window is on (wl_surface.enter/leave)
     std::vector<ViewerOutput *> on_outputs;
@@ -134,12 +136,16 @@ struct ViewerDisplayImpl {
     // CURSOR_SHAPE: the real compositor's wp_cursor_shape_v1 if it has one
     // (the device is made for `pointer` when first needed), else a cursor
     // from the theme (XCURSOR_THEME / XCURSOR_SIZE) at the output scale
-    struct wp_cursor_shape_manager_v1 *cursor_shape_mgr   = nullptr;
-    struct wp_viewporter              *viewporter         = nullptr;
-    struct wp_cursor_shape_device_v1  *cursor_shape_dev   = nullptr;
-    struct wl_cursor_theme            *cursor_theme       = nullptr;
-    int                                cursor_theme_scale = 0;
-    uint32_t                           last_button_serial = 0;
+    struct wp_cursor_shape_manager_v1     *cursor_shape_mgr = nullptr;
+    struct wp_viewporter                  *viewporter       = nullptr;
+    struct wp_fractional_scale_manager_v1 *fractional_mgr   = nullptr;
+    // The latest preferred fractional scale of any window (120ths; 0: none
+    // yet), reported with VIEWER_OUTPUT
+    uint32_t                          fractional_scale120 = 0;
+    struct wp_cursor_shape_device_v1 *cursor_shape_dev    = nullptr;
+    struct wl_cursor_theme           *cursor_theme        = nullptr;
+    int                               cursor_theme_scale  = 0;
+    uint32_t                          last_button_serial  = 0;
     uint32_t          last_input_serial = 0; // latest button or key press (popup grabs)
     uint32_t          keyboard_serial   = 0; // latest wl_keyboard.enter
     ViewerConnection *conn              = nullptr;
@@ -186,10 +192,11 @@ struct ViewerDisplayImpl {
 
     // Real outputs, and the one the session follows: the output a viewer
     // window most recently entered (or the first one, before any window).
-    std::vector<ViewerOutput *> outputs;
-    ViewerOutput               *current_output = nullptr;
-    bool                        output_sent    = false;
-    xwm_viewer_output           last_output_sent{};
+    std::vector<ViewerOutput *>  outputs;
+    ViewerOutput                *current_output = nullptr;
+    bool                         output_sent    = false;
+    xwm_viewer_output            last_output_sent{};
+    xwm_viewer_output_fractional last_fractional_sent{};
 
     // Surfaces excluded by --surface: their FRAMEs are dropped unseen.
     std::unordered_set<uint32_t> ignored_surfaces;

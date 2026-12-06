@@ -41,6 +41,7 @@ tests/test_presentation
 tests/test_cursor_shape
 tests/test_primary_selection
 tests/test_viewporter
+tests/test_fractional_scale
 fuzz/fuzz_frame_codec
 fuzz/fuzz_viewer_msgs
 fuzz/crash-*
