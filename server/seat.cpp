@@ -215,6 +215,16 @@ static void on_cursor_surface_destroy(struct wl_listener *listener, void *)
     wl_list_init(&state->cursor_surface_listener.link);
 }
 
+// The current cursor surface stops being one (set_cursor or a shape replaces it).
+static void detach_cursor_surface(struct xwm_state *state)
+{
+    if (!state->cursor_surface) return;
+    wl_list_remove(&state->cursor_surface_listener.link);
+    wl_list_init(&state->cursor_surface_listener.link);
+    auto *old = surface_data_from_resource(state->cursor_surface);
+    if (old) old->role = XWM_SURFACE_ROLE_NONE;
+}
+
 static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t serial,
                                wl_resource *surface_res, int32_t hotspot_x, int32_t hotspot_y)
 {
@@ -223,14 +233,8 @@ static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t serial,
     // (wl_pointer.set_cursor: otherwise the request is ignored).
     if (!seat_cursor_serial_ok(state, res, serial)) return;
 
-    // Detach listener from old cursor surface and clear its role
-    if (state->cursor_surface) {
-        wl_list_remove(&state->cursor_surface_listener.link);
-        wl_list_init(&state->cursor_surface_listener.link);
-        auto *old = surface_data_from_resource(state->cursor_surface);
-        if (old) old->role = XWM_SURFACE_ROLE_NONE;
-    }
-
+    detach_cursor_surface(state);
+    state->cursor_shape     = 0;
     state->cursor_surface   = surface_res; // nullptr = hide cursor
     state->cursor_hotspot_x = hotspot_x;
     state->cursor_hotspot_y = hotspot_y;
@@ -245,7 +249,17 @@ static void pointer_set_cursor(wl_client *, wl_resource *res, uint32_t serial,
             d->role = XWM_SURFACE_ROLE_CURSOR;
             if (!d->snapshot.empty()) session_send_cursor(state, d, hotspot_x, hotspot_y);
         }
+    } else {
+        session_send_cursor(state, nullptr, 0, 0); // hidden
     }
+}
+
+void seat_set_cursor_shape(struct xwm_state *state, uint32_t shape)
+{
+    detach_cursor_surface(state);
+    state->cursor_surface = nullptr;
+    state->cursor_shape   = shape;
+    session_send_cursor_shape(state, shape);
 }
 
 static void pointer_release(wl_client *, wl_resource *res) { wl_resource_destroy(res); }

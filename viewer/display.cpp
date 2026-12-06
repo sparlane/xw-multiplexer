@@ -6,8 +6,10 @@
 #include "picker.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
+#include "../cursor-shape-v1-client.h"
 
 #include <wayland-client.h>
+#include <wayland-cursor.h>
 #include <glib-unix.h>
 #include <sys/mman.h>
 #include <sys/poll.h>
@@ -267,6 +269,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
                                                   version < 4 ? version : 4);
         wl_output_add_listener(o->output, &output_listener, o);
         impl->outputs.push_back(o);
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        impl->cursor_shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
+            reg, name, &wp_cursor_shape_manager_v1_interface, 1);
     }
 }
 static void registry_global_remove(void *data, struct wl_registry *, uint32_t name)
@@ -622,6 +627,92 @@ static void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr, con
                           hdr.hotspot_y);
 }
 
+// Cursor names (CSS / freedesktop cursor spec) of the wp_cursor_shape_v1
+// shapes, and the X11 names older themes use instead.
+static const char *const shape_names[][2] = {
+    {nullptr, nullptr},
+    {"default", "left_ptr"},
+    {"context-menu", "left_ptr"},
+    {"help", "question_arrow"},
+    {"pointer", "hand2"},
+    {"progress", "left_ptr_watch"},
+    {"wait", "watch"},
+    {"cell", "plus"},
+    {"crosshair", "cross"},
+    {"text", "xterm"},
+    {"vertical-text", "xterm"},
+    {"alias", "dnd-link"},
+    {"copy", "dnd-copy"},
+    {"move", "dnd-move"},
+    {"no-drop", "dnd-none"},
+    {"not-allowed", "crossed_circle"},
+    {"grab", "hand1"},
+    {"grabbing", "hand1"},
+    {"e-resize", "right_side"},
+    {"n-resize", "top_side"},
+    {"ne-resize", "top_right_corner"},
+    {"nw-resize", "top_left_corner"},
+    {"s-resize", "bottom_side"},
+    {"se-resize", "bottom_right_corner"},
+    {"sw-resize", "bottom_left_corner"},
+    {"w-resize", "left_side"},
+    {"ew-resize", "sb_h_double_arrow"},
+    {"ns-resize", "sb_v_double_arrow"},
+    {"nesw-resize", "fd_double_arrow"},
+    {"nwse-resize", "bd_double_arrow"},
+    {"col-resize", "sb_h_double_arrow"},
+    {"row-resize", "sb_v_double_arrow"},
+    {"all-scroll", "fleur"},
+    {"zoom-in", "left_ptr"},
+    {"zoom-out", "left_ptr"},
+};
+static_assert(sizeof(shape_names) / sizeof(shape_names[0]) == XWM_CURSOR_SHAPE_MAX + 1,
+              "a name for every shape");
+
+static void vs_set_cursor_shape(ViewerDisplayImpl *impl, uint32_t shape)
+{
+    if (!impl->pointer || shape < 1 || shape > XWM_CURSOR_SHAPE_MAX) return;
+    if (impl->cursor_shape_mgr) {
+        if (!impl->cursor_shape_dev)
+            impl->cursor_shape_dev =
+                wp_cursor_shape_manager_v1_get_pointer(impl->cursor_shape_mgr, impl->pointer);
+        wp_cursor_shape_device_v1_set_shape(impl->cursor_shape_dev, impl->pointer_serial, shape);
+        return;
+    }
+
+    // No cursor-shape support: draw the theme's cursor at the output scale.
+    int scale = 1;
+    for (auto *o : impl->outputs) scale = std::max(scale, o->scale);
+    scale = std::min(scale, 8);
+    if (!impl->cursor_theme || impl->cursor_theme_scale != scale) {
+        if (impl->cursor_theme) wl_cursor_theme_destroy(impl->cursor_theme);
+        const char *size_env = getenv("XCURSOR_SIZE");
+        long        size     = size_env ? strtol(size_env, nullptr, 10) : 0;
+        if (size <= 0 || size > 256) size = 24;
+        impl->cursor_theme =
+            wl_cursor_theme_load(getenv("XCURSOR_THEME"), (int)size * scale, impl->shm);
+        impl->cursor_theme_scale = scale;
+    }
+    if (!impl->cursor_theme) return;
+    wl_cursor *c = wl_cursor_theme_get_cursor(impl->cursor_theme, shape_names[shape][0]);
+    if (!c) c = wl_cursor_theme_get_cursor(impl->cursor_theme, shape_names[shape][1]);
+    if (!c) c = wl_cursor_theme_get_cursor(impl->cursor_theme, "left_ptr");
+    if (!c || c->image_count == 0) return;
+    wl_cursor_image *img = c->images[0];
+    wl_buffer       *buf = wl_cursor_image_get_buffer(img); // owned by the theme
+    if (!buf) return;
+    if (!impl->cursor_surf) impl->cursor_surf = wl_compositor_create_surface(impl->compositor);
+    if ((uint32_t)scale != impl->cursor_scale) {
+        wl_surface_set_buffer_scale(impl->cursor_surf, scale);
+        impl->cursor_scale = (uint32_t)scale;
+    }
+    wl_surface_attach(impl->cursor_surf, buf, 0, 0);
+    wl_surface_damage_buffer(impl->cursor_surf, 0, 0, (int32_t)img->width, (int32_t)img->height);
+    wl_surface_commit(impl->cursor_surf);
+    wl_pointer_set_cursor(impl->pointer, impl->pointer_serial, impl->cursor_surf,
+                          (int32_t)img->hotspot_x / scale, (int32_t)img->hotspot_y / scale);
+}
+
 // ---------------------------------------------------------------------------
 // ViewerDisplay public API
 // ---------------------------------------------------------------------------
@@ -637,6 +728,8 @@ ViewerDisplay::~ViewerDisplay()
     for (auto &[id, vs] : impl_->surfaces) vs_destroy(vs);
 
     if (impl_->cursor_buf) wl_buffer_destroy(impl_->cursor_buf);
+    if (impl_->cursor_theme) wl_cursor_theme_destroy(impl_->cursor_theme);
+    if (impl_->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(impl_->cursor_shape_mgr);
     if (impl_->cursor_shm) munmap(impl_->cursor_shm, impl_->cursor_size);
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
@@ -1033,6 +1126,14 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         }
         const uint8_t *pixels = payload.data() + sizeof(xwm_cursor);
         vs_update_cursor(impl, *chdr, pixels);
+        break;
+    }
+    case XWM_MSG_CURSOR_SHAPE: {
+        xwm_cursor_shape cs;
+        if (payload.size() < sizeof(cs)) break;
+        memcpy(&cs, payload.data(), sizeof(cs));
+        vs_set_cursor_shape(impl, cs.shape);
+        wl_display_flush(impl->display);
         break;
     }
 

@@ -44,6 +44,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_RUN                  = 0x35, // viewer→server: start a program in the session
     XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
     XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
+    XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -99,7 +100,8 @@ enum xwm_encoding : uint32_t {
 //  11: INPUT_PTR XWM_PTR_SCROLL (a whole wl_pointer scroll frame: source,
 //      value120, stop, direction)
 //  12: FRAME may be XWM_ENC_ZSTD (sent instead of ZLIB to viewers at 12+)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 12;
+//  13: CURSOR_SHAPE (wp_cursor_shape_v1)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 13;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -422,6 +424,17 @@ struct __attribute__((packed)) xwm_cursor {
     uint32_t height;
     uint32_t scale; // buffer scale: pixels per logical unit (>= 1)
 };
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_CURSOR_SHAPE payload (v13): the app asked for a named cursor
+// (wp_cursor_shape_device_v1.set_shape) instead of an image.  It replaces
+// the cursor as CURSOR does, and CURSOR replaces it.  Viewers older than 13
+// get nothing (they keep the previous cursor).
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_cursor_shape {
+    uint32_t shape; // wp_cursor_shape_device_v1.shape, 1 (default) to XWM_CURSOR_SHAPE_MAX
+};
+static constexpr uint32_t XWM_CURSOR_SHAPE_MAX = 34; // zoom_out: the last shape of version 1
 
 // ---------------------------------------------------------------------------
 // XWM_MSG_ATTACH_ACK payload: the newest version the viewer speaks.  An

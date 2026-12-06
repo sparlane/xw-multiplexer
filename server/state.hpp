@@ -116,6 +116,7 @@ struct xwm_state {
     struct wl_listener  cursor_surface_listener;  // fires when cursor surface is destroyed
     int32_t             cursor_hotspot_x;
     int32_t             cursor_hotspot_y;
+    uint32_t            cursor_shape    = 0; // wp_cursor_shape_v1 shape in use (0: none)
     uint32_t            next_surface_id = 1; // monotonic counter for surface IDs
 
     // Clipboard (selection)
