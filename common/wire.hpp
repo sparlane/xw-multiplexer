@@ -46,6 +46,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
     XWM_MSG_SURFACE_STACK        = 0x42, // server→viewer: sub-surface stacking order (v15)
+    XWM_MSG_SURFACE_VIEWPORT     = 0x43, // server→viewer: show part of a frame scaled (v16)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -114,7 +115,8 @@ enum xwm_encoding : uint32_t {
 //  13: CURSOR_SHAPE (wp_cursor_shape_v1)
 //  14: PSEL_* (primary selection)
 //  15: SURFACE_STACK (wl_subsurface.place_above/place_below)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 15;
+//  16: SURFACE_VIEWPORT (wp_viewporter)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 16;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -463,6 +465,23 @@ struct __attribute__((packed)) xwm_surface_stack {
     uint32_t count;
 };
 static constexpr uint32_t XWM_MAX_STACK_ENTRIES = 4096;
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_VIEWPORT (v16): an app's surface with a wp_viewport.  Its
+// FRAMEs then carry the app's whole buffer (buffer_scale 1), and the viewer
+// shows the part src_* (in the frame's pixels, wl_fixed 24.8) scaled to
+// dst_w x dst_h logical units (the real compositor's wp_viewport): that is
+// the image, in which popup positions, input regions and pointer
+// coordinates are logical.  src_w == 0: no viewport (frames as usual).
+// Sent when it changes (before a FRAME it applies to) and after SURFACE_NEW.
+// A src that doesn't fit the frame the viewer has yet is for a FRAME still
+// to come.  Older viewers show the whole buffer at scale 1.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_viewport {
+    uint32_t surface_id;
+    int32_t  src_x, src_y, src_w, src_h; // wl_fixed, frame pixels
+    int32_t  dst_w, dst_h;               // logical size
+};
 
 // ---------------------------------------------------------------------------
 // XWM_MSG_ATTACH_ACK payload: the newest version the viewer speaks.  An

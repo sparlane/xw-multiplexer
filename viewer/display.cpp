@@ -8,6 +8,7 @@
 #include "../xdg-shell-client.h"
 #include "../cursor-shape-v1-client.h"
 #include "../primary-selection-unstable-v1-client.h"
+#include "../viewporter-client.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
@@ -273,6 +274,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
     } else if (strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name) == 0) {
         impl->psel_manager = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
             reg, name, &zwp_primary_selection_device_manager_v1_interface, 1);
+    } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
+        impl->viewporter =
+            (wp_viewporter *)wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         impl->cursor_shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
             reg, name, &wp_cursor_shape_manager_v1_interface, 1);
@@ -377,6 +381,7 @@ static void vs_destroy(ViewerSurface *vs)
     vs->on_outputs.clear();
     if (vs->impl) reselect_output(vs->impl);
     shm_clear(vs->bufs);
+    if (vs->viewport) wp_viewport_destroy(vs->viewport);
     if (vs->toplevel) xdg_toplevel_destroy(vs->toplevel);
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
     if (vs->wl_surf) wl_surface_destroy(vs->wl_surf);
@@ -407,6 +412,38 @@ static void vs_start_resize(ViewerDisplayImpl *impl, uint32_t surface_id, uint32
 // ---------------------------------------------------------------------------
 // Render a received frame into the viewer window
 // ---------------------------------------------------------------------------
+bool apply_surface_scale(ViewerDisplayImpl *impl, uint32_t id, wl_surface *surf, wp_viewport *&vp,
+                         uint32_t &buffer_scale, uint32_t w, uint32_t h, uint32_t scale)
+{
+    auto                        it = impl->viewports.find(id);
+    const xwm_surface_viewport *v =
+        impl->viewporter && it != impl->viewports.end() ? &it->second : nullptr;
+    // A buffer that isn't a multiple of the scale would be a protocol error
+    if (v || scale < 1 || w % scale || h % scale) scale = 1;
+    const bool changed = scale != buffer_scale;
+    if (changed) {
+        wl_surface_set_buffer_scale(surf, (int32_t)scale);
+        buffer_scale = scale;
+    }
+    if (v) {
+        if (!vp) vp = wp_viewporter_get_viewport(impl->viewporter, surf);
+        // A source outside this frame is meant for a frame still to come
+        // (it would be a protocol error): the whole frame meanwhile.
+        const bool fits = (int64_t)v->src_x + v->src_w <= (int64_t)w * 256 &&
+                          (int64_t)v->src_y + v->src_h <= (int64_t)h * 256;
+        if (fits)
+            wp_viewport_set_source(vp, v->src_x, v->src_y, v->src_w, v->src_h);
+        else
+            wp_viewport_set_source(vp, wl_fixed_from_int(-1), wl_fixed_from_int(-1),
+                                   wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+        wp_viewport_set_destination(vp, v->dst_w, v->dst_h);
+    } else if (vp) {
+        wp_viewport_destroy(vp);
+        vp = nullptr;
+    }
+    return changed;
+}
+
 // pixels: the whole surface.  rects: the parts that changed (nullptr or
 // empty = everything); only those are copied and damaged when possible.
 static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_frame &fr,
@@ -422,15 +459,10 @@ static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xw
     shm_note_damage(vs->bufs, fr.width, fr.height, rects ? *rects : everything);
     if (vs->hidden) return; // vs_show draws it from the framebuffer
 
-    // Show scale-N content at its logical size.  A buffer that isn't a
-    // multiple of the scale would be a protocol error, so fall back to 1.
-    uint32_t scale = fr.buffer_scale;
-    if (scale < 1 || fr.width % scale || fr.height % scale) scale = 1;
-    if (scale != vs->buffer_scale) {
-        wl_surface_set_buffer_scale(vs->wl_surf, (int32_t)scale);
-        vs->buffer_scale = scale;
+    // Show scale-N content at its logical size (or its viewport)
+    if (apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, fr.width,
+                            fr.height, fr.buffer_scale))
         shm_note_damage(vs->bufs, fr.width, fr.height, everything); // logical size changed
-    }
     if (vs->needs_reattach) return; // waiting for the configure after vs_show
     // No free buffer: drawn from the framebuffer when one is released.
     if (shm_draw(vs->bufs, vs->wl_surf, pixels)) wl_surface_commit(vs->wl_surf);
@@ -532,12 +564,8 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (fb_it != impl->framebuffers.end()) {
         const auto &fb = fb_it->second;
         shm_note_damage(vs->bufs, fb.width, fb.height, {});
-        uint32_t scale = fb.scale;
-        if (scale < 1 || fb.width % scale || fb.height % scale) scale = 1;
-        if (scale != vs->buffer_scale) {
-            wl_surface_set_buffer_scale(vs->wl_surf, (int32_t)scale);
-            vs->buffer_scale = scale;
-        }
+        apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, fb.width,
+                            fb.height, fb.scale);
     }
 
     // Recreate the xdg role on the existing wl_surface
@@ -734,6 +762,7 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_buf) wl_buffer_destroy(impl_->cursor_buf);
     if (impl_->cursor_theme) wl_cursor_theme_destroy(impl_->cursor_theme);
     if (impl_->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(impl_->cursor_shape_mgr);
+    if (impl_->viewporter) wp_viewporter_destroy(impl_->viewporter);
     if (impl_->cursor_shm) munmap(impl_->cursor_shm, impl_->cursor_size);
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
@@ -874,10 +903,12 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     case XWM_MSG_SURFACE_DEL: {
         if (payload.size() < sizeof(xwm_surface_del)) break;
         auto *sd = (const xwm_surface_del *)payload.data();
+        XWM_LOG_DEBUG << "xw-view: surface " << sd->surface_id << " gone\n";
         impl->framebuffers.erase(sd->surface_id);
         impl->ignored_surfaces.erase(sd->surface_id);
         impl->input_regions.erase(sd->surface_id);
         impl->stack_orders.erase(sd->surface_id);
+        impl->viewports.erase(sd->surface_id);
         impl->unresponsive.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
@@ -959,6 +990,36 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     case XWM_MSG_SURFACE_STACK:
         popup_set_stack(impl, payload);
         break;
+    case XWM_MSG_SURFACE_VIEWPORT: {
+        xwm_surface_viewport v;
+        if (payload.size() < sizeof(v)) break;
+        memcpy(&v, payload.data(), sizeof(v));
+        if (v.src_w <= 0 || v.src_h <= 0 || v.src_x < 0 || v.src_y < 0 || v.dst_w <= 0 ||
+            v.dst_h <= 0 || v.dst_w > (int32_t)MAX_SURFACE_DIMENSION ||
+            v.dst_h > (int32_t)MAX_SURFACE_DIMENSION)
+            impl->viewports.erase(v.surface_id);
+        else
+            impl->viewports[v.surface_id] = v;
+        // Show the frame we have with it (a commit applies it)
+        auto fb = impl->framebuffers.find(v.surface_id);
+        if (fb == impl->framebuffers.end() || fb->second.pixels.empty()) break;
+        const auto &f = fb->second;
+        if (auto tl = impl->surfaces.find(v.surface_id); tl != impl->surfaces.end()) {
+            ViewerSurface *vs = tl->second;
+            if (vs->hidden || vs->needs_reattach || !vs->configured) break;
+            apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, f.width,
+                                f.height, f.scale);
+            wl_surface_commit(vs->wl_surf);
+        } else if (auto pp = impl->popups.find(v.surface_id); pp != impl->popups.end()) {
+            ViewerPopup &pop = pp->second;
+            if (!pop.wl_surf || (pop.real && !pop.configured)) break;
+            apply_surface_scale(impl, pop.id, pop.wl_surf, pop.viewport, pop.buffer_scale, f.width,
+                                f.height, f.scale);
+            wl_surface_commit(pop.wl_surf);
+        }
+        wl_display_flush(impl->display);
+        break;
+    }
     case XWM_MSG_POPUP_POSITION: {
         if (payload.size() < sizeof(xwm_popup_position)) break;
         xwm_popup_position pp;

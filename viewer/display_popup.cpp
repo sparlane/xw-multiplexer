@@ -5,6 +5,7 @@
 #include "picker.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
+#include "../viewporter-client.h"
 
 #include <wayland-client.h>
 #include <glib-unix.h>
@@ -40,6 +41,10 @@ void popup_destroy_wayland(ViewerDisplayImpl *impl, ViewerPopup &pop)
         pop.xdg_surf = nullptr;
     }
     impl->real_popup_refs.erase(pop.id);
+    if (pop.viewport) {
+        wp_viewport_destroy(pop.viewport);
+        pop.viewport = nullptr;
+    }
     pop.real        = false;
     pop.configured  = false;
     pop.place_token = 0;
@@ -419,12 +424,9 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
     // Reposition subsurface if position changed
     if (pop.subsurface) wl_subsurface_set_position(pop.subsurface, pop.x, pop.y);
 
-    if (scale < 1 || width % scale || height % scale) scale = 1;
-    if (scale != pop.buffer_scale) {
-        wl_surface_set_buffer_scale(pop.wl_surf, (int32_t)scale);
-        pop.buffer_scale = scale;
+    if (apply_surface_scale(impl, pop.id, pop.wl_surf, pop.viewport, pop.buffer_scale, width,
+                            height, scale))
         shm_note_damage(pop.bufs, width, height, everything);
-    }
     // No free buffer: drawn from the framebuffer when one is released (the
     // position and scale above still take effect with this commit).
     shm_draw(pop.bufs, pop.wl_surf, pixels);

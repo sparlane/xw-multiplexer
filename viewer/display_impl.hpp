@@ -56,7 +56,8 @@ struct ViewerSurface {
     struct xdg_toplevel *toplevel = nullptr;
     ShmBufferSet         bufs;
 
-    uint32_t buffer_scale = 1; // wl_surface buffer scale last set
+    uint32_t            buffer_scale = 1;       // wl_surface buffer scale last set
+    struct wp_viewport *viewport     = nullptr; // for a SURFACE_VIEWPORT
 
     // Real outputs this window is on (wl_surface.enter/leave)
     std::vector<ViewerOutput *> on_outputs;
@@ -76,11 +77,12 @@ struct ViewerSurface {
 // Popup subsurface state
 // ---------------------------------------------------------------------------
 struct ViewerPopup {
-    uint32_t buffer_scale = 1; // wl_surface buffer scale last set
-    uint32_t id;
-    uint32_t parent_id;
-    int32_t  x, y;
-    uint32_t width, height;
+    uint32_t            buffer_scale = 1;       // wl_surface buffer scale last set
+    struct wp_viewport *viewport     = nullptr; // for a SURFACE_VIEWPORT
+    uint32_t            id;
+    uint32_t            parent_id;
+    int32_t             x, y;
+    uint32_t            width, height;
 
     struct wl_surface    *wl_surf    = nullptr;
     struct wl_subsurface *subsurface = nullptr; // shown as a subsurface of its parent, or...
@@ -133,6 +135,7 @@ struct ViewerDisplayImpl {
     // (the device is made for `pointer` when first needed), else a cursor
     // from the theme (XCURSOR_THEME / XCURSOR_SIZE) at the output scale
     struct wp_cursor_shape_manager_v1 *cursor_shape_mgr   = nullptr;
+    struct wp_viewporter              *viewporter         = nullptr;
     struct wp_cursor_shape_device_v1  *cursor_shape_dev   = nullptr;
     struct wl_cursor_theme            *cursor_theme       = nullptr;
     int                                cursor_theme_scale = 0;
@@ -159,6 +162,8 @@ struct ViewerDisplayImpl {
     // bottom to top, the parent's own id where it is.  Applied when it
     // arrives and whenever one of them gets its subsurface.
     std::unordered_map<uint32_t, std::vector<uint32_t>> stack_orders;
+    // SURFACE_VIEWPORTs by surface id (shown with the real wp_viewporter)
+    std::unordered_map<uint32_t, xwm_surface_viewport> viewports;
 
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;
@@ -270,6 +275,13 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
 void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
 // XWM_MSG_POPUP_PLACE
 void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m);
+// Set how surface `id`'s frame (w x h pixels at `scale`) shows on `surf`: its
+// SURFACE_VIEWPORT with the real wp_viewporter, else at the buffer scale (1
+// if the frame isn't a whole number of logical units).  Takes effect on
+// surf's next commit.  True if the buffer scale changed (redraw it all).
+bool apply_surface_scale(ViewerDisplayImpl *impl, uint32_t id, struct wl_surface *surf,
+                         struct wp_viewport *&vp, uint32_t &buffer_scale, uint32_t w, uint32_t h,
+                         uint32_t scale);
 // XWM_MSG_SURFACE_STACK (the payload, validated here)
 void popup_set_stack(ViewerDisplayImpl *impl, const std::vector<uint8_t> &payload);
 

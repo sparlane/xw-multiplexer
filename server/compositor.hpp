@@ -55,6 +55,12 @@ struct xwm_surface_pending {
     bool                        input_set      = false;
     bool                        input_infinite = true; // NULL region: the whole surface
     std::vector<pixman_box32_t> input_boxes;
+
+    // Double-buffered wp_viewport state (viewporter.cpp): the source rect in
+    // buffer coordinates divided by the buffer scale (vp_src_w -1: unset),
+    // and the destination size (-1: unset).
+    wl_fixed_t vp_src_x = 0, vp_src_y = 0, vp_src_w = -1, vp_src_h = -1;
+    int32_t    vp_dst_w = -1, vp_dst_h = -1;
 };
 
 // More damage rects than this in one commit are treated as full damage, so a
@@ -86,9 +92,18 @@ struct xwm_surface_data {
     uint32_t             snapshot_format = 0;
     int32_t              snapshot_crop_x = 0; // buffer offset of the snapshot's origin
     int32_t              snapshot_crop_y = 0;
-    uint64_t             snapshot_gen    = 0;     // bumped for each new snapshot sent to viewers
-    int32_t              snapshot_scale  = 1;     // buffer scale of the snapshot
-    bool                 entered         = false; // wl_surface.enter sent
+    uint64_t             snapshot_gen    = 0; // bumped for each new snapshot sent to viewers
+    int32_t              snapshot_scale  = 1; // buffer scale of the snapshot
+    // With a wp_viewport (snapshot_vp): the snapshot is the whole buffer, and
+    // viewers show snapshot_viewport (SURFACE_VIEWPORT).  The image's origin
+    // is at snapshot_origin_* in surface coordinates.  For viewers that don't
+    // know viewports (whole buffer at scale 1), surface = vp_o + pixel * vp_k.
+    bool                 snapshot_vp = false;
+    xwm_surface_viewport snapshot_viewport{};
+    int32_t              snapshot_origin_x = 0, snapshot_origin_y = 0;
+    double               vp_ox = 0, vp_oy = 0, vp_kx = 1, vp_ky = 1;
+    wl_resource         *viewport = nullptr; // its wp_viewport, if any
+    bool                 entered  = false;   // wl_surface.enter sent
 
     // The wl_subsurface giving this surface its role, and those it is the
     // parent of.  Each side clears the other's pointer when it goes, so a
@@ -169,6 +184,10 @@ void surface_update_viewer_input(struct xwm_state *state, xwm_surface_data *surf
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);
+
+// Viewer image coordinates (the units a viewer shows the image in; it knows
+// SURFACE_VIEWPORT if `viewports`) → surface coordinates.
+void surface_from_image(const xwm_surface_data *surf, bool viewports, wl_fixed_t *x, wl_fixed_t *y);
 
 // The surface ids of `surf`'s stacking order (SURFACE_STACK), bottom to top,
 // with its own id where it is.  At most XWM_MAX_STACK_ENTRIES.
