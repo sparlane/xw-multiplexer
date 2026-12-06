@@ -115,6 +115,11 @@ struct xwm_surface_data {
     bool                         viewer_input_valid    = false;
     bool                         viewer_input_infinite = true;
     std::vector<xwm_region_rect> viewer_input;
+
+    // XWM_HOLD_BUFFERS: the buffer copied last, released by the next commit
+    // with a buffer (or when the surface or the buffer goes).
+    wl_resource *held_buffer = nullptr;
+    wl_listener  held_buffer_destroy{};
 };
 
 void compositor_global_create(struct xwm_state *state);
