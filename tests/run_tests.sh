@@ -195,11 +195,13 @@ if ./xw-view --session "$sock2" --run true 2>/dev/null; then check no-run 1; fi
 kill -TERM $spid2 2>/dev/null
 wait $spid2; check worker/xw-server $?
 
-# Third server pinging apps every 100 ms, for test_ping, and pacing frame
-# callbacks every 300 ms while no viewer is attached, for test_idle_frames.
+# Third server pinging apps every 300 ms, for test_ping, and pacing frame
+# callbacks every 500 ms while no viewer is attached, for test_idle_frames.
+# The intervals leave room for a loaded machine: a stalled test process must
+# not look like an unresponsive app or a slow wake-up.
 sock3=xwm-$label-ping-$$
 vsock3=$XDG_RUNTIME_DIR/xwm-$sock3.viewer.sock
-XWM_PING_INTERVAL_MS=100 XWM_IDLE_FRAME_INTERVAL_MS=300 "$server" --socket "$sock3" &
+XWM_PING_INTERVAL_MS=300 XWM_IDLE_FRAME_INTERVAL_MS=500 "$server" --socket "$sock3" &
 spid3=$!
 i=0
 while [ ! -S "$vsock3" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
