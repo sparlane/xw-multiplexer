@@ -212,6 +212,12 @@ struct ViewerDisplayImpl {
     // Pending send requests: real compositor asked our sel_source for data in <mime>
     // We sent SEL_REQ to server, waiting for SEL_DATA; when it arrives, write to <fd>.
     std::vector<std::pair<std::string, int>> sel_pending_sends; // {mime, write_fd}
+    // Primary selection (display_primary.cpp): the same, with PSEL_*
+    struct zwp_primary_selection_device_manager_v1 *psel_manager = nullptr;
+    struct zwp_primary_selection_device_v1         *psel_device  = nullptr;
+    struct zwp_primary_selection_source_v1         *psel_source  = nullptr; // the app's
+    struct zwp_primary_selection_offer_v1          *psel_offer   = nullptr; // the compositor's
+    std::vector<std::pair<std::string, int>>        psel_pending_sends;     // {mime, write_fd}
     // Pending DnD send requests: same pattern for DnD_DATA_REQ / DND_DATA
     std::vector<std::pair<std::string, int>> dnd_pending_sends; // {mime, write_fd}
 
@@ -269,9 +275,21 @@ std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len);
 // Write all of buf to fd, then close fd.
 void write_and_close(int fd, const uint8_t *buf, uint32_t len);
 // Read the real compositor's selection data from read_fd (non-blocking) and
-// send it to the server as SEL_FETCHED when the pipe closes.
-void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd);
+// send it to the server as `reply` (SEL_FETCHED or PSEL_FETCHED) when the
+// pipe closes.
+void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd,
+                      xwm_msg_type reply = XWM_MSG_SEL_FETCHED);
 // Offer the app's selection on the real compositor.
 void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes);
 // Start a drag on the real compositor with the latest button serial.
 void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes, uint32_t actions);
+
+// ---------------------------------------------------------------------------
+// Primary selection — display_primary.cpp
+// ---------------------------------------------------------------------------
+// Make our primary selection device on the real seat (psel_manager bound).
+void primary_selection_init(ViewerDisplayImpl *impl, struct wl_seat *seat);
+// Handle a PSEL_* message from the server; false for any other type.
+bool primary_selection_handle(ViewerDisplayImpl *impl, uint32_t type,
+                              const std::vector<uint8_t> &payload);
+void primary_selection_cleanup(ViewerDisplayImpl *impl);

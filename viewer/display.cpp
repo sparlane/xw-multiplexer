@@ -7,6 +7,7 @@
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
 #include "../cursor-shape-v1-client.h"
+#include "../primary-selection-unstable-v1-client.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
@@ -269,6 +270,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
                                                   version < 4 ? version : 4);
         wl_output_add_listener(o->output, &output_listener, o);
         impl->outputs.push_back(o);
+    } else if (strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name) == 0) {
+        impl->psel_manager = (zwp_primary_selection_device_manager_v1 *)wl_registry_bind(
+            reg, name, &zwp_primary_selection_device_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         impl->cursor_shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
             reg, name, &wp_cursor_shape_manager_v1_interface, 1);
@@ -735,6 +739,7 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
     // Clipboard cleanup
+    primary_selection_cleanup(impl_);
     for (auto &[mime, fd] : impl_->sel_pending_sends) close(fd);
     for (auto &[mime, fd] : impl_->dnd_pending_sends) close(fd);
     if (impl_->sel_source) wl_data_source_destroy(impl_->sel_source);
@@ -1245,6 +1250,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     }
 
     default:
+        primary_selection_handle(impl, hdr.msg_type, payload);
         break;
     }
 }

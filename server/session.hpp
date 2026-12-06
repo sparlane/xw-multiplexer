@@ -4,6 +4,7 @@
 #include <vector>
 #include "../common/wire.hpp"
 #include <pixman.h>
+#include "state.hpp" // xwm_sel_kind
 
 struct xwm_state;
 struct xwm_surface_data;
@@ -76,16 +77,18 @@ void session_destroy(struct xwm_state *state);
 
 // --- Clipboard (selection) ---
 
-// Broadcast app selection MIME-list payload to the primary viewer (XWM_MSG_SEL_OFFER).
-// payload is the raw xwm_sel_offer_hdr + null-terminated MIME strings block.
-void session_send_sel_offer(struct xwm_state *state, const uint8_t *payload, uint32_t len);
+// Send the app's selection MIME list to the primary viewer (SEL_OFFER, or
+// PSEL_OFFER if it speaks protocol 14).  payload is the raw
+// xwm_sel_offer_hdr + null-terminated MIME strings block.
+void session_send_sel_offer(struct xwm_state *state, xwm_sel_kind kind, const uint8_t *payload,
+                            uint32_t len);
 
-// Broadcast selection-cleared notification to the primary viewer (XWM_MSG_SEL_CLEAR).
-void session_send_sel_clear(struct xwm_state *state);
+// Tell the primary viewer the app's selection is gone (SEL_CLEAR / PSEL_CLEAR).
+void session_send_sel_clear(struct xwm_state *state, xwm_sel_kind kind);
 
 // Ask the primary viewer to fetch data from the real compositor's selection (XWM_MSG_SEL_FETCH).
 // Returns the id of the viewer asked, or 0 if there is no primary viewer.
-uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime);
+uint64_t session_send_sel_fetch(struct xwm_state *state, xwm_sel_kind kind, const char *mime);
 
 // --- Drag-and-drop ---
 

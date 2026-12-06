@@ -4,6 +4,7 @@
 #include "../common/wire.hpp"
 #include <wayland-server.h>
 #include "data_device.hpp"
+#include "primary-selection-unstable-v1-server.h"
 
 #include <algorithm>
 #include <stdio.h>
@@ -19,7 +20,7 @@ struct pending_read {
     xwm_session            *sess;
     int                     read_fd;
     uint64_t                viewer_id; // viewer to respond to (0 = none)
-    bool                    is_dnd;    // XWM_MSG_DND_DATA vs XWM_MSG_SEL_DATA
+    xwm_source_kind         kind;      // which answer: SEL_DATA, PSEL_DATA or DND_DATA
     char                    mime[128];
     std::vector<uint8_t>    data;
     bool                    too_big = false; // more than XWM_MAX_SEL_DATA_BYTES: send nothing
@@ -31,15 +32,17 @@ struct pending_read {
 static constexpr size_t MAX_PENDING_READS = 16;
 
 // Answer a viewer's request for app data (empty: none available).
-static void send_source_data(xwm_session *sess, uint64_t viewer_id, bool is_dnd, const char *mime,
-                             const std::vector<uint8_t> &data)
+static void send_source_data(xwm_session *sess, uint64_t viewer_id, xwm_source_kind kind,
+                             const char *mime, const std::vector<uint8_t> &data)
 {
     viewer_conn *v = viewer_by_id(sess, viewer_id);
     if (!v) return;
     xwm_sel_data_hdr hdr{};
     strncpy(hdr.mime, mime, sizeof(hdr.mime) - 1);
     hdr.nbytes    = (uint32_t)data.size();
-    auto msg_type = is_dnd ? XWM_MSG_DND_DATA : XWM_MSG_SEL_DATA;
+    auto msg_type = kind == XWM_SOURCE_DND       ? XWM_MSG_DND_DATA
+                    : kind == XWM_SOURCE_PRIMARY ? XWM_MSG_PSEL_DATA
+                                                 : XWM_MSG_SEL_DATA;
     viewer_enqueue(v, build_msg2(msg_type, &hdr, sizeof(hdr), data.data(), data.size()));
 }
 
@@ -79,10 +82,13 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
 
     if (pr->too_big) {
         fprintf(stderr, "session: %s data for '%s' exceeds %u bytes, not sent\n",
-                pr->is_dnd ? "drag" : "clipboard", pr->mime, XWM_MAX_SEL_DATA_BYTES);
+                pr->kind == XWM_SOURCE_DND       ? "drag"
+                : pr->kind == XWM_SOURCE_PRIMARY ? "primary selection"
+                                                 : "clipboard",
+                pr->mime, XWM_MAX_SEL_DATA_BYTES);
         std::vector<uint8_t>().swap(pr->data);
     }
-    send_source_data(pr->sess, pr->viewer_id, pr->is_dnd, pr->mime, pr->data);
+    send_source_data(pr->sess, pr->viewer_id, pr->kind, pr->mime, pr->data);
 
     // Remove from session's list
     auto &vec = pr->sess->pending_reads;
@@ -96,42 +102,45 @@ static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
 // the read end with the event loop.
 // ---------------------------------------------------------------------------
 void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
-                       uint64_t viewer_id, bool is_dnd)
+                       uint64_t viewer_id, xwm_source_kind kind)
 {
     int pipefd[2];
     if (!source_res) { // no selection / drag (any more): nothing to read
-        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        send_source_data(sess, viewer_id, kind, mime, {});
         return;
     }
     if (sess->pending_reads.size() >= MAX_PENDING_READS) {
         fprintf(stderr, "session: %zu data reads in progress, request for '%s' refused\n",
                 sess->pending_reads.size(), mime);
-        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        send_source_data(sess, viewer_id, kind, mime, {});
         return;
     }
     if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) {
-        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        send_source_data(sess, viewer_id, kind, mime, {});
         return;
     }
     // Only the read end needs to be non-blocking; write end is for the app
     int flags = fcntl(pipefd[1], F_GETFL, 0);
     if (flags >= 0) fcntl(pipefd[1], F_SETFL, flags & ~O_NONBLOCK);
 
-    wl_data_source_send_send(source_res, mime, pipefd[1]);
+    if (kind == XWM_SOURCE_PRIMARY)
+        zwp_primary_selection_source_v1_send_send(source_res, mime, pipefd[1]);
+    else
+        wl_data_source_send_send(source_res, mime, pipefd[1]);
     close(pipefd[1]);
 
     auto *pr      = new pending_read{};
     pr->sess      = sess;
     pr->read_fd   = pipefd[0];
     pr->viewer_id = viewer_id;
-    pr->is_dnd    = is_dnd;
+    pr->kind      = kind;
     strncpy(pr->mime, mime, sizeof(pr->mime) - 1);
     pr->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), pipefd[0],
                                       WL_EVENT_READABLE | WL_EVENT_HANGUP, on_pipe_readable, pr);
     if (!pr->source) {
         close(pipefd[0]);
         delete pr;
-        send_source_data(sess, viewer_id, is_dnd, mime, {});
+        send_source_data(sess, viewer_id, kind, mime, {});
         return;
     }
     sess->pending_reads.push_back(pr);
@@ -158,29 +167,38 @@ void session_clipboard_destroy(xwm_session *sess)
 // Clipboard / DnD senders
 // ---------------------------------------------------------------------------
 
-void session_send_sel_offer(struct xwm_state *state, const uint8_t *payload, uint32_t len)
+// The primary viewer, if it can be sent messages about this selection.
+static viewer_conn *selection_viewer(struct xwm_state *state, xwm_sel_kind kind)
 {
-    auto *sess = state->session;
-    if (!sess) return;
-    send_to_primary(sess, XWM_MSG_SEL_OFFER, payload, len);
+    if (!state->session) return nullptr;
+    viewer_conn *v = primary_viewer(state->session);
+    if (v && kind == XWM_SEL_PRIMARY && v->version < 14) return nullptr;
+    return v;
 }
 
-void session_send_sel_clear(struct xwm_state *state)
+void session_send_sel_offer(struct xwm_state *state, xwm_sel_kind kind, const uint8_t *payload,
+                            uint32_t len)
 {
-    auto *sess = state->session;
-    if (!sess) return;
-    send_to_primary(sess, XWM_MSG_SEL_CLEAR, nullptr, 0);
+    if (viewer_conn *v = selection_viewer(state, kind))
+        viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_OFFER : XWM_MSG_SEL_OFFER, payload,
+                    len);
 }
 
-uint64_t session_send_sel_fetch(struct xwm_state *state, const char *mime)
+void session_send_sel_clear(struct xwm_state *state, xwm_sel_kind kind)
 {
-    auto *sess = state->session;
-    if (!sess) return 0;
-    viewer_conn *v = primary_viewer(sess);
+    if (viewer_conn *v = selection_viewer(state, kind))
+        viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_CLEAR : XWM_MSG_SEL_CLEAR, nullptr,
+                    0);
+}
+
+uint64_t session_send_sel_fetch(struct xwm_state *state, xwm_sel_kind kind, const char *mime)
+{
+    viewer_conn *v = selection_viewer(state, kind);
     if (!v) return 0;
     xwm_sel_req req{};
     strncpy(req.mime, mime, sizeof(req.mime) - 1);
-    viewer_send(v, XWM_MSG_SEL_FETCH, &req, sizeof(req));
+    viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCH : XWM_MSG_SEL_FETCH, &req,
+                sizeof(req));
     // viewer_send may have disconnected it (queue limit); then nobody will answer.
     return v->dead ? 0 : v->id;
 }

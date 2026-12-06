@@ -118,8 +118,11 @@ struct viewer_conn {
     xwm_output_info output;
     bool            has_keymap = false;
     std::string     keymap; // normalised (compiled and re-serialised)
-    int32_t         repeat_rate  = 0;
-    int32_t         repeat_delay = 0;
+    // Its real compositor's clipboard and primary selection (SEL_INCOMING /
+    // PSEL_INCOMING; indexed by xwm_sel_kind; empty: none)
+    std::vector<std::string> sel_mimes[2];
+    int32_t                  repeat_rate  = 0;
+    int32_t                  repeat_delay = 0;
 
     // Keymap rate limiting (see KEYMAP_MIN_INTERVAL_MS)
     std::string             keymap_raw;     // last text received, as sent
@@ -157,7 +160,8 @@ struct xwm_session {
     size_t                      outbound_limit = DEFAULT_OUTBOUND_LIMIT;
     std::string                 name;
     xwm_state                  *state;
-    std::vector<pending_read *> pending_reads; // outstanding data-pipe reads
+    std::vector<pending_read *> pending_reads;     // outstanding data-pipe reads
+    uint64_t                    sel_viewer_id = 0; // whose selections apps are offered (0: none)
 
     xwm_encode_options                        frame_opts;  // .zstd is chosen per viewer
     bool                                      zstd = true; // for viewers at protocol 12+
@@ -228,7 +232,12 @@ void frame_worker_stop(xwm_session *sess);
 // Ask the app's data source for `mime` and send it to viewer_id when done.
 // The viewer always gets one answer: empty with no source (null), when the
 // read can't start, or when the data exceeds XWM_MAX_SEL_DATA_BYTES.
+enum xwm_source_kind : uint8_t {
+    XWM_SOURCE_SELECTION, // wl_data_source of the clipboard: answered with SEL_DATA
+    XWM_SOURCE_PRIMARY,   // zwp_primary_selection_source_v1: PSEL_DATA
+    XWM_SOURCE_DND,       // wl_data_source of a drag: DND_DATA
+};
 void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
-                       uint64_t viewer_id, bool is_dnd);
+                       uint64_t viewer_id, xwm_source_kind kind);
 // Cancel outstanding reads (session teardown).
 void session_clipboard_destroy(xwm_session *sess);

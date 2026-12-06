@@ -6,6 +6,7 @@
 #include "seat.hpp"
 #include "xdg_shell.hpp"
 #include "data_device.hpp"
+#include "primary_selection.hpp"
 #include "output.hpp"
 #include "runner.hpp"
 #include "../common/wire.hpp"
@@ -86,8 +87,35 @@ xwm_surface_data *find_surface(xwm_state *state, uint32_t id)
 // the primary viewer changes or reports something new.  A primary viewer that
 // hasn't reported anything leaves the current settings alone.
 // ---------------------------------------------------------------------------
+// Apps are offered the primary viewer's real selections: when it changes,
+// the new one's (or none, with no viewer left).
+static void set_incoming(xwm_state *state, xwm_sel_kind kind, const std::vector<std::string> &mimes)
+{
+    if (kind == XWM_SEL_PRIMARY)
+        primary_selection_set_incoming(state, mimes);
+    else
+        data_device_set_incoming_selection(state, mimes);
+}
+
+static void apply_primary_selections(xwm_session *sess)
+{
+    viewer_conn   *v  = primary_viewer(sess);
+    const uint64_t id = v ? v->id : 0;
+    if (id == sess->sel_viewer_id) return;
+    sess->sel_viewer_id = id;
+    xwm_state *state    = sess->state;
+    for (xwm_sel_kind kind : {XWM_SEL_CLIPBOARD, XWM_SEL_PRIMARY}) {
+        static const std::vector<std::string> none;
+        const auto                           &mimes = v ? v->sel_mimes[kind] : none;
+        const auto                           &now =
+            kind == XWM_SEL_PRIMARY ? state->incoming_primary_mimes : state->incoming_mimes;
+        if (mimes != now) set_incoming(state, kind, mimes);
+    }
+}
+
 static void apply_primary_env(xwm_session *sess)
 {
+    apply_primary_selections(sess);
     viewer_conn *v = primary_viewer(sess);
     if (!v) return;
     if (v->has_output && output_update(sess->state, v->output))
@@ -201,6 +229,7 @@ void viewer_disconnect(viewer_conn *v)
                 break;
             }
         }
+        apply_primary_selections(sess); // none left: no selections
     }
 }
 
@@ -649,7 +678,10 @@ static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
     XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
 
     xwm_session *sess = v->sess;
-    if (!primary_viewer(sess)) v->is_primary = true;
+    if (!primary_viewer(sess)) {
+        v->is_primary = true;
+        apply_primary_selections(sess);
+    }
     compositor_viewer_attached(sess->state);
 
     // Current state of all surfaces: announced windows and the cursor
@@ -822,8 +854,9 @@ static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
     }
 }
 
-// The real compositor set a new selection (primary viewer only).
-static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size)
+// A viewer's real compositor set a new selection: remembered, and offered to
+// apps if it is the primary viewer.
+static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size, xwm_sel_kind kind)
 {
     if (size < sizeof(xwm_sel_offer_hdr) || size > MAX_SEL_OFFER_BYTES) return;
     xwm_sel_offer_hdr oh;
@@ -852,12 +885,13 @@ static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size)
         fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
         return;
     }
-    data_device_set_incoming_selection(v->sess->state, mimes);
+    v->sel_mimes[kind] = mimes;
+    if (v->is_primary && v->sess->sel_viewer_id == v->id) set_incoming(v->sess->state, kind, mimes);
 }
 
 // Data from the real compositor's selection.  Only matched against
 // requests sent to this viewer (see data_device).
-static void on_sel_fetched(viewer_conn *v, const uint8_t *data, size_t size)
+static void on_sel_fetched(viewer_conn *v, const uint8_t *data, size_t size, xwm_sel_kind kind)
 {
     xwm_sel_data_hdr dh;
     if (!read_payload(data, size, &dh)) return;
@@ -865,18 +899,21 @@ static void on_sel_fetched(viewer_conn *v, const uint8_t *data, size_t size)
     const uint8_t *data_ptr      = data + sizeof(xwm_sel_data_hdr);
     size_t         avail         = size - sizeof(xwm_sel_data_hdr);
     uint32_t       nbytes        = (uint32_t)std::min((size_t)dh.nbytes, avail);
-    data_device_deliver_incoming_fetch(v->sess->state, v->id, dh.mime, data_ptr, nbytes);
+    data_device_deliver_incoming_fetch(v->sess->state, v->id, kind, dh.mime, data_ptr, nbytes);
 }
 
-// The app's clipboard or drag data in a MIME type (primary viewer only).
-static void on_source_req(viewer_conn *v, const uint8_t *data, size_t size, bool is_dnd)
+// The app's clipboard, primary selection or drag data in a MIME type
+// (primary viewer only).
+static void on_source_req(viewer_conn *v, const uint8_t *data, size_t size, xwm_source_kind kind)
 {
     xwm_sel_req req;
     if (!read_payload(data, size, &req)) return;
     req.mime[sizeof(req.mime) - 1] = '\0';
-    xwm_state *state               = v->sess->state;
-    begin_source_read(v->sess, is_dnd ? state->dnd_source : state->sel_source, req.mime, v->id,
-                      is_dnd);
+    xwm_state   *state             = v->sess->state;
+    wl_resource *source            = kind == XWM_SOURCE_DND       ? state->dnd_source
+                                     : kind == XWM_SOURCE_PRIMARY ? state->psel_source
+                                                                  : state->sel_source;
+    begin_source_read(v->sess, source, req.mime, v->id, kind);
 }
 
 // One complete message from a viewer.
@@ -908,7 +945,17 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         on_input_ptr(v, data, size);
         break;
     case XWM_MSG_SEL_FETCHED:
-        on_sel_fetched(v, data, size);
+        on_sel_fetched(v, data, size, XWM_SEL_CLIPBOARD);
+        break;
+    case XWM_MSG_PSEL_FETCHED:
+        on_sel_fetched(v, data, size, XWM_SEL_PRIMARY);
+        break;
+    // Every viewer's selections are remembered (the primary's are offered).
+    case XWM_MSG_SEL_INCOMING:
+        on_sel_incoming(v, data, size, XWM_SEL_CLIPBOARD);
+        break;
+    case XWM_MSG_PSEL_INCOMING:
+        on_sel_incoming(v, data, size, XWM_SEL_PRIMARY);
         break;
     // Only the primary viewer places popups (it was asked), configures
     // windows, and reads or sets the app's selection and drags.
@@ -927,14 +974,14 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         if (primary && read_payload(data, size, &c)) handle_surface_configure(state, &c);
         break;
     }
-    case XWM_MSG_SEL_INCOMING:
-        if (primary) on_sel_incoming(v, data, size);
-        break;
     case XWM_MSG_SEL_REQ:
-        if (primary) on_source_req(v, data, size, /*is_dnd=*/false);
+        if (primary) on_source_req(v, data, size, XWM_SOURCE_SELECTION);
+        break;
+    case XWM_MSG_PSEL_REQ:
+        if (primary) on_source_req(v, data, size, XWM_SOURCE_PRIMARY);
         break;
     case XWM_MSG_DND_DATA_REQ:
-        if (primary) on_source_req(v, data, size, /*is_dnd=*/true);
+        if (primary) on_source_req(v, data, size, XWM_SOURCE_DND);
         break;
     default: // unknown (newer) messages are skipped
         break;
