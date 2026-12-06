@@ -138,6 +138,7 @@ struct ViewerDisplayImpl {
     uint32_t           pointer_serial     = 0;
     uint32_t           last_button_serial = 0;
     uint32_t           last_input_serial  = 0; // latest button or key press (popup grabs)
+    uint32_t           keyboard_serial    = 0; // latest wl_keyboard.enter
     ViewerConnection  *conn               = nullptr;
 
     std::unordered_map<uint32_t, ViewerSurface *> surfaces;
