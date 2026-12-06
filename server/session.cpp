@@ -78,9 +78,7 @@ viewer_conn *viewer_by_id(xwm_session *sess, uint64_t id)
 
 xwm_surface_data *find_surface(xwm_state *state, uint32_t id)
 {
-    xwm_surface_data *s;
-    wl_list_for_each(s, &state->surfaces, link) if (s->id == id) return s;
-    return nullptr;
+    return compositor_surface(state, id);
 }
 
 // ---------------------------------------------------------------------------
@@ -614,308 +612,318 @@ static void handle_run(viewer_conn *v, const uint8_t *data, size_t size)
 // ---------------------------------------------------------------------------
 // Inbound message dispatch (one complete message from a viewer)
 // ---------------------------------------------------------------------------
+// Inbound messages, one handler each.  A message shorter than its payload
+// struct is ignored (read_payload), as are messages a viewer that isn't
+// primary may not send.
+
+// The fixed-size payload T at the start of data, if the message holds one.
+template <typename T> static bool read_payload(const uint8_t *data, size_t size, T *out)
+{
+    if (size < sizeof(T)) return false;
+    memcpy(out, data, sizeof(T));
+    return true;
+}
+
+// Whichever viewer sends input becomes the primary (last-active-wins).
+// This lets any attached viewer interact; only one viewer is primary at a time.
+static void claim_primary(viewer_conn *v)
+{
+    if (v->is_primary) return;
+    xwm_session *sess = v->sess;
+    XWM_LOG_INFO << "session: fd=" << v->fd << " claimed primary\n";
+    for (auto *other : sess->viewers) other->is_primary = false;
+    v->is_primary = true;
+    seat_release_all(sess->state);
+    apply_primary_env(sess);
+    xdg_shell_primary_changed(sess->state);
+}
+
+static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    const int      fd = v->fd;
+    xwm_attach_ack ack{XWM_PROTOCOL_MIN_VERSION};
+    read_payload(data, size, &ack);
+    uint32_t agreed =
+        xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION, 0, ack.version);
+    if (!agreed) {
+        fprintf(stderr, "session: viewer fd=%d speaks protocol %u, need %u..%u\n", fd, ack.version,
+                XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION);
+        viewer_disconnect(v);
+        return;
+    }
+    v->version = agreed;
+    XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
+}
+
+static void on_viewer_output(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    xwm_viewer_output o;
+    if (!read_payload(data, size, &o)) return;
+    if (o.width < 1 || o.height < 1 || o.width > 16384 || o.height > 16384 || o.scale < 1 ||
+        o.scale > (int32_t)XWM_MAX_BUFFER_SCALE || o.refresh_mhz < 0 || o.phys_width_mm < 0 ||
+        o.phys_height_mm < 0) {
+        fprintf(stderr, "session: ignoring invalid VIEWER_OUTPUT from fd=%d\n", v->fd);
+        return;
+    }
+    o.make[sizeof(o.make) - 1]   = '\0';
+    o.model[sizeof(o.model) - 1] = '\0';
+    v->output.width              = o.width;
+    v->output.height             = o.height;
+    v->output.refresh_mhz        = o.refresh_mhz;
+    v->output.scale              = o.scale;
+    v->output.phys_width_mm      = o.phys_width_mm;
+    v->output.phys_height_mm     = o.phys_height_mm;
+    v->output.make               = o.make[0] ? o.make : "xwm";
+    v->output.model              = o.model[0] ? o.model : "virtual";
+    v->has_output                = true;
+    if (v->is_primary) apply_primary_env(v->sess);
+}
+
+static void on_viewer_keymap(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    xwm_session      *sess = v->sess;
+    xwm_viewer_keymap kh;
+    if (!read_payload(data, size, &kh)) return;
+    if (kh.format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+        // The viewer's keyboard lost its keymap: forget ours for it.
+        v->has_keymap         = false;
+        v->has_pending_keymap = false;
+        v->keymap_raw.clear();
+        if (v->is_primary)
+            seat_set_keymap(sess->state, sess->state->default_keymap, kh.repeat_rate,
+                            kh.repeat_delay);
+        return;
+    }
+    const char *text  = (const char *)(data + sizeof(kh));
+    size_t      avail = size - sizeof(kh);
+    if (kh.format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || kh.keymap_size == 0 ||
+        kh.keymap_size > avail || kh.keymap_size > MAX_KEYMAP_BYTES ||
+        text[kh.keymap_size - 1] != '\0') {
+        fprintf(stderr, "session: ignoring invalid VIEWER_KEYMAP from fd=%d\n", v->fd);
+        return;
+    }
+    viewer_receive_keymap(v, std::string(text, strnlen(text, kh.keymap_size)), kh.repeat_rate,
+                          kh.repeat_delay);
+}
+
+static void on_input_key(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    claim_primary(v);
+    xwm_input_key k;
+    if (!read_payload(data, size, &k)) return;
+    xwm_state *state = v->sess->state;
+    // A key event carries no modifier state (the viewer sends modifier
+    // changes separately), so don't forward its zeroed mods fields.
+    if (k.key == XWM_KEY_MODIFIERS_ONLY)
+        seat_send_modifiers(state, k.surface_id, k.mods_depressed, k.mods_latched, k.mods_locked,
+                            k.group);
+    else
+        seat_send_key(state, k.surface_id, k.time_ms, k.key, k.state);
+}
+
+// Window-geometry offset of a surface (pixels → wl_fixed).  The viewer
+// renders the cropped snapshot, so pointer coords arriving here are relative
+// to the cropped origin; add wgeom_x/y to get the position in the original
+// client surface coordinate space.
+static void geom_offset(xwm_state *state, uint32_t surface_id, wl_fixed_t *ox, wl_fixed_t *oy)
+{
+    *ox = *oy           = 0;
+    xwm_surface_data *s = compositor_surface(state, surface_id);
+    if (s && s->wgeom_w > 0) {
+        *ox = wl_fixed_from_int(s->wgeom_x);
+        *oy = wl_fixed_from_int(s->wgeom_y);
+    }
+}
+
+static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    xwm_input_ptr p;
+    if (!read_payload(data, size, &p)) return;
+    const auto type = (xwm_ptr_event)p.event_type;
+    if (type == XWM_PTR_SCROLL && size < sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)) return;
+    xwm_state *state = v->sess->state;
+
+    // Remember where this viewer's pointer is, primary or not.
+    if (type == XWM_PTR_ENTER || type == XWM_PTR_MOTION) {
+        v->ptr_inside  = true;
+        v->ptr_surface = p.surface_id;
+        v->ptr_x       = (wl_fixed_t)p.x;
+        v->ptr_y       = (wl_fixed_t)p.y;
+    } else if (type == XWM_PTR_LEAVE && p.surface_id == v->ptr_surface) {
+        v->ptr_inside = false;
+    }
+
+    // A pointer enter, a button press or a scroll claims primary for
+    // this viewer (the user is using it).  Motion alone doesn't (an idle
+    // pointer resting in a window shouldn't steal control), nor do a
+    // release or a leave, which may be stale after a switch: a stale
+    // PTR_LEAVE must not un-enter the surface by reclaiming primary and
+    // forwarding a spurious leave to the app.
+    const bool press = type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (type == XWM_PTR_ENTER) {
+        claim_primary(v);
+    } else if ((press || type == XWM_PTR_AXIS || type == XWM_PTR_SCROLL) && !v->is_primary) {
+        claim_primary(v);
+        // The switch dropped pointer focus: enter where this viewer's
+        // pointer is before the button/scroll goes there.
+        if (v->ptr_inside && v->ptr_surface == p.surface_id) {
+            wl_fixed_t ox, oy;
+            geom_offset(state, v->ptr_surface, &ox, &oy);
+            seat_send_pointer_enter(state, v->ptr_surface, v->ptr_x + ox, v->ptr_y + oy);
+        }
+    }
+
+    // Only forward events from the current primary viewer.
+    if (!v->is_primary) return;
+
+    wl_fixed_t geom_ox, geom_oy;
+    geom_offset(state, p.surface_id, &geom_ox, &geom_oy);
+
+    switch (type) {
+    case XWM_PTR_ENTER:
+        seat_send_pointer_enter(state, p.surface_id, (wl_fixed_t)p.x + geom_ox,
+                                (wl_fixed_t)p.y + geom_oy);
+        break;
+    case XWM_PTR_LEAVE:
+        seat_send_pointer_leave(state, p.surface_id);
+        break;
+    case XWM_PTR_MOTION:
+        seat_send_pointer_motion(state, p.surface_id, p.time_ms, (wl_fixed_t)p.x + geom_ox,
+                                 (wl_fixed_t)p.y + geom_oy);
+        break;
+    case XWM_PTR_BUTTON:
+        XWM_LOG_DEBUG << "session: PTR_BUTTON surface_id=" << p.surface_id
+                      << " state=" << p.button_state << std::endl;
+        if (p.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
+            xdg_shell_dismiss_popups(state, p.surface_id);
+        seat_send_pointer_button(state, p.surface_id, p.time_ms, p.button, p.button_state);
+        break;
+    case XWM_PTR_AXIS:
+        seat_send_pointer_axis(state, p.surface_id, p.time_ms, p.button, (wl_fixed_t)p.x);
+        break;
+    case XWM_PTR_SCROLL: {
+        xwm_ptr_scroll s;
+        memcpy(&s, data + sizeof(xwm_input_ptr), sizeof(s));
+        seat_send_pointer_scroll(state, p.surface_id, p.time_ms, s);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// The real compositor set a new selection (primary viewer only).
+static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    if (size < sizeof(xwm_sel_offer_hdr) || size > MAX_SEL_OFFER_BYTES) return;
+    xwm_sel_offer_hdr oh;
+    memcpy(&oh, data, sizeof(oh));
+    if (oh.num_mimes > MAX_SEL_MIMES) {
+        fprintf(stderr, "session: SEL_INCOMING with %u MIME types rejected\n", oh.num_mimes);
+        return;
+    }
+    std::vector<std::string> mimes;
+    const char              *p   = (const char *)(data + sizeof(xwm_sel_offer_hdr));
+    size_t                   rem = size - sizeof(xwm_sel_offer_hdr);
+    bool                     ok  = true;
+    for (uint32_t i = 0; i < oh.num_mimes; ++i) {
+        size_t len = strnlen(p, rem);
+        // Each entry must be NUL-terminated within the payload.
+        if (len == rem) {
+            ok = false;
+            break;
+        }
+        // Skip entries that can't round-trip through xwm_sel_req.mime.
+        if (len > 0 && len < sizeof(xwm_sel_req::mime)) mimes.emplace_back(p, len);
+        p += len + 1;
+        rem -= len + 1;
+    }
+    if (!ok) {
+        fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
+        return;
+    }
+    data_device_set_incoming_selection(v->sess->state, mimes);
+}
+
+// Data from the real compositor's selection.  Only matched against
+// requests sent to this viewer (see data_device).
+static void on_sel_fetched(viewer_conn *v, const uint8_t *data, size_t size)
+{
+    xwm_sel_data_hdr dh;
+    if (!read_payload(data, size, &dh)) return;
+    dh.mime[sizeof(dh.mime) - 1] = '\0';
+    const uint8_t *data_ptr      = data + sizeof(xwm_sel_data_hdr);
+    size_t         avail         = size - sizeof(xwm_sel_data_hdr);
+    uint32_t       nbytes        = (uint32_t)std::min((size_t)dh.nbytes, avail);
+    data_device_deliver_incoming_fetch(v->sess->state, v->id, dh.mime, data_ptr, nbytes);
+}
+
+// The app's clipboard or drag data in a MIME type (primary viewer only).
+static void on_source_req(viewer_conn *v, const uint8_t *data, size_t size, bool is_dnd)
+{
+    xwm_sel_req req;
+    if (!read_payload(data, size, &req)) return;
+    req.mime[sizeof(req.mime) - 1] = '\0';
+    xwm_state *state               = v->sess->state;
+    begin_source_read(v->sess, is_dnd ? state->dnd_source : state->sel_source, req.mime, v->id,
+                      is_dnd);
+}
+
+// One complete message from a viewer.
 static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, const uint8_t *data,
                                   size_t size)
 {
-    xwm_session *sess = v->sess;
-    const int    fd   = v->fd;
-
-    // Whichever viewer sends input becomes the primary (last-active-wins).
-    // This lets any attached viewer interact; only one viewer is primary at a time.
-    auto claim_primary = [&]() {
-        if (v->is_primary) return;
-        XWM_LOG_INFO << "session: fd=" << fd << " claimed primary\n";
-        for (auto *other : sess->viewers) other->is_primary = false;
-        v->is_primary = true;
-        seat_release_all(sess->state);
-        apply_primary_env(sess);
-        xdg_shell_primary_changed(sess->state);
-    };
-
+    xwm_state *state   = v->sess->state;
+    const bool primary = v->is_primary;
     switch ((xwm_msg_type)hdr.msg_type) {
-    case XWM_MSG_ATTACH_ACK: {
-        xwm_attach_ack ack{XWM_PROTOCOL_MIN_VERSION};
-        if (size >= sizeof(ack)) memcpy(&ack, data, sizeof(ack));
-        uint32_t agreed =
-            xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION, 0, ack.version);
-        if (!agreed) {
-            fprintf(stderr, "session: viewer fd=%d speaks protocol %u, need %u..%u\n", fd,
-                    ack.version, XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION);
-            viewer_disconnect(v);
-            return;
-        }
-        v->version = agreed;
-        XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
+    case XWM_MSG_ATTACH_ACK:
+        on_attach_ack(v, data, size);
         break;
-    }
-
     case XWM_MSG_RUN:
         handle_run(v, data, size);
         break;
-
-    case XWM_MSG_VIEWER_OUTPUT: {
-        if (size < sizeof(xwm_viewer_output)) break;
-        xwm_viewer_output o;
-        memcpy(&o, data, sizeof(o));
-        if (o.width < 1 || o.height < 1 || o.width > 16384 || o.height > 16384 || o.scale < 1 ||
-            o.scale > (int32_t)XWM_MAX_BUFFER_SCALE || o.refresh_mhz < 0 || o.phys_width_mm < 0 ||
-            o.phys_height_mm < 0) {
-            fprintf(stderr, "session: ignoring invalid VIEWER_OUTPUT from fd=%d\n", fd);
-            break;
-        }
-        o.make[sizeof(o.make) - 1]   = '\0';
-        o.model[sizeof(o.model) - 1] = '\0';
-        v->output.width              = o.width;
-        v->output.height             = o.height;
-        v->output.refresh_mhz        = o.refresh_mhz;
-        v->output.scale              = o.scale;
-        v->output.phys_width_mm      = o.phys_width_mm;
-        v->output.phys_height_mm     = o.phys_height_mm;
-        v->output.make               = o.make[0] ? o.make : "xwm";
-        v->output.model              = o.model[0] ? o.model : "virtual";
-        v->has_output                = true;
-        if (v->is_primary) apply_primary_env(sess);
+    case XWM_MSG_VIEWER_OUTPUT:
+        on_viewer_output(v, data, size);
         break;
-    }
-
-    case XWM_MSG_VIEWER_KEYMAP: {
-        if (size < sizeof(xwm_viewer_keymap)) break;
-        xwm_viewer_keymap kh;
-        memcpy(&kh, data, sizeof(kh));
-        if (kh.format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
-            // The viewer's keyboard lost its keymap: forget ours for it.
-            v->has_keymap         = false;
-            v->has_pending_keymap = false;
-            v->keymap_raw.clear();
-            if (v->is_primary)
-                seat_set_keymap(sess->state, sess->state->default_keymap, kh.repeat_rate,
-                                kh.repeat_delay);
-            break;
-        }
-        const char *text  = (const char *)(data + sizeof(kh));
-        size_t      avail = size - sizeof(kh);
-        if (kh.format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || kh.keymap_size == 0 ||
-            kh.keymap_size > avail || kh.keymap_size > MAX_KEYMAP_BYTES ||
-            text[kh.keymap_size - 1] != '\0') {
-            fprintf(stderr, "session: ignoring invalid VIEWER_KEYMAP from fd=%d\n", fd);
-            break;
-        }
-        viewer_receive_keymap(v, std::string(text, strnlen(text, kh.keymap_size)), kh.repeat_rate,
-                              kh.repeat_delay);
+    case XWM_MSG_VIEWER_KEYMAP:
+        on_viewer_keymap(v, data, size);
         break;
-    }
-
+    case XWM_MSG_INPUT_KEY:
+        on_input_key(v, data, size);
+        break;
+    case XWM_MSG_INPUT_PTR:
+        on_input_ptr(v, data, size);
+        break;
+    case XWM_MSG_SEL_FETCHED:
+        on_sel_fetched(v, data, size);
+        break;
+    // Only the primary viewer places popups (it was asked), configures
+    // windows, and reads or sets the app's selection and drags.
     case XWM_MSG_POPUP_PLACED: {
-        // Only the primary viewer places popups (it was asked).
-        if (!v->is_primary || size < sizeof(xwm_popup_placed)) break;
         xwm_popup_placed m;
-        memcpy(&m, data, sizeof(m));
-        xdg_shell_popup_placed(sess->state, &m);
+        if (primary && read_payload(data, size, &m)) xdg_shell_popup_placed(state, &m);
         break;
     }
-
     case XWM_MSG_POPUP_DONE: {
-        if (!v->is_primary || size < sizeof(xwm_popup_done)) break;
         xwm_popup_done m;
-        memcpy(&m, data, sizeof(m));
-        xdg_shell_popup_done(sess->state, m.surface_id);
+        if (primary && read_payload(data, size, &m)) xdg_shell_popup_done(state, m.surface_id);
         break;
     }
-
     case XWM_MSG_SURFACE_CONFIGURE: {
-        if (!v->is_primary) break;
-        if (size < sizeof(xwm_surface_configure)) break;
         xwm_surface_configure c;
-        memcpy(&c, data, sizeof(c));
-        handle_surface_configure(sess->state, &c);
+        if (primary && read_payload(data, size, &c)) handle_surface_configure(state, &c);
         break;
     }
-
-    case XWM_MSG_INPUT_KEY: {
-        claim_primary();
-        if (size < sizeof(xwm_input_key)) break;
-        xwm_input_key k;
-        memcpy(&k, data, sizeof(k));
-        // A key event carries no modifier state (the viewer sends modifier
-        // changes separately), so don't forward its zeroed mods fields.
-        if (k.key == XWM_KEY_MODIFIERS_ONLY)
-            seat_send_modifiers(sess->state, k.surface_id, k.mods_depressed, k.mods_latched,
-                                k.mods_locked, k.group);
-        else
-            seat_send_key(sess->state, k.surface_id, k.time_ms, k.key, k.state);
+    case XWM_MSG_SEL_INCOMING:
+        if (primary) on_sel_incoming(v, data, size);
         break;
-    }
-
-    case XWM_MSG_INPUT_PTR: {
-        if (size < sizeof(xwm_input_ptr)) break;
-        xwm_input_ptr p;
-        memcpy(&p, data, sizeof(p));
-
-        const auto type = (xwm_ptr_event)p.event_type;
-        if (type == XWM_PTR_SCROLL && size < sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)) break;
-
-        // Window-geometry offset of a surface (pixels → wl_fixed).  The
-        // viewer renders the cropped snapshot, so pointer coords arriving
-        // here are relative to the cropped origin; add wgeom_x/y to get the
-        // position in the original client surface coordinate space.
-        auto geom_offset = [&](uint32_t surface_id, wl_fixed_t *ox, wl_fixed_t *oy) {
-            *ox = *oy = 0;
-            xwm_surface_data *s;
-            wl_list_for_each(s, &sess->state->surfaces, link)
-            {
-                if (s->id == surface_id && s->wgeom_w > 0) {
-                    *ox = wl_fixed_from_int(s->wgeom_x);
-                    *oy = wl_fixed_from_int(s->wgeom_y);
-                    return;
-                }
-            }
-        };
-
-        // Remember where this viewer's pointer is, primary or not.
-        if (type == XWM_PTR_ENTER || type == XWM_PTR_MOTION) {
-            v->ptr_inside  = true;
-            v->ptr_surface = p.surface_id;
-            v->ptr_x       = (wl_fixed_t)p.x;
-            v->ptr_y       = (wl_fixed_t)p.y;
-        } else if (type == XWM_PTR_LEAVE && p.surface_id == v->ptr_surface) {
-            v->ptr_inside = false;
-        }
-
-        // A pointer enter, a button press or a scroll claims primary for
-        // this viewer (the user is using it).  Motion alone doesn't (an idle
-        // pointer resting in a window shouldn't steal control), nor do a
-        // release or a leave, which may be stale after a switch: a stale
-        // PTR_LEAVE must not un-enter the surface by reclaiming primary and
-        // forwarding a spurious leave to the app.
-        const bool press =
-            type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_PRESSED;
-        if (type == XWM_PTR_ENTER) {
-            claim_primary();
-        } else if ((press || type == XWM_PTR_AXIS || type == XWM_PTR_SCROLL) && !v->is_primary) {
-            claim_primary();
-            // The switch dropped pointer focus: enter where this viewer's
-            // pointer is before the button/scroll goes there.
-            if (v->ptr_inside && v->ptr_surface == p.surface_id) {
-                wl_fixed_t ox, oy;
-                geom_offset(v->ptr_surface, &ox, &oy);
-                seat_send_pointer_enter(sess->state, v->ptr_surface, v->ptr_x + ox, v->ptr_y + oy);
-            }
-        }
-
-        // Only forward events from the current primary viewer.
-        if (!v->is_primary) break;
-
-        wl_fixed_t geom_ox, geom_oy;
-        geom_offset(p.surface_id, &geom_ox, &geom_oy);
-
-        switch (type) {
-        case XWM_PTR_ENTER:
-            seat_send_pointer_enter(sess->state, p.surface_id, (wl_fixed_t)p.x + geom_ox,
-                                    (wl_fixed_t)p.y + geom_oy);
-            break;
-        case XWM_PTR_LEAVE:
-            seat_send_pointer_leave(sess->state, p.surface_id);
-            break;
-        case XWM_PTR_MOTION:
-            seat_send_pointer_motion(sess->state, p.surface_id, p.time_ms,
-                                     (wl_fixed_t)p.x + geom_ox, (wl_fixed_t)p.y + geom_oy);
-            break;
-        case XWM_PTR_BUTTON:
-            XWM_LOG_DEBUG << "session: PTR_BUTTON surface_id=" << p.surface_id
-                          << " state=" << p.button_state << std::endl;
-            if (p.button_state == WL_POINTER_BUTTON_STATE_PRESSED)
-                xdg_shell_dismiss_popups(sess->state, p.surface_id);
-            seat_send_pointer_button(sess->state, p.surface_id, p.time_ms, p.button,
-                                     p.button_state);
-            break;
-        case XWM_PTR_AXIS:
-            seat_send_pointer_axis(sess->state, p.surface_id, p.time_ms, p.button, (wl_fixed_t)p.x);
-            break;
-        case XWM_PTR_SCROLL: {
-            xwm_ptr_scroll s;
-            memcpy(&s, data + sizeof(xwm_input_ptr), sizeof(s));
-            seat_send_pointer_scroll(sess->state, p.surface_id, p.time_ms, s);
-            break;
-        }
-        default:
-            break;
-        }
+    case XWM_MSG_SEL_REQ:
+        if (primary) on_source_req(v, data, size, /*is_dnd=*/false);
         break;
-    }
-
-    // Clipboard / DnD: only the primary viewer (the one the app's selection
-    // and drags are offered to) may read app data or set the selection.
-    case XWM_MSG_SEL_REQ: {
-        // Viewer wants data from the app's clipboard source
-        if (!v->is_primary) break;
-        if (size < sizeof(xwm_sel_req)) break;
-        xwm_sel_req req;
-        memcpy(&req, data, sizeof(req));
-        req.mime[sizeof(req.mime) - 1] = '\0';
-        begin_source_read(sess, sess->state->sel_source, req.mime, v->id, /*is_dnd=*/false);
+    case XWM_MSG_DND_DATA_REQ:
+        if (primary) on_source_req(v, data, size, /*is_dnd=*/true);
         break;
-    }
-
-    case XWM_MSG_SEL_INCOMING: {
-        // Viewer reports that the real compositor set a new selection
-        if (!v->is_primary) break;
-        if (size < sizeof(xwm_sel_offer_hdr) || size > MAX_SEL_OFFER_BYTES) break;
-        xwm_sel_offer_hdr oh;
-        memcpy(&oh, data, sizeof(oh));
-        if (oh.num_mimes > MAX_SEL_MIMES) {
-            fprintf(stderr, "session: SEL_INCOMING with %u MIME types rejected\n", oh.num_mimes);
-            break;
-        }
-        std::vector<std::string> mimes;
-        const char              *p   = (const char *)(data + sizeof(xwm_sel_offer_hdr));
-        size_t                   rem = size - sizeof(xwm_sel_offer_hdr);
-        bool                     ok  = true;
-        for (uint32_t i = 0; i < oh.num_mimes; ++i) {
-            size_t len = strnlen(p, rem);
-            // Each entry must be NUL-terminated within the payload.
-            if (len == rem) {
-                ok = false;
-                break;
-            }
-            // Skip entries that can't round-trip through xwm_sel_req.mime.
-            if (len > 0 && len < sizeof(xwm_sel_req::mime)) mimes.emplace_back(p, len);
-            p += len + 1;
-            rem -= len + 1;
-        }
-        if (!ok) {
-            fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
-            break;
-        }
-        data_device_set_incoming_selection(sess->state, mimes);
-        break;
-    }
-
-    case XWM_MSG_SEL_FETCHED: {
-        // Viewer delivered data from the real compositor's selection.  Only
-        // matched against requests sent to this viewer (see data_device).
-        if (size < sizeof(xwm_sel_data_hdr)) break;
-        xwm_sel_data_hdr dh;
-        memcpy(&dh, data, sizeof(dh));
-        dh.mime[sizeof(dh.mime) - 1] = '\0';
-        const uint8_t *data_ptr      = data + sizeof(xwm_sel_data_hdr);
-        size_t         avail         = size - sizeof(xwm_sel_data_hdr);
-        uint32_t       nbytes        = (uint32_t)std::min((size_t)dh.nbytes, avail);
-        data_device_deliver_incoming_fetch(sess->state, v->id, dh.mime, data_ptr, nbytes);
-        break;
-    }
-
-    case XWM_MSG_DND_DATA_REQ: {
-        // Viewer wants DnD data from the app's drag source
-        if (!v->is_primary) break;
-        if (size < sizeof(xwm_sel_req)) break;
-        xwm_sel_req req;
-        memcpy(&req, data, sizeof(req));
-        req.mime[sizeof(req.mime) - 1] = '\0';
-        begin_source_read(sess, sess->state->dnd_source, req.mime, v->id, /*is_dnd=*/true);
-        break;
-    }
-
-    default:
+    default: // unknown (newer) messages are skipped
         break;
     }
 }
