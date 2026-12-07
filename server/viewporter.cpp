@@ -65,8 +65,8 @@ static const struct wp_viewport_interface viewport_impl = {
 static void viewport_resource_destroy(wl_resource *res)
 {
     auto *surface = (wl_resource *)wl_resource_get_user_data(res);
-    if (!surface) return;
-    auto *d             = surface_data_from_resource(surface);
+    auto *d       = surface ? surface_data_from_resource(surface) : nullptr;
+    if (!d) return;
     d->viewport         = nullptr;
     d->pending.vp_src_w = d->pending.vp_src_h = -1;
     d->pending.vp_dst_w = d->pending.vp_dst_h = -1;
@@ -81,6 +81,7 @@ static void viewporter_get_viewport(wl_client *client, wl_resource *res, uint32_
                                     wl_resource *surface)
 {
     auto *d = surface_data_from_resource(surface);
+    if (!d) return;
     if (d->viewport) {
         wl_resource_post_error(res, WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS,
                                "the surface already has a viewport");
