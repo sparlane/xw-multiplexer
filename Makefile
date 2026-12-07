@@ -16,8 +16,12 @@ endif
 
 # Release flags: no sanitizers in xw-server / xw-view.  The checking builds
 # (xw-*-lsan, xw-server-asan) add them; see LSAN_EXTRA and ASAN_EXTRA.
+# EXTRA_CFLAGS (C and C++) and EXTRA_LDFLAGS, from the environment or the
+# command line, are added to every build: debian/rules passes dpkg-buildflags'
+# hardening options that way.  CFLAGS/CXXFLAGS/LDFLAGS from the environment
+# are not used.
 BASE_FLAGS := -O2 -g -ggdb -Wall -Wshadow -Werror -MMD -MP \
-              $(shell pkg-config --cflags $(PC_FILES))
+              $(shell pkg-config --cflags $(PC_FILES)) $(EXTRA_CFLAGS)
 CFLAGS     := $(BASE_FLAGS)
 CXXFLAGS   := $(BASE_FLAGS) -std=c++17 -pthread
 LIBS            := $(shell pkg-config --libs $(PC_FILES)) -pthread
@@ -110,7 +114,7 @@ SERVER_ASAN_OBJS := $(SERVER_SRCS:.cpp=.asan.o) $(GEN_SERVER_C:.c=.asan.o)
 # holding them, rewritten only when they differ: changing a flag (e.g. the
 # sanitizers) rebuilds everything instead of mixing old and new objects.
 FLAGS_STAMP := .build-flags
-FLAGS_NOW    = $(CC) $(CXX) $(CLANG_CC) $(CLANG_CXX) $(CFLAGS) | $(CXXFLAGS) | $(CXXFLAGS_VIEWER) | $(LSAN_EXTRA) | $(VIEWER_LSAN_EXTRA) | $(ASAN_EXTRA)
+FLAGS_NOW    = $(CC) $(CXX) $(CLANG_CC) $(CLANG_CXX) $(EXTRA_LDFLAGS) | $(CFLAGS) | $(CXXFLAGS) | $(CXXFLAGS_VIEWER) | $(LSAN_EXTRA) | $(VIEWER_LSAN_EXTRA) | $(ASAN_EXTRA)
 $(FLAGS_STAMP): FORCE
 	@echo '$(FLAGS_NOW)' | cmp -s - $@ || echo '$(FLAGS_NOW)' > $@
 FORCE:
@@ -176,7 +180,7 @@ common/%.asan.o: common/%.cpp
 
 # Binaries
 xw-server: $(SERVER_OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(EXTRA_LDFLAGS) -o $@ $^ $(LIBS)
 
 xw-server-lsan: $(SERVER_LSAN_OBJS)
 	$(CXX) $(CXXFLAGS) $(LSAN_EXTRA) -o $@ $^ $(LIBS)
@@ -188,9 +192,16 @@ xw-view-lsan: $(VIEWER_LSAN_OBJS)
 	$(CLANG_CXX) $(CXXFLAGS_VIEWER) $(VIEWER_LSAN_EXTRA) -o $@ $^ $(LIBS_VIEWER)
 
 xw-view: $(VIEWER_OBJS)
-	$(CXX) $(CXXFLAGS_VIEWER) -o $@ $^ $(LIBS_VIEWER)
+	$(CXX) $(CXXFLAGS_VIEWER) $(EXTRA_LDFLAGS) -o $@ $^ $(LIBS_VIEWER)
 
 all: xw-server xw-view
+
+# `make install PREFIX=/usr DESTDIR=...` (debian/rules does)
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+install: all
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 0755 xw-server xw-view $(DESTDIR)$(BINDIR)/
 
 # Minimal test client (plain C, wayland-client only)
 PC_CLIENT := wayland-client
@@ -476,4 +487,4 @@ scan:
 	$(SCAN_BUILD) --status-bugs -o $(CURDIR)/scan-report --use-cc=$(CC) --use-c++=$(CXX) \
 	  $(MAKE) -C $(SCAN_DIR) xw-server xw-view
 
-.PHONY: FORCE all check leak-check viewer-check asan-check fuzz fuzz-run clean format format-check tidy scan
+.PHONY: FORCE all install check leak-check viewer-check asan-check fuzz fuzz-run clean format format-check tidy scan

@@ -52,7 +52,25 @@ sudo apt-get install build-essential pkg-config \
     libxkbcommon-dev libpixman-1-dev zlib1g-dev libzstd-dev libgtk-4-dev
 make            # builds xw-server and xw-view
 make check      # runs the test suite (needs XDG_RUNTIME_DIR)
+sudo make install   # into /usr/local/bin; PREFIX=... and DESTDIR=... change that
 ```
+
+### Debian packages
+
+`debian/` builds two packages, `xw-server` and `xw-view` (only the viewer needs GTK, so a
+headless machine can take just the server). Build them with
+[docker-debuild](https://github.com/sparlane/docker-debuild), which installs the build
+dependencies itself and leaves the `.deb`s in the source directory:
+
+```sh
+docker run --rm -v "$(pwd)":/package docker-debuild
+```
+
+or with `debuild -us -uc` (or `dpkg-buildpackage -us -uc -b`) after
+`sudo apt-get install devscripts equivs && sudo mk-build-deps -i debian/control`. The build runs
+`make check`; set `DEB_BUILD_OPTIONS=nocheck` to skip it. The binaries get
+`dpkg-buildflags`' hardening options. To release, add an entry with `dch -v <version>`
+(the package is native, so the version has no Debian revision).
 
 ## Usage
 

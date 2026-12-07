@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/buildflags.mk
+# The Makefile ignores CFLAGS/CXXFLAGS/LDFLAGS from the environment and takes
+# extra flags in these instead; exported, so every make call (build, test,
+# install) sees the same flags and nothing is rebuilt without them.
+export EXTRA_CFLAGS = $(CPPFLAGS) $(CXXFLAGS)
+export EXTRA_LDFLAGS = $(LDFLAGS)
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	dh_auto_install -- PREFIX=/usr
+
+# The tests run servers, which need XDG_RUNTIME_DIR: a fresh directory under
+# /tmp, as their socket paths must fit in 108 bytes (the tests leave nothing
+# in it).  DEB_BUILD_OPTIONS=nocheck skips them.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	runtime=$$(mktemp -d /tmp/xw-check.XXXXXX) && \
+	  { XDG_RUNTIME_DIR=$$runtime $(MAKE) check; status=$$?; \
+	    rmdir "$$runtime"; exit $$status; }
+endif

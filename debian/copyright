@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: xw-multiplexer
+Source: https://github.com/sparlane/xw-multiplexer
+
+Files: *
+Copyright: 2026 Scott Parlane <scott@parlanenz.com>
+License: TODO
+ TODO: the project doesn't state a license yet. Choose one, add it to the
+ repository, and name it here (with its text, or a pointer into
+ /usr/share/common-licenses/).

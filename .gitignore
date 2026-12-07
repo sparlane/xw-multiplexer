@@ -47,3 +47,19 @@ fuzz/fuzz_viewer_msgs
 fuzz/crash-*
 fuzz/work/
 fuzz/*.d
+# Debian package builds (docker-debuild leaves its output in the source tree)
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/*.debhelper.log
+debian/tmp/
+debian/xw-server/
+debian/xw-view/
+/*.deb
+/*.ddeb
+/*.changes
+/*.buildinfo
+/*.build
+/*.dsc
+/*.tar.xz
