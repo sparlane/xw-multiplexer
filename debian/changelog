@@ -1,0 +1,5 @@
+xw-multiplexer (0.1.0) unstable; urgency=medium
+
+  * Initial Debian packaging.
+
+ -- Scott Parlane <scott@parlanenz.com>  Mon, 07 Dec 2026 05:41:03 +0000

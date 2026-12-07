@@ -1,0 +1,46 @@
+Source: xw-multiplexer
+Section: x11
+Priority: optional
+Maintainer: Scott Parlane <scott@parlanenz.com>
+Build-Depends: debhelper-compat (= 13),
+               pkgconf,
+               libwayland-dev,
+               libwayland-bin,
+               wayland-protocols,
+               libxkbcommon-dev,
+               libpixman-1-dev,
+               zlib1g-dev,
+               libzstd-dev,
+               libgtk-4-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/sparlane/xw-multiplexer
+Vcs-Git: https://github.com/sparlane/xw-multiplexer.git
+Vcs-Browser: https://github.com/sparlane/xw-multiplexer
+
+Package: xw-server
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Suggests: xw-view
+Description: headless Wayland compositor that keeps GUI apps running (server)
+ xw-multiplexer is like tmux for Wayland GUI applications: apps connect to
+ xw-server as their compositor and keep running while viewers come and go.
+ One or more xw-view instances, locally or over SSH, show the session's
+ windows on a real Wayland desktop and forward input, the clipboard and
+ the primary selection.
+ .
+ This package contains the server, xw-server.
+
+Package: xw-view
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Suggests: xw-server
+Description: headless Wayland compositor that keeps GUI apps running (viewer)
+ xw-multiplexer is like tmux for Wayland GUI applications: apps connect to
+ xw-server as their compositor and keep running while viewers come and go.
+ One or more xw-view instances, locally or over SSH, show the session's
+ windows on a real Wayland desktop and forward input, the clipboard and
+ the primary selection.
+ .
+ This package contains the viewer, xw-view, which runs inside a Wayland
+ desktop session.
