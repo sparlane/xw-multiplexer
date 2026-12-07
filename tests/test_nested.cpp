@@ -873,7 +873,7 @@ int main(int argc, char **argv)
     if (frac_mgr) {
         static uint32_t                              app_scale = 0;
         static const wp_fractional_scale_v1_listener fl        = {
-            [](void *, wp_fractional_scale_v1 *, uint32_t s) { app_scale = s; }};
+            [](void *, wp_fractional_scale_v1 *, uint32_t v) { app_scale = v; }};
         wp_fractional_scale_v1 *fs =
             wp_fractional_scale_manager_v1_get_fractional_scale(frac_mgr, t.surf);
         wp_fractional_scale_v1_add_listener(fs, &fl, nullptr);
