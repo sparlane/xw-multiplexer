@@ -9,10 +9,15 @@
 void data_device_global_create(struct xwm_state *state);
 
 // Called when the viewer reports the real compositor has set a new selection.
-// Announces the offer to all connected data devices so apps can paste.
-// Pass an empty vector to clear the incoming selection.
+// Announces the offer to the keyboard-focused client's data devices (others
+// get it with focus: data_device_focus_client).  Pass an empty vector to
+// clear the incoming selection.
 void data_device_set_incoming_selection(struct xwm_state               *state,
                                         const std::vector<std::string> &mimes);
+
+// Keyboard focus is about to move to `client` (before wl_keyboard.enter):
+// tell its data devices the current selection (none: cleared).
+void data_device_focus_client(struct xwm_state *state, struct wl_client *client);
 
 // Called when viewer `viewer_id` delivers data requested via SEL_FETCH.
 // Queues the bytes for a non-blocking write into the app's pipe fd captured

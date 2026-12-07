@@ -3,6 +3,8 @@
 #include "state.hpp"
 #include "compositor.hpp"
 #include "session.hpp"
+#include "data_device.hpp"
+#include "primary_selection.hpp"
 #include <wayland-server.h>
 #include <xkbcommon/xkbcommon.h>
 #include <sys/mman.h>
@@ -405,9 +407,16 @@ static void on_keyboard_focus_destroy(struct wl_listener *listener, void *)
     wl_list_init(&state->keyboard_focus_listener.link);
 }
 
+bool seat_has_keyboard_focus(struct xwm_state *state, struct wl_client *client)
+{
+    return state->keyboard_focus && wl_resource_get_client(state->keyboard_focus) == client;
+}
+
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface)
 {
     if (surface == state->keyboard_focus) return;
+    wl_client *old_client =
+        state->keyboard_focus ? wl_resource_get_client(state->keyboard_focus) : nullptr;
     if (state->keyboard_focus) {
         for_client_resources(
             &state->keyboard_resources, state->keyboard_focus, [&](wl_resource *k) {
@@ -420,6 +429,13 @@ void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surfac
     if (!surface) return;
     state->keyboard_focus_listener.notify = on_keyboard_focus_destroy;
     wl_resource_add_destroy_listener(surface, &state->keyboard_focus_listener);
+    // A client gaining focus is told the selections first, as the protocol
+    // says (and only then: see data_device.cpp's get_data_device).
+    wl_client *client = wl_resource_get_client(surface);
+    if (client != old_client) {
+        data_device_focus_client(state, client);
+        primary_selection_focus_client(state, client);
+    }
     for_client_resources(&state->keyboard_resources, surface,
                          [&](wl_resource *k) { send_keyboard_enter(state, k); });
 }

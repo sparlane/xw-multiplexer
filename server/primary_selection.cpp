@@ -93,7 +93,19 @@ void primary_selection_set_incoming(struct xwm_state *state, const std::vector<s
 {
     state->incoming_primary_mimes = mimes;
     psel_device *dev;
-    wl_list_for_each(dev, &state->primary_devices, link) send_incoming(dev);
+    wl_list_for_each(dev, &state->primary_devices, link)
+    {
+        if (seat_has_keyboard_focus(state, dev->client)) send_incoming(dev);
+    }
+}
+
+void primary_selection_focus_client(struct xwm_state *state, struct wl_client *client)
+{
+    psel_device *dev;
+    wl_list_for_each(dev, &state->primary_devices, link)
+    {
+        if (dev->client == client) send_incoming(dev);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +186,10 @@ static void mgr_get_device(wl_client *client, wl_resource *res, uint32_t id, wl_
     dev->state    = (struct xwm_state *)wl_resource_get_user_data(res);
     wl_list_insert(&dev->state->primary_devices, &dev->link);
     wl_resource_set_implementation(r, &device_impl, dev, device_resource_destroy);
-    // An app started after the real selection was set can paste it too.
-    if (!dev->state->incoming_primary_mimes.empty()) send_incoming(dev);
+    // As for the clipboard: only the keyboard-focused client is told now,
+    // others when they get focus.
+    if (!dev->state->incoming_primary_mimes.empty() && seat_has_keyboard_focus(dev->state, client))
+        send_incoming(dev);
 }
 
 static void mgr_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
