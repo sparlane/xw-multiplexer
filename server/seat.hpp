@@ -52,8 +52,11 @@ bool seat_cursor_serial_ok(struct xwm_state *state, struct wl_resource *pointer,
 void seat_set_cursor_shape(struct xwm_state *state, uint32_t shape);
 bool seat_grab_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
 bool seat_input_serial_ok(struct xwm_state *state, struct wl_client *client, uint32_t serial);
-// Move keyboard focus (nullptr = none): leave to the old client's keyboards,
-// enter + current modifiers to the new one's.
+// Whether a surface of `client` has keyboard focus.
+bool seat_has_keyboard_focus(struct xwm_state *state, struct wl_client *client);
+// Move keyboard focus (nullptr = none): leave to the old client's keyboards;
+// a client gaining focus gets the current selections, then enter + current
+// modifiers on its keyboards.
 void seat_set_keyboard_focus(struct xwm_state *state, struct wl_resource *surface);
 
 // Compile an XKB_V1 keymap and return it re-serialised, or "" if it doesn't

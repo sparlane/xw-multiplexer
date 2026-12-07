@@ -18,7 +18,12 @@
  *     14 gets no PSEL_* and can't be asked: receiving gets EOF at once.
  *  8. Clipboard: a wl_data_device made after the viewer's SEL_INCOMING gets
  *     the selection at once, and a replaced wl_data_source is cancelled.
- *  9. With no viewer left, apps are offered no selection.
+ *  9. An app without keyboard focus isn't offered either selection, not
+ *     even on a device it makes or when the viewer reports a new one; it
+ *     gets both when it gains focus, before wl_keyboard.enter (telling an
+ *     app that is still starting up crashes GTK 4.18).  The app losing
+ *     focus keeps what it had until it gets focus back.
+ * 10. With no viewer left, apps are offered no selection.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_selection <viewer-socket-path>
  */
@@ -218,6 +223,26 @@ static void ds_send(void *, wl_data_source *, const char *, int32_t fd) { close(
 static void ds_cancelled(void *, wl_data_source *) { data_src_cancelled = true; }
 static const wl_data_source_listener ds_listener = {ds_target, ds_send, ds_cancelled};
 
+// --- keyboard (9): how many selections each device had at enter ---
+struct EnterProbe {
+    const Device  *psel;
+    const DataDev *clip;
+    int            psel_at_enter = -1, clip_at_enter = -1;
+};
+static void kb_keymap(void *, wl_keyboard *, uint32_t, int32_t fd, uint32_t) { close(fd); }
+static void kb_enter(void *d, wl_keyboard *, uint32_t, wl_surface *, wl_array *)
+{
+    auto *p          = (EnterProbe *)d;
+    p->psel_at_enter = p->psel->selections;
+    p->clip_at_enter = p->clip->selections;
+}
+static void kb_leave(void *, wl_keyboard *, uint32_t, wl_surface *) {}
+static void kb_key(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void kb_mods(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void kb_repeat(void *, wl_keyboard *, int32_t, int32_t) {}
+static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
+                                                 kb_key,    kb_mods,  kb_repeat};
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -233,10 +258,12 @@ int main(int argc, char **argv)
     }
     Toplevel t; // mapping it gives the app keyboard focus
     CHECK(map_toplevel(&a, &t, 32, 32, "psel"), "toplevel");
-    Device d1;
-    auto  *dev1 = make_device(&a, &d1);
-    settle(&a);
     Msg m;
+    CHECK(viewer_wait_type(&v, &a, XWM_MSG_SURFACE_NEW, 2000, &m), "no SURFACE_NEW");
+    const uint32_t a_sid = payload<xwm_surface_new>(m).surface_id;
+    Device         d1;
+    auto          *dev1 = make_device(&a, &d1);
+    settle(&a);
 
     // 1.
     Source s1{"primary from the app"};
@@ -419,10 +446,72 @@ int main(int argc, char **argv)
         settle(&a);
     }
 
-    // 9. With no viewer left there's no real selection
+    // 9. Offered only with keyboard focus
+    {
+        App b;
+        CHECK(app_open(&b) && b.seat && b.ddm, "app b");
+        zwp_primary_selection_device_manager_v1 *amgr = pmgr;
+        CHECK(bind_pmgr(&b), "app b: no global");
+        Device  bd;
+        auto   *bdev = make_device(&b, &bd);
+        DataDev bdd;
+        auto   *bddev = wl_data_device_manager_get_data_device(b.ddm, b.seat);
+        wl_data_device_add_listener(bddev, &dd_listener, &bdd);
+        EnterProbe probe{&bd, &bdd};
+        auto      *kb = wl_seat_get_keyboard(b.seat);
+        wl_keyboard_add_listener(kb, &kb_listener, &probe);
+        settle(&b);
+        CHECK(bd.selections == 0 && bdd.selections == 0,
+              "step 9: unfocused app offered %d primary / %d clipboard selections", bd.selections,
+              bdd.selections);
+        // A new report while it is unfocused: not offered to it either
+        auto list = mime_list({"text/plain", "TEXT"});
+        viewer_send(&v, XWM_MSG_PSEL_INCOMING, list.data(), (uint32_t)list.size());
+        settle(&a);
+        settle(&b);
+        CHECK(bd.selections == 0, "step 9: unfocused app offered a new primary selection");
+        CHECK(d1.mimes.size() == 2 && d1.mimes[1] == "TEXT",
+              "step 9: focused app not offered the new primary selection");
+        // Mapping a window gives it focus: both selections, before enter
+        const int a_selections = d1.selections;
+        Toplevel  tb;
+        CHECK(map_toplevel(&b, &tb, 32, 32, "psel-b"), "toplevel b");
+        settle(&b);
+        CHECK(probe.psel_at_enter == 1 && probe.clip_at_enter == 1,
+              "step 9: at enter the app had %d primary / %d clipboard selections",
+              probe.psel_at_enter, probe.clip_at_enter);
+        CHECK(bd.mimes.size() == 2 && bd.mimes[1] == "TEXT", "step 9: primary mimes (%zu)",
+              bd.mimes.size());
+        CHECK(bdd.mimes.size() == 2 && bdd.mimes[1] == "STRING", "step 9: clipboard mimes (%zu)",
+              bdd.mimes.size());
+        // A report while b has focus reaches b, not a
+        list = mime_list({"text/plain", "UTF8_STRING"});
+        viewer_send(&v, XWM_MSG_PSEL_INCOMING, list.data(), (uint32_t)list.size());
+        settle(&b);
+        settle(&a);
+        CHECK(bd.selections == 2 && bd.mimes[1] == "UTF8_STRING",
+              "step 9: focused app b not offered the new selection (%d)", bd.selections);
+        CHECK(d1.selections == a_selections, "step 9: unfocused app a offered a selection");
+        // Focus back to a: it gets the current one
+        xwm_input_key k{};
+        k.surface_id = a_sid;
+        k.key        = XWM_KEY_MODIFIERS_ONLY;
+        viewer_send(&v, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+        settle(&a);
+        CHECK(d1.selections == a_selections + 1 && d1.mimes.size() == 2 &&
+                  d1.mimes[1] == "UTF8_STRING",
+              "step 9: app a not offered the selection with focus (%d)", d1.selections);
+        wl_keyboard_destroy(kb);
+        wl_data_device_release(bddev);
+        zwp_primary_selection_device_v1_destroy(bdev);
+        app_close(&b);
+        pmgr = amgr;
+    }
+
+    // 10. With no viewer left there's no real selection
     viewer_close(&v);
     settle(&a);
-    CHECK(!d1.offer, "step 9: selection still offered with no viewer");
+    CHECK(!d1.offer, "step 10: selection still offered with no viewer");
 
     app_close(&a);
     if (failures) return 1;

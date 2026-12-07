@@ -272,8 +272,12 @@ static void ddm_get_data_device(wl_client *client, wl_resource *mgr_res, uint32_
     wl_list_insert(&state->data_devices, &dd->link);
 
     wl_resource_set_implementation(r, &data_device_impl, dd, data_device_resource_destroy);
-    // An app started after the real clipboard was set can paste it too.
-    if (state->has_incoming_sel) send_incoming_selection(dd);
+    // Only the keyboard-focused client is told about the selection (as the
+    // protocol says, before it gets focus, or while it has it).  An app that
+    // hasn't got focus yet hears of it when it does: telling one that is
+    // still starting up crashes some (GTK 4.18 asserts in gdk_display_open).
+    if (state->has_incoming_sel && seat_has_keyboard_focus(state, client))
+        send_incoming_selection(dd);
 }
 
 static const struct wl_data_device_manager_interface ddm_impl = {
@@ -298,8 +302,8 @@ void data_device_global_create(struct xwm_state *state)
 
 // ---------------------------------------------------------------------------
 // Called from session.cpp when the viewer reports the real compositor has a
-// new selection.  Creates a wl_data_offer for every connected data device and
-// sends the selection event so apps can paste.
+// new selection.  The keyboard-focused client's data devices get a new
+// wl_data_offer and the selection event; other clients get it with focus.
 // ---------------------------------------------------------------------------
 void data_device_set_incoming_selection(struct xwm_state               *state,
                                         const std::vector<std::string> &mimes)
@@ -308,7 +312,19 @@ void data_device_set_incoming_selection(struct xwm_state               *state,
     state->has_incoming_sel = !mimes.empty();
 
     xwm_data_device *dd;
-    wl_list_for_each(dd, &state->data_devices, link) send_incoming_selection(dd);
+    wl_list_for_each(dd, &state->data_devices, link)
+    {
+        if (seat_has_keyboard_focus(state, dd->client)) send_incoming_selection(dd);
+    }
+}
+
+void data_device_focus_client(struct xwm_state *state, struct wl_client *client)
+{
+    xwm_data_device *dd;
+    wl_list_for_each(dd, &state->data_devices, link)
+    {
+        if (dd->client == client) send_incoming_selection(dd);
+    }
 }
 
 // ---------------------------------------------------------------------------

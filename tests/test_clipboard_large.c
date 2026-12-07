@@ -7,8 +7,9 @@
  *            announces an incoming selection (SEL_INCOMING) byte-by-byte,
  *            waits for SEL_FETCH, then replies with a 1 MiB SEL_FETCHED
  *            message dribbled out in small chunks with pauses between them.
- *   app    — binds wl_data_device, receives the offer, calls
- *            wl_data_offer.receive() and reads the pipe to EOF.
+ *   app    — creates a toplevel (only the keyboard-focused client is offered
+ *            the selection), binds wl_data_device, receives the offer,
+ *            calls wl_data_offer.receive() and reads the pipe to EOF.
  *
  * The app does a wl_display roundtrip *before* draining its pipe: the server
  * must deliver into the pipe without blocking, or the roundtrip never
@@ -33,6 +34,7 @@
 #include <sys/un.h>
 #include <stdint.h>
 #include <wayland-client.h>
+#include "../xdg-shell-client.h"
 
 #define XWM_MSG_HELLO 0x01
 #define XWM_MSG_ATTACH_ACK 0x30
@@ -54,6 +56,8 @@ typedef struct __attribute__((packed)) {
 
 static struct wl_seat                *seat;
 static struct wl_data_device_manager *ddm;
+static struct wl_compositor          *compositor;
+static struct xdg_wm_base            *wm_base;
 static struct wl_data_offer          *sel_offer;
 static int                            offer_has_mime;
 
@@ -129,6 +133,10 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     (void)ver;
     if (!strcmp(iface, wl_seat_interface.name))
         seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+    else if (!strcmp(iface, wl_compositor_interface.name))
+        compositor = wl_registry_bind(r, name, &wl_compositor_interface, 1);
+    else if (!strcmp(iface, xdg_wm_base_interface.name))
+        wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
     else if (!strcmp(iface, wl_data_device_manager_interface.name))
         ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, 3);
 }
@@ -229,10 +237,16 @@ int main(int argc, char **argv)
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_listener, NULL);
     wl_display_roundtrip(dpy);
-    if (!seat || !ddm) {
+    if (!seat || !ddm || !compositor || !wm_base) {
         fprintf(stderr, "test_clipboard_large: FAIL missing globals\n");
         return 1;
     }
+    /* A toplevel takes keyboard focus: only then is the app offered the
+     * selection.  It needs no buffer. */
+    struct wl_surface   *surf = wl_compositor_create_surface(compositor);
+    struct xdg_surface  *xs   = xdg_wm_base_get_xdg_surface(wm_base, surf);
+    struct xdg_toplevel *tl   = xdg_surface_get_toplevel(xs);
+    (void)tl;
     struct wl_data_device *dd = wl_data_device_manager_get_data_device(ddm, seat);
     wl_data_device_add_listener(dd, &dd_listener, NULL);
     wl_display_roundtrip(dpy);
