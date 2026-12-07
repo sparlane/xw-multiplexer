@@ -135,10 +135,16 @@ machine as usual, then forward its viewer socket to a local one named like a ses
 to that:
 
 ```sh
-ssh -N -o StreamLocalBindUnlink=yes \
-    -L "$XDG_RUNTIME_DIR/xwm-remote-work.viewer.sock:/run/user/1000/xwm-work.viewer.sock" host &
+ssh -fN -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes \
+    -L "$XDG_RUNTIME_DIR/xwm-remote-work.viewer.sock:/run/user/1000/xwm-work.viewer.sock" host
 ./xw-view --session remote-work
 ```
+
+`-f` makes ssh ask for any password or passphrase first and only then go to the background, where
+it no longer reads the terminal (backgrounding it with `&` instead leaves it reading from the
+shell, so it takes some of what you type). With `ExitOnForwardFailure`, it goes to the background
+only once the forward is set up. To close the tunnel afterwards, kill that ssh process
+(e.g. `pkill -f xwm-remote-work.viewer.sock`).
 
 Use the remote `$XDG_RUNTIME_DIR` in the second path (`ssh host 'echo $XDG_RUNTIME_DIR'`). The
 server only accepts viewers running as its own user; over the tunnel the connection comes from
@@ -151,8 +157,9 @@ the remote machine, since the server does the starting. Updates are already comp
 ## Limitations
 
 - Software rendering only (`wl_shm`); apps that require GPU buffers (EGL/dmabuf) won't display.
-- One output: the session follows the primary viewer's current screen; fractional scaling isn't
-  supported.
+- One output: the session follows the primary viewer's current screen. A fractional scale
+  reaches apps only through `wp_fractional_scale_v1` (apps that don't use it see the integer
+  scale).
 - Popup menus are placed as if the window were at the top-left of the screen, since the server
   can't know where the viewer's window really is, unless the viewer runs with `--real-popups`
   (experimental), which lets your compositor place them.
