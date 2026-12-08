@@ -12,7 +12,9 @@
  *     a damaged rect update converges on the new image, and so does a
  *     burst of updates faster than xw-view's buffers are released.
  *     Sub-surfaces restacked by the app (place_below the parent) are
- *     restacked by xw-view in the outer server.
+ *     restacked by xw-view in the outer server.  A window with its title
+ *     bar in a sub-surface above it (window geometry with a negative y, as
+ *     foot draws it) gets that geometry outside: xw-view sets it.
  *  2. A key typed into the outer window reaches the app.
  *  3. Pointer enter at a position, and a click, reach the app there.
  *  4. A scroll frame reaches the app as one frame (source, value120, axis).
@@ -216,6 +218,7 @@ struct Outer {
     std::vector<std::string>                  psel_fetches; // PSEL_FETCH mimes
     std::map<uint32_t, std::vector<uint32_t>> stacks;       // SURFACE_STACK by parent
     std::map<uint32_t, xwm_surface_viewport>  viewports;
+    std::map<uint32_t, xwm_surface_geometry>  geometries;
 };
 static Outer out;
 static App   app;
@@ -300,6 +303,11 @@ static void handle(const Msg &m)
     case XWM_MSG_SURFACE_VIEWPORT: {
         auto v                      = payload<xwm_surface_viewport>(m);
         out.viewports[v.surface_id] = v;
+        break;
+    }
+    case XWM_MSG_SURFACE_GEOMETRY: {
+        auto g                       = payload<xwm_surface_geometry>(m);
+        out.geometries[g.surface_id] = g;
         break;
     }
     case XWM_MSG_SURFACE_STACK: {
@@ -645,6 +653,40 @@ int main(int argc, char **argv)
                   },
                   3000),
               "the sub-surfaces didn't go away outside");
+    }
+
+    // A window whose title bar is a sub-surface above it: its geometry
+    // (0,-10) reaches the outer server as xw-view's window geometry
+    {
+        const char *title = "geometry-window";
+        Toplevel    g;
+        CHECK(map_toplevel(&app, &g, 40, 30, title), "geometry toplevel");
+        wl_surface    *bar  = wl_compositor_create_surface(app.comp);
+        wl_subsurface *sbar = wl_subcompositor_get_subsurface(app.sub, bar, g.surf);
+        wl_subsurface_set_position(sbar, 0, -10);
+        wl_surface_attach(bar, make_buffer(&app, 40, 10, 0xff202020), 0, 0);
+        wl_surface_commit(bar);
+        xdg_surface_set_window_geometry(g.xs, 0, -10, 40, 40);
+        wl_surface_attach(g.surf, make_buffer(&app, 40, 30, 0xff808080), 0, 0);
+        wl_surface_damage(g.surf, 0, 0, 40, 30);
+        wl_surface_commit(g.surf);
+        uint32_t gw = 0;
+        CHECK(pump_until(
+                  [&] {
+                      gw = window_id(title);
+                      if (!gw || !out.geometries.count(gw)) return false;
+                      const auto &og = out.geometries[gw];
+                      return og.x == 0 && og.y == -10 && og.width == 40 && og.height == 40;
+                  },
+                  5000),
+              "xw-view's window %u: geometry not 0,-10 40x40 outside", gw);
+        wl_subsurface_destroy(sbar);
+        wl_surface_destroy(bar);
+        xdg_toplevel_destroy(g.tl);
+        xdg_surface_destroy(g.xs);
+        wl_surface_destroy(g.surf);
+        CHECK(pump_until([&] { return !gw || !out.surfaces.count(gw); }, 3000),
+              "the geometry window didn't go away outside");
     }
 
     // 2. Keyboard

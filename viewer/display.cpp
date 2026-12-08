@@ -375,6 +375,16 @@ static bool pending_should_show(ViewerDisplayImpl *impl, const PendingSurface &p
 // ---------------------------------------------------------------------------
 static void vs_destroy(ViewerSurface *vs);
 
+// The app's window geometry on our real window, if it set one (applied by
+// the next commit).
+static void vs_apply_geometry(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    auto it = impl->window_geometries.find(vs->id);
+    if (it == impl->window_geometries.end() || !vs->xdg_surf) return;
+    const auto &g = it->second;
+    xdg_surface_set_window_geometry(vs->xdg_surf, g.x, g.y, g.width, g.height);
+}
+
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn)
 {
     auto *vs               = new ViewerSurface{};
@@ -402,6 +412,7 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
     vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
     xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
     xdg_toplevel_set_title(vs->toplevel, "xw-view");
+    vs_apply_geometry(impl, vs);
 
     wl_surface_commit(vs->wl_surf);
     wl_display_roundtrip(impl->display); // wait for configure
@@ -616,6 +627,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
     vs_apply_title(impl, vs);
     if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
+    vs_apply_geometry(impl, vs);
 
     vs->configured     = false;
     vs->needs_reattach = true; // configure callback will reattach the buffer
@@ -951,6 +963,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->input_regions.erase(sd->surface_id);
         impl->stack_orders.erase(sd->surface_id);
         impl->viewports.erase(sd->surface_id);
+        impl->window_geometries.erase(sd->surface_id);
         impl->unresponsive.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
@@ -1032,6 +1045,18 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     case XWM_MSG_SURFACE_STACK:
         popup_set_stack(impl, payload);
         break;
+    case XWM_MSG_SURFACE_GEOMETRY: {
+        // Set now, applied by the commit of the FRAME that follows (or the
+        // window's first commit).
+        xwm_surface_geometry g;
+        if (payload.size() < sizeof(g)) break;
+        memcpy(&g, payload.data(), sizeof(g));
+        if (g.width <= 0 || g.height <= 0) break;
+        impl->window_geometries[g.surface_id] = g;
+        auto tl                               = impl->surfaces.find(g.surface_id);
+        if (tl != impl->surfaces.end() && !tl->second->hidden) vs_apply_geometry(impl, tl->second);
+        break;
+    }
     case XWM_MSG_SURFACE_VIEWPORT: {
         xwm_surface_viewport v;
         if (payload.size() < sizeof(v)) break;

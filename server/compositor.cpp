@@ -297,6 +297,48 @@ void surface_update_viewer_input(xwm_state *state, xwm_surface_data *surf)
     if (!same) session_surface_input_region(state, surf);
 }
 
+// A toplevel's window geometry in image coordinates: false if it has none.
+static bool surface_viewer_geometry(const xwm_surface_data *s, xwm_surface_geometry *g)
+{
+    if (s->role != XWM_SURFACE_ROLE_TOPLEVEL || s->wgeom_w <= 0 || s->wgeom_h <= 0) return false;
+    int64_t x, y, w, h;
+    if (s->snapshot_vp) { // the image is in surface units, from its origin
+        x = (int64_t)s->wgeom_x - s->snapshot_origin_x;
+        y = (int64_t)s->wgeom_y - s->snapshot_origin_y;
+        w = s->wgeom_w;
+        h = s->wgeom_h;
+    } else {
+        // As for input regions: the viewer shows the image at its scale, or
+        // at 1 if it isn't a whole number of logical units; the image starts
+        // at the crop (buffer pixels).
+        const int32_t scale = std::max(s->snapshot_scale, 1);
+        const bool    whole = s->snapshot_width % scale == 0 && s->snapshot_height % scale == 0;
+        const int32_t shown = whole ? scale : 1;
+        const int64_t mul   = scale / shown;
+        x                   = (int64_t)s->wgeom_x * mul - s->snapshot_crop_x / shown;
+        y                   = (int64_t)s->wgeom_y * mul - s->snapshot_crop_y / shown;
+        w                   = (int64_t)s->wgeom_w * mul;
+        h                   = (int64_t)s->wgeom_h * mul;
+    }
+    auto c        = [](int64_t v) { return (int32_t)std::clamp<int64_t>(v, -(1 << 30), 1 << 30); };
+    g->surface_id = s->id;
+    g->x          = c(x);
+    g->y          = c(y);
+    g->width      = c(w);
+    g->height     = c(h);
+    return true;
+}
+
+void surface_update_viewer_geometry(xwm_state *state, xwm_surface_data *surf)
+{
+    xwm_surface_geometry g{};
+    if (!surf->announced || !surface_viewer_geometry(surf, &g)) return;
+    if (surf->viewer_geom_valid && memcmp(&g, &surf->viewer_geom, sizeof(g)) == 0) return;
+    surf->viewer_geom_valid = true;
+    surf->viewer_geom       = g;
+    session_surface_geometry(state, surf);
+}
+
 static void held_buffer_destroyed(wl_listener *l, void *)
 {
     xwm_surface_data *d = wl_container_of(l, d, held_buffer_destroy);
@@ -662,6 +704,9 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
     // frame, so the viewer never shows new content with an old region.  (A
     // surface announced by this commit gets it right after SURFACE_NEW.)
     if (d->state) surface_update_viewer_input(d->state, d);
+    // Likewise its window geometry (which the viewer's real window takes
+    // with the frame).
+    if (d->state) surface_update_viewer_geometry(d->state, d);
 
     // Broadcast the new snapshot to all attached viewers.
     // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular frames.
