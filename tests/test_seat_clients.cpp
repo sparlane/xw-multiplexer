@@ -106,8 +106,10 @@ struct App {
     wl_pointer             *ptr        = nullptr;
     std::vector<Kbd *>      kbds;
     std::vector<Ev>         ptr_evs;
-    bool                    configured = false;
-    uint32_t                surface_id = 0; // as the viewer knows it
+    bool                    configured    = false;
+    uint32_t                surface_id    = 0; // as the viewer knows it
+    int                     tl_configures = 0;
+    int32_t                 cfg_w = -1, cfg_h = -1;
     int                     ptr_count(const char *what) const
     {
         int n = 0;
@@ -198,8 +200,14 @@ static void                       xs_configure(void *d, xdg_surface *s, uint32_t
     xdg_surface_ack_configure(s, serial);
 }
 static const xdg_surface_listener xs_listener = {xs_configure};
-static void tl_configure(void *, xdg_toplevel *, int32_t, int32_t, wl_array *) {}
-static void tl_close(void *, xdg_toplevel *) {}
+static void tl_configure(void *d, xdg_toplevel *, int32_t w, int32_t h, wl_array *)
+{
+    auto *app = (App *)d;
+    app->tl_configures++;
+    app->cfg_w = w;
+    app->cfg_h = h;
+}
+static void                        tl_close(void *, xdg_toplevel *) {}
 static const xdg_toplevel_listener tl_listener = {tl_configure, tl_close, nullptr, nullptr};
 
 static void reg_global(void *d, wl_registry *r, uint32_t name, const char *iface, uint32_t)
@@ -276,7 +284,7 @@ static void app_map(App &app)
     app.xs   = xdg_wm_base_get_xdg_surface(app.wm_base, app.surf);
     xdg_surface_add_listener(app.xs, &xs_listener, &app);
     app.tl = xdg_surface_get_toplevel(app.xs);
-    xdg_toplevel_add_listener(app.tl, &tl_listener, nullptr);
+    xdg_toplevel_add_listener(app.tl, &tl_listener, &app);
     xdg_toplevel_set_app_id(app.tl, app.name);
     wl_surface_commit(app.surf);
     wait_for([&] { return app.configured; });
@@ -637,10 +645,21 @@ int main(int argc, char **argv)
         settle(150);
         viewer_pump();
         CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves, "step 17: move with a bogus serial");
+        // The viewer's window was resized: B is configured at that size.
+        {
+            xwm_surface_configure c{};
+            c.surface_id = b.surface_id;
+            c.width      = 300;
+            c.height     = 200;
+            xwm_send(vfd, XWM_MSG_SURFACE_CONFIGURE, &c, sizeof(c));
+        }
+        CHECK(wait_for([&] { return b.cfg_w == 300 && b.cfg_h == 200; }),
+              "step 17: viewer's configure not sent to B");
         b.clear();
         ptr(b.surface_id, XWM_PTR_ENTER);
         ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
         CHECK(wait_for([&] { return b.ptr_count("button") >= 1; }), "step 17: no press on B");
+        int      cfgs  = b.tl_configures;
         uint32_t press = 0;
         for (auto &e : b.ptr_evs)
             if (e.what == "button" && e.b == 1) press = e.serial;
@@ -649,6 +668,9 @@ int main(int argc, char **argv)
         viewer_pump();
         CHECK(msg_count[XWM_MSG_SURFACE_MOVE] == moves + 1,
               "step 17: move with the press's serial not forwarded");
+        // ... and the move leaves B's size alone (no 0x0 configure)
+        CHECK(b.tl_configures == cfgs && b.cfg_w == 300 && b.cfg_h == 200,
+              "step 17: move reconfigured B");
         ptr(b.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
         settle(100);
         // ... and not after the release
