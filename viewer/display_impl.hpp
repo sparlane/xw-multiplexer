@@ -72,7 +72,7 @@ struct ViewerSurface {
 
     uint32_t pending_config_width  = 0;
     uint32_t pending_config_height = 0;
-    uint32_t pending_config_state  = 0;
+    uint32_t pending_config_state  = 0; // xwm_configure_state_bit()s
 };
 
 // ---------------------------------------------------------------------------

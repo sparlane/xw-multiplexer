@@ -13,6 +13,10 @@
  *     no frames) and its input is ignored; the state follows its ACK.
  *  7. FRAMEs are zstd-compressed for a viewer at version 12, zlib for one
  *     at 11.
+ *  8. SURFACE_CONFIGURE from a viewer at 18 carries a set of states: the
+ *     app gets each of them its xdg_toplevel version has (activated and
+ *     resizing together, not their numbers ORed); from a viewer at 17 the
+ *     state is a single xdg_toplevel state.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_version <viewer-socket-path>
  */
@@ -28,6 +32,37 @@ static void kb_mods(void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_
 static void kb_repeat(void *, wl_keyboard *, int32_t, int32_t) {}
 static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
                                                  kb_key,    kb_mods,  kb_repeat};
+
+// The toplevel's latest configure.
+struct Cfg {
+    int                   count = 0;
+    int32_t               w = -1, h = -1;
+    std::vector<uint32_t> states;
+};
+static void tl_configure(void *d, xdg_toplevel *, int32_t w, int32_t h, wl_array *st)
+{
+    auto *c = (Cfg *)d;
+    c->count++;
+    c->w = w;
+    c->h = h;
+    c->states.assign((uint32_t *)st->data, (uint32_t *)((char *)st->data + st->size));
+}
+static void                        tl_close(void *, xdg_toplevel *) {}
+static void                        tl_bounds(void *, xdg_toplevel *, int32_t, int32_t) {}
+static void                        tl_caps(void *, xdg_toplevel *, wl_array *) {}
+static const xdg_toplevel_listener tl_listener = {tl_configure, tl_close, tl_bounds, tl_caps};
+
+// Wait until the app has had more than `count` configures.
+static bool wait_cfg(App *a, Cfg *c, int count)
+{
+    long deadline = now_ms() + 2000;
+    while (now_ms() < deadline) {
+        if (wl_display_roundtrip(a->dpy) < 0) return false;
+        if (c->count > count) return true;
+        usleep(10000);
+    }
+    return false;
+}
 
 static bool open_raw(Viewer *v, const char *path, xwm_hello *hello)
 {
@@ -149,6 +184,71 @@ int main(int argc, char **argv)
     viewer_close(&v11);
     viewer_close(&v12);
     app_close(&a);
+
+    // 8. Configure states.  One app at xdg_wm_base 6, one at 1.
+    {
+        Viewer v18;
+        CHECK(viewer_connect(&v18, path, 18), "v18: attach");
+        App      b, c;
+        Toplevel tb, tc;
+        Cfg      cb, cc;
+        b.wm_version = 6;
+        CHECK(app_open(&b) && app_open(&c), "configure apps");
+        CHECK(map_toplevel(&b, &tb, 32, 32, "states-6"), "toplevel at 6");
+        xdg_toplevel_add_listener(tb.tl, &tl_listener, &cb);
+        Msg sn;
+        CHECK(viewer_wait_type(&v18, &b, XWM_MSG_SURFACE_NEW, 2000, &sn), "v18: SURFACE_NEW 6");
+        const uint32_t idb = payload<xwm_surface_new>(sn).surface_id;
+        CHECK(map_toplevel(&c, &tc, 32, 32, "states-1"), "toplevel at 1");
+        xdg_toplevel_add_listener(tc.tl, &tl_listener, &cc);
+        CHECK(viewer_wait_type(&v18, &c, XWM_MSG_SURFACE_NEW, 2000, &sn), "v18: SURFACE_NEW 1");
+        const uint32_t idc = payload<xwm_surface_new>(sn).surface_id;
+
+        xwm_surface_configure cfg{};
+        cfg.width  = 400;
+        cfg.height = 300;
+        cfg.state  = xwm_configure_state_bit(XDG_TOPLEVEL_STATE_ACTIVATED) |
+                    xwm_configure_state_bit(XDG_TOPLEVEL_STATE_RESIZING) |
+                    xwm_configure_state_bit(XDG_TOPLEVEL_STATE_TILED_LEFT) |
+                    xwm_configure_state_bit(XDG_TOPLEVEL_STATE_SUSPENDED) |
+                    xwm_configure_state_bit(XDG_TOPLEVEL_STATE_CONSTRAINED_LEFT);
+        int n          = cb.count;
+        cfg.surface_id = idb;
+        viewer_send(&v18, XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
+        CHECK(wait_cfg(&b, &cb, n), "v18: no configure at 6");
+        const std::vector<uint32_t> want6 = {
+            XDG_TOPLEVEL_STATE_RESIZING, XDG_TOPLEVEL_STATE_ACTIVATED,
+            XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_SUSPENDED};
+        CHECK(cb.w == 400 && cb.h == 300 && cb.states == want6,
+              "v18: app at 6 got %dx%d with %zu states, want 400x300 resizing, activated, "
+              "tiled_left, suspended",
+              cb.w, cb.h, cb.states.size());
+
+        n              = cc.count;
+        cfg.surface_id = idc;
+        viewer_send(&v18, XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
+        CHECK(wait_cfg(&c, &cc, n), "v18: no configure at 1");
+        const std::vector<uint32_t> want1 = {XDG_TOPLEVEL_STATE_RESIZING,
+                                             XDG_TOPLEVEL_STATE_ACTIVATED};
+        CHECK(cc.states == want1, "v18: app at 1 got %zu states, want resizing, activated",
+              cc.states.size());
+        viewer_close(&v18);
+
+        // A viewer at 17 sends one state.
+        Viewer v17;
+        CHECK(viewer_connect(&v17, path, 17), "v17: attach");
+        CHECK(viewer_wait_type(&v17, &b, XWM_MSG_SURFACE_NEW, 2000), "v17: SURFACE_NEW");
+        n              = cb.count;
+        cfg.surface_id = idb;
+        cfg.state      = XDG_TOPLEVEL_STATE_MAXIMIZED;
+        viewer_send(&v17, XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
+        CHECK(wait_cfg(&b, &cb, n), "v17: no configure");
+        CHECK(cb.states == std::vector<uint32_t>{XDG_TOPLEVEL_STATE_MAXIMIZED},
+              "v17: got %zu states, want maximized", cb.states.size());
+        viewer_close(&v17);
+        app_close(&b);
+        app_close(&c);
+    }
 
     // 5.
     CHECK(xwm_agree_version(10, 12, 10, 11) == 11, "10..12 with 10..11");
