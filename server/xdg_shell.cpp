@@ -279,8 +279,10 @@ static void toplevel_move(wl_client *client, wl_resource *res, wl_resource *, ui
                    : nullptr;
     // Must follow a button press that is still held (an implicit grab).
     if (!sd || !sd->state || !seat_grab_serial_ok(sd->state, client, serial)) return;
+    // No configure: a move changes neither size nor state, and a 0x0
+    // configure would tell the app to pick its own size, undoing a resize
+    // (kitty goes back to its initial size).
     d->moving = true;
-    send_toplevel_configure(res, 0, 0, 0);
     if (d->xdg_surface_res) broadcast_surface_move(d->xdg_surface_res);
 }
 
@@ -294,7 +296,9 @@ static void toplevel_resize(wl_client *client, wl_resource *res, wl_resource *, 
     if (!sd || !sd->state || !seat_grab_serial_ok(sd->state, client, serial)) return;
     d->resizing     = true;
     d->resize_edges = edges;
-    send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_RESIZING);
+    // No configure here either: the real compositor's configures for the
+    // resize (with its size and the resizing state) come back from the
+    // viewer as SURFACE_CONFIGURE.
     if (d->xdg_surface_res) broadcast_surface_resize(d->xdg_surface_res, edges);
 }
 
