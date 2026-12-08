@@ -117,7 +117,9 @@ enum xwm_encoding : uint32_t {
 //  15: SURFACE_STACK (wl_subsurface.place_above/place_below)
 //  16: SURFACE_VIEWPORT (wp_viewporter)
 //  17: VIEWER_OUTPUT may carry a fractional scale (xwm_viewer_output_fractional)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 17;
+//  18: SURFACE_CONFIGURE.state is a set of states (xwm_configure_state_bit);
+//      before, it is a single xdg_toplevel state (0: none)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 18;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -331,8 +333,12 @@ struct __attribute__((packed)) xwm_surface_configure {
     uint32_t surface_id;
     uint32_t width;
     uint32_t height;
-    uint32_t state; // XDG_TOPLEVEL_STATE_* flags
+    // Protocol 18+: the toplevel's states, xwm_configure_state_bit(s) for
+    // each xdg_toplevel state s (1..31) the real compositor sent.  Older:
+    // one xdg_toplevel state, or 0 for none.
+    uint32_t state;
 };
+static inline uint32_t xwm_configure_state_bit(uint32_t s) { return s < 32 ? 1u << s : 0; }
 
 // ---------------------------------------------------------------------------
 // Dirty rect (used inside XWM_MSG_FRAME)

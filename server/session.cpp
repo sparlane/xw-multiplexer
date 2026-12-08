@@ -406,9 +406,17 @@ void viewers_broadcast(xwm_session *sess, const std::shared_ptr<const std::vecto
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-static void handle_surface_configure(xwm_state *state, const xwm_surface_configure *msg)
+static void handle_surface_configure(xwm_state *state, const viewer_conn *v,
+                                     const xwm_surface_configure *msg)
 {
-    xdg_shell_handle_surface_configure(state, msg);
+    std::vector<uint32_t> states;
+    if (v->version >= 18) {
+        for (uint32_t s = 1; s < 32; ++s)
+            if (msg->state & xwm_configure_state_bit(s)) states.push_back(s);
+    } else if (msg->state != 0) {
+        states.push_back(msg->state);
+    }
+    xdg_shell_handle_surface_configure(state, msg->surface_id, msg->width, msg->height, states);
 }
 
 static void send_hello(viewer_conn *v, const char *session_name)
@@ -978,7 +986,7 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
     }
     case XWM_MSG_SURFACE_CONFIGURE: {
         xwm_surface_configure c;
-        if (primary && read_payload(data, size, &c)) handle_surface_configure(state, &c);
+        if (primary && read_payload(data, size, &c)) handle_surface_configure(state, v, &c);
         break;
     }
     case XWM_MSG_SEL_REQ:

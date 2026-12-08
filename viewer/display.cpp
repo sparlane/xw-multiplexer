@@ -43,6 +43,17 @@ static const struct xdg_wm_base_listener wm_base_listener = {.ping = wm_base_pin
 // ---------------------------------------------------------------------------
 // xdg_surface configure listener
 // ---------------------------------------------------------------------------
+// The states as the server takes them: all of them from protocol 18,
+// before that the one that matters most.
+static uint32_t configure_state_for(const ViewerDisplayImpl *impl, uint32_t bits)
+{
+    if (impl->protocol_version >= 18) return bits;
+    for (uint32_t s : {XDG_TOPLEVEL_STATE_FULLSCREEN, XDG_TOPLEVEL_STATE_MAXIMIZED,
+                       XDG_TOPLEVEL_STATE_RESIZING, XDG_TOPLEVEL_STATE_ACTIVATED})
+        if (bits & xwm_configure_state_bit(s)) return s;
+    return 0;
+}
+
 static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t serial)
 {
     auto *vs       = (ViewerSurface *)data;
@@ -52,7 +63,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
         cfg.surface_id = vs->id;
         cfg.width      = vs->pending_config_width;
         cfg.height     = vs->pending_config_height;
-        cfg.state      = vs->pending_config_state;
+        cfg.state      = configure_state_for(vs->impl, vs->pending_config_state);
         xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
         vs->has_pending_config = false;
     }
@@ -81,7 +92,7 @@ static void toplevel_configure(void *data, struct xdg_toplevel *, int32_t width,
     if (states) {
         uint32_t *state = (uint32_t *)states->data;
         for (size_t i = 0; i + sizeof(uint32_t) <= states->size; i += sizeof(uint32_t)) {
-            vs->pending_config_state |= state[i / sizeof(uint32_t)];
+            vs->pending_config_state |= xwm_configure_state_bit(state[i / sizeof(uint32_t)]);
         }
     }
     vs->has_pending_config = true;

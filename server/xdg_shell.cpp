@@ -255,9 +255,37 @@ static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
     session_surface_unmaximize_requested(sd->state, surf->id);
 }
 
-void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surface_configure *msg)
+// The first xdg_toplevel version with state s (0: none has it).
+static uint32_t toplevel_state_since(uint32_t s)
 {
-    wl_resource *surface_res = find_surface_resource_by_id(state, msg->surface_id);
+    switch (s) {
+    case XDG_TOPLEVEL_STATE_MAXIMIZED:
+    case XDG_TOPLEVEL_STATE_FULLSCREEN:
+    case XDG_TOPLEVEL_STATE_RESIZING:
+    case XDG_TOPLEVEL_STATE_ACTIVATED:
+        return 1;
+    case XDG_TOPLEVEL_STATE_TILED_LEFT:
+    case XDG_TOPLEVEL_STATE_TILED_RIGHT:
+    case XDG_TOPLEVEL_STATE_TILED_TOP:
+    case XDG_TOPLEVEL_STATE_TILED_BOTTOM:
+        return XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION;
+    case XDG_TOPLEVEL_STATE_SUSPENDED:
+        return XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION;
+    case XDG_TOPLEVEL_STATE_CONSTRAINED_LEFT:
+    case XDG_TOPLEVEL_STATE_CONSTRAINED_RIGHT:
+    case XDG_TOPLEVEL_STATE_CONSTRAINED_TOP:
+    case XDG_TOPLEVEL_STATE_CONSTRAINED_BOTTOM:
+        return XDG_TOPLEVEL_STATE_CONSTRAINED_LEFT_SINCE_VERSION;
+    default:
+        return 0;
+    }
+}
+
+void xdg_shell_handle_surface_configure(struct xwm_state *state, uint32_t surface_id,
+                                        uint32_t width, uint32_t height,
+                                        const std::vector<uint32_t> &states)
+{
+    wl_resource *surface_res = find_surface_resource_by_id(state, surface_id);
     if (!surface_res) return;
     auto *surf_d = surface_data_from_resource(surface_res);
     if (!surf_d || !surf_d->xdg_surface_res) return;
@@ -265,9 +293,18 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, const xwm_surfa
     if (!xdg_d || !xdg_d->toplevel_res) return;
     auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(xdg_d->toplevel_res);
     if (!td) return;
+    // Only states the app's xdg_toplevel version has, each once.
+    const uint32_t        ver = (uint32_t)wl_resource_get_version(td->toplevel_res);
     std::vector<uint32_t> st;
-    if (msg->state != 0) st.push_back(msg->state);
-    toplevel_send_full_configure(state, td, (int32_t)msg->width, (int32_t)msg->height, st);
+    for (uint32_t s : states) {
+        const uint32_t since = toplevel_state_since(s);
+        if (since && since <= ver && std::find(st.begin(), st.end(), s) == st.end())
+            st.push_back(s);
+    }
+    // Sizes past INT32_MAX would read as negative (a protocol error).
+    const int32_t w = (int32_t)std::min<uint32_t>(width, INT32_MAX);
+    const int32_t h = (int32_t)std::min<uint32_t>(height, INT32_MAX);
+    toplevel_send_full_configure(state, td, w, h, st);
     xdg_d->configured = true;
 }
 
