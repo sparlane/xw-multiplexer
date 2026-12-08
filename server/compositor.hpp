@@ -147,6 +147,11 @@ struct xwm_surface_data {
     bool                         viewer_input_infinite = true;
     std::vector<xwm_region_rect> viewer_input;
 
+    // A toplevel's window geometry as last sent to viewers (image
+    // coordinates); invalid until sent after an announce.
+    bool                 viewer_geom_valid = false;
+    xwm_surface_geometry viewer_geom{};
+
     // XWM_HOLD_BUFFERS: the buffer copied last, released by the next commit
     // with a buffer (or when the surface or the buffer goes).
     wl_resource *held_buffer = nullptr;
@@ -182,6 +187,9 @@ bool surface_viewer_input_region(const xwm_surface_data *surf, std::vector<xwm_r
 // Send the surface's input region to viewers if it differs from what they
 // have (or they have nothing since it was announced).
 void surface_update_viewer_input(struct xwm_state *state, xwm_surface_data *surf);
+// Tell viewers a toplevel's window geometry (SURFACE_GEOMETRY) if it changed
+// since they were last told.
+void surface_update_viewer_geometry(struct xwm_state *state, xwm_surface_data *surf);
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);

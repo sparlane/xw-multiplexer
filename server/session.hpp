@@ -56,6 +56,9 @@ void session_surface_viewport(struct xwm_state *state, const struct xwm_surface_
 // The app restacked `surf`'s sub-surfaces: tell viewers (SURFACE_STACK).
 void session_surface_stack(struct xwm_state *state, const struct xwm_surface_data *surf);
 
+// Send a toplevel's window geometry (surf->viewer_geom) to every viewer.
+void session_surface_geometry(struct xwm_state *state, const struct xwm_surface_data *surf);
+
 // Send a surface's input region (surf->viewer_input*) to every viewer.
 void session_surface_input_region(struct xwm_state *state, const struct xwm_surface_data *surf);
 

@@ -47,6 +47,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
     XWM_MSG_SURFACE_STACK        = 0x42, // server→viewer: sub-surface stacking order (v15)
     XWM_MSG_SURFACE_VIEWPORT     = 0x43, // server→viewer: show part of a frame scaled (v16)
+    XWM_MSG_SURFACE_GEOMETRY     = 0x44, // server→viewer: a toplevel's window geometry (v19)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -119,7 +120,8 @@ enum xwm_encoding : uint32_t {
 //  17: VIEWER_OUTPUT may carry a fractional scale (xwm_viewer_output_fractional)
 //  18: SURFACE_CONFIGURE.state is a set of states (xwm_configure_state_bit);
 //      before, it is a single xdg_toplevel state (0: none)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 18;
+//  19: SURFACE_GEOMETRY (a toplevel's window geometry)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 19;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -488,6 +490,22 @@ struct __attribute__((packed)) xwm_surface_viewport {
     uint32_t surface_id;
     int32_t  src_x, src_y, src_w, src_h; // wl_fixed, frame pixels
     int32_t  dst_w, dst_h;               // logical size
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_GEOMETRY (v19): the window geometry an app set on a
+// toplevel (xdg_surface.set_window_geometry), in the coordinates of the
+// image the viewer shows (its logical units, origin at the image's top-left).
+// It can reach outside the image: an app drawing its title bar in a
+// sub-surface above the main surface has a negative y.  The viewer sets it
+// on its real window, so the real compositor sizes and configures the
+// window by the app's geometry, not by everything drawn around it
+// (invisible resize borders, shadows).  Sent after SURFACE_NEW and when it
+// changes, before the FRAME it applies to; none while the app has set none.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_geometry {
+    uint32_t surface_id;
+    int32_t  x, y, width, height;
 };
 
 // ---------------------------------------------------------------------------

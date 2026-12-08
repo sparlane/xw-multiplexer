@@ -521,6 +521,10 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         viewer_send(v, XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size());
     }
 
+    // Window geometry, if the app set one
+    if (surf->viewer_geom_valid && v->version >= 19)
+        viewer_send(v, XWM_MSG_SURFACE_GEOMETRY, &surf->viewer_geom, sizeof(surf->viewer_geom));
+
     // XWM_MSG_FRAME (full)
     viewer_mark_frame(v, surf->id, nullptr);
 }
@@ -1379,6 +1383,17 @@ void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)
     surface_popup_viewer_pos(state, surf, &x, &y);
     xwm_popup_position msg{surf->id, x, y};
     viewers_broadcast(sess, build_msg(XWM_MSG_POPUP_POSITION, &msg, sizeof(msg)));
+}
+
+void session_surface_geometry(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    auto buf = build_msg(XWM_MSG_SURFACE_GEOMETRY, &surf->viewer_geom, sizeof(surf->viewer_geom));
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 19) viewer_enqueue(v, buf);
+    }
 }
 
 void session_surface_input_region(struct xwm_state *state, const xwm_surface_data *surf)

@@ -170,6 +170,9 @@ struct ViewerDisplayImpl {
     std::unordered_map<uint32_t, std::vector<uint32_t>> stack_orders;
     // SURFACE_VIEWPORTs by surface id (shown with the real wp_viewporter)
     std::unordered_map<uint32_t, xwm_surface_viewport> viewports;
+    // SURFACE_GEOMETRYs by surface id: set on the toplevel's real
+    // xdg_surface when it exists, and whenever its role is (re)created
+    std::unordered_map<uint32_t, xwm_surface_geometry> window_geometries;
 
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;

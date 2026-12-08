@@ -331,6 +331,7 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
     if (announce) {
         surf->announced          = true;
         surf->viewer_input_valid = false; // viewers start from "the whole surface"
+        surf->viewer_geom_valid  = false; // and no window geometry
 
         xwm_surface_new sn{};
         sn.surface_id = surf->id;
@@ -362,8 +363,10 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         // Its viewport, and its sub-surfaces' stacking if the app changed it
         if (surf->snapshot_vp) session_surface_viewport(state, surf);
         session_surface_stack(state, surf);
-        // Its input region (if limited) before its first frame
+        // Its input region (if limited) and window geometry before its first
+        // frame
         surface_update_viewer_input(state, surf);
+        surface_update_viewer_geometry(state, surf);
     }
 
     // Index loop: viewer_mark_frame may disconnect (but never erases) viewers.
