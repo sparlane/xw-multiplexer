@@ -20,6 +20,13 @@
  *     FRAME; clearing them sends zeros.
  *  8. A negative size, or a minimum above the maximum when committed, is
  *     xdg_toplevel.invalid_size.
+ *  9. Pointer coordinates go from the image to the surface by the crop:
+ *     a geometry reaching above the buffer doesn't move the image, a
+ *     scale-2 geometry inside it does (in logical units).
+ * 10. set_window_geometry is double-buffered: a popup committed before
+ *     its parent's next commit is placed against the old geometry; the
+ *     parent's commit applies it.  A size that isn't positive is
+ *     xdg_surface.invalid_size.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_geometry <viewer-socket-path>
  */
@@ -101,6 +108,47 @@ static void redraw(App *a, Toplevel *t, int w, int h)
     wl_surface_attach(t->surf, make_buffer(a, w, h, 0xff778899), 0, 0);
     wl_surface_damage(t->surf, 0, 0, w, h);
     wl_surface_commit(t->surf);
+}
+
+static double ptr_x = -1, ptr_y = -1;
+static int    ptr_events = 0;
+static void   p_enter(void *, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y)
+{
+    ptr_x = wl_fixed_to_double(x);
+    ptr_y = wl_fixed_to_double(y);
+    ptr_events++;
+}
+static void p_leave(void *, wl_pointer *, uint32_t, wl_surface *) {}
+static void p_motion(void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y)
+{
+    p_enter(nullptr, nullptr, 0, nullptr, x, y);
+}
+static void p_button(void *, wl_pointer *, uint32_t, uint32_t, uint32_t, uint32_t) {}
+static void p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+static void p_frame(void *, wl_pointer *) {}
+static void p_axis_source(void *, wl_pointer *, uint32_t) {}
+static void p_axis_stop(void *, wl_pointer *, uint32_t, uint32_t) {}
+static void p_axis_discrete(void *, wl_pointer *, uint32_t, int32_t) {}
+static void p_axis_value120(void *, wl_pointer *, uint32_t, int32_t) {}
+static const wl_pointer_listener p_listener = {
+    p_enter, p_leave,       p_motion,    p_button,        p_axis,
+    p_frame, p_axis_source, p_axis_stop, p_axis_discrete, p_axis_value120};
+
+// A pointer enter at image (x, y) of surface id: where the app gets it.
+static bool enter_at(Viewer *v, App *a, uint32_t id, double x, double y)
+{
+    xwm_input_ptr p{};
+    p.surface_id = id;
+    p.event_type = XWM_PTR_ENTER;
+    p.x          = wl_fixed_from_double(x);
+    p.y          = wl_fixed_from_double(y);
+    ptr_events   = 0;
+    viewer_send(v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+    for (int i = 0; i < 100 && !ptr_events; ++i) {
+        Msg m;
+        viewer_next(v, a, &m, 20); // dispatches the app meanwhile
+    }
+    return ptr_events > 0;
 }
 
 static bool geom_is(const xwm_surface_geometry &g, int32_t x, int32_t y, int32_t w, int32_t h)
@@ -270,6 +318,77 @@ int main(int argc, char **argv)
         app_close(&e);
     }
 
+    // 9. Pointer coordinates
+    wl_pointer *ptr = wl_seat_get_pointer(a.seat);
+    wl_pointer_add_listener(ptr, &p_listener, nullptr);
+    wl_display_roundtrip(a.dpy);
+    CHECK(enter_at(&v, &a, id, 5, 5) && ptr_x == 5 && ptr_y == 5,
+          "9: enter at image 5,5 of a window with a title bar above reached %.2f,%.2f (want 5,5)",
+          ptr_x, ptr_y);
+    CHECK(enter_at(&v, &a, id2, 1, 1) && ptr_x == 5 && ptr_y == 5,
+          "9: enter at image 1,1 of the scale-2 window reached %.2f,%.2f (want 5,5)", ptr_x, ptr_y);
+
+    // 10. Double-buffered geometry: t3 (32x32, none yet) gets one, not
+    // committed; a popup at its top-left is placed against the surface.
+    xdg_surface_set_window_geometry(t3.xs, 4, 4, 20, 20);
+    {
+        xdg_positioner *pos = xdg_wm_base_create_positioner(a.wm);
+        xdg_positioner_set_size(pos, 10, 10);
+        xdg_positioner_set_anchor_rect(pos, 0, 0, 1, 1);
+        xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+        xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        Toplevel pop; // its xdg_surface and configure serial
+        pop.surf = wl_compositor_create_surface(a.comp);
+        pop.xs   = xdg_wm_base_get_xdg_surface(a.wm, pop.surf);
+        xdg_surface_add_listener(pop.xs, &harness_xs_listener, &pop);
+        xdg_popup *popup = xdg_surface_get_popup(pop.xs, t3.xs, pos);
+        xdg_positioner_destroy(pos);
+        wl_surface_commit(pop.surf);
+        // The primary viewer is asked to place it first (POPUP_PLACE);
+        // it doesn't answer, so the server places it after 250 ms.
+        for (int i = 0; i < 100 && !pop.configured_serial; ++i) {
+            Msg m;
+            viewer_next(&v, &a, &m, 20);
+        }
+        CHECK(pop.configured_serial, "10: popup not configured");
+        wl_surface_attach(pop.surf, make_buffer(&a, 10, 10, 0xffaa0000), 0, 0);
+        wl_surface_commit(pop.surf);
+        Msg m;
+        CHECK(viewer_wait(
+                  &v, &a,
+                  [](const Msg &x) {
+                      return x.type == XWM_MSG_SURFACE_NEW &&
+                             payload<xwm_surface_new>(x).role == XWM_SURFACE_ROLE_POPUP;
+                  },
+                  2000, &m),
+              "10: no SURFACE_NEW for the popup");
+        const auto pn = payload<xwm_surface_new>(m);
+        CHECK(pn.popup_x == 0 && pn.popup_y == 0,
+              "10: popup at %d,%d before the parent's commit (want 0,0: geometry not applied)",
+              pn.popup_x, pn.popup_y);
+        // The parent's commit applies the geometry (and crops to it).
+        redraw(&a, &t3, 32, 32);
+        b = until_frame(&v, &a, id3);
+        CHECK(b.frame && b.geom && geom_is(b.g, 0, 0, 20, 20),
+              "10: committed geometry (%d) %d,%d %dx%d, want 0,0 20x20", b.geom, b.g.x, b.g.y,
+              b.g.width, b.g.height);
+        CHECK(enter_at(&v, &a, id3, 1, 1) && ptr_x == 5 && ptr_y == 5,
+              "10: enter at image 1,1 reached %.2f,%.2f (want 5,5)", ptr_x, ptr_y);
+        xdg_popup_destroy(popup);
+        xdg_surface_destroy(pop.xs);
+        wl_surface_destroy(pop.surf);
+    }
+    {
+        App      e;
+        Toplevel et;
+        CHECK(app_open(&e) && map_with_geometry(&e, &et, 32, 32, 1, false, 0, 0, 0, 0), "10: app");
+        xdg_surface_set_window_geometry(et.xs, 0, 0, 0, 10);
+        CHECK(app_protocol_error(&e, &xdg_surface_interface, XDG_SURFACE_ERROR_INVALID_SIZE),
+              "10: a zero-width geometry isn't invalid_size");
+        app_close(&e);
+    }
+
+    wl_pointer_destroy(ptr);
     viewer_close(&v);
     viewer_close(&old);
     app_close(&a);

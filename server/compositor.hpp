@@ -185,9 +185,10 @@ void surface_popup_image_offset(struct xwm_state *state, const xwm_surface_data 
 
 // Called on every wl_surface.commit of a surface with an xdg_surface.
 void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res);
-// A commit of the surface: a toplevel's pending size limits take effect
-// (into the wl_surface's min_* / max_*), or invalid_size if min > max.
-void xdg_shell_apply_size_limits(struct wl_resource *xdg_surface_res);
+// A commit of the surface, before its buffer is read: the pending window
+// geometry (wgeom_*) and a toplevel's size limits (min_* / max_*; or
+// invalid_size if min > max) take effect.
+void xdg_shell_apply_pending(struct wl_resource *xdg_surface_res);
 
 // The surface's input region in its viewer image's logical coordinates
 // (translated by the crop and clipped to the image).  Returns false for "the
