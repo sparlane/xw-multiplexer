@@ -34,4 +34,8 @@ void xdg_shell_popup_parent_moved(struct xwm_state *state, struct xwm_surface_da
 // The primary viewer's real compositor dismissed a popup.
 void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id);
 
+// surf was just announced to viewers (SURFACE_NEW): pass on window state
+// requests the app made before.
+void xdg_shell_surface_announced(struct xwm_surface_data *surf);
+
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id);

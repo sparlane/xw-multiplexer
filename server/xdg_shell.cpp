@@ -131,6 +131,9 @@ struct xdg_toplevel_data {
     std::vector<uint32_t> cfg_states;
     // set_min_size / set_max_size, applied by the next commit
     int32_t pending_min_w = 0, pending_min_h = 0, pending_max_w = 0, pending_max_h = 0;
+    // set/unset_maximized asked for before viewers had the window (-1:
+    // none), passed to the primary viewer when it is announced
+    int8_t early_maximized = -1;
 };
 
 // The output's size in logical (surface) coordinates: at its fractional
@@ -201,17 +204,22 @@ static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *,
 {
 }
 
-static void send_toplevel_configure(wl_resource *res, int32_t width, int32_t height,
-                                    uint32_t states)
+// No real window will answer a state request (no primary viewer): configure
+// the app as a compositor would, from its last configure with state `st`
+// added (at the output's size) or removed (0x0: the app picks its size).
+static void toplevel_configure_locally(xwm_state *state, xdg_toplevel_data *d, uint32_t st, bool on)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    if (!d->xdg_surface_res) return;
-    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
-    if (!sd || !sd->state) return;
-    std::vector<uint32_t> st;
-    if (states != 0) st.push_back(states);
-    toplevel_send_full_configure(sd->state, d, width, height, st);
-    sd->configured = true;
+    std::vector<uint32_t> states = d->cfg_states;
+    const bool            had    = std::find(states.begin(), states.end(), st) != states.end();
+    states.erase(std::remove(states.begin(), states.end(), st), states.end());
+    int32_t w = d->cfg_width, h = d->cfg_height;
+    if (on) {
+        states.push_back(st);
+        output_logical_size(state, &w, &h);
+    } else if (had) {
+        w = h = 0;
+    }
+    toplevel_send_full_configure(state, d, w, h, states);
 }
 
 static void broadcast_surface_move(wl_resource *xdg_surface_res)
@@ -393,17 +401,55 @@ void xdg_shell_apply_pending(wl_resource *xdg_surface_res)
     surf->max_w = d->pending_max_w;
     surf->max_h = d->pending_max_h;
 }
+// set_maximized / unset_maximized: the primary viewer's real window is
+// asked, and its real compositor's configure comes back as
+// SURFACE_CONFIGURE.  No configure of our own: a guess (it used to be 0x0
+// with only the maximized state) would have the app draw a frame at the
+// wrong size and without its other states first.  Asked before viewers have
+// the window, the request waits for its SURFACE_NEW.  With no primary
+// viewer, nothing else will answer: the server configures the app itself.
+static void toplevel_request_maximized(wl_resource *res, bool on)
+{
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    if (!sd || !sd->state || !sd->surface_res) return;
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!surf) return;
+    if (session_primary_version(sd->state) == 0) {
+        d->early_maximized = -1;
+        toplevel_configure_locally(sd->state, d, XDG_TOPLEVEL_STATE_MAXIMIZED, on);
+        sd->configured = true;
+    } else if (!surf->announced) {
+        d->early_maximized = on ? 1 : 0;
+    } else if (on) {
+        broadcast_surface_maximize(d->xdg_surface_res);
+    } else {
+        broadcast_surface_unmaximize(d->xdg_surface_res);
+    }
+}
 static void toplevel_set_maximized(wl_client *, wl_resource *res)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    send_toplevel_configure(res, 0, 0, XDG_TOPLEVEL_STATE_MAXIMIZED);
-    if (d->xdg_surface_res) broadcast_surface_maximize(d->xdg_surface_res);
+    toplevel_request_maximized(res, true);
 }
 static void toplevel_unset_maximized(wl_client *, wl_resource *res)
 {
-    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
-    send_toplevel_configure(res, 0, 0, 0);
-    if (d->xdg_surface_res) broadcast_surface_unmaximize(d->xdg_surface_res);
+    toplevel_request_maximized(res, false);
+}
+
+void xdg_shell_surface_announced(struct xwm_surface_data *surf)
+{
+    if (!surf->xdg_surface_res) return;
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
+    if (!sd || !sd->toplevel_res) return;
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
+    if (!d || d->early_maximized < 0) return;
+    if (d->early_maximized)
+        broadcast_surface_maximize(surf->xdg_surface_res);
+    else
+        broadcast_surface_unmaximize(surf->xdg_surface_res);
+    d->early_maximized = -1;
 }
 static void toplevel_set_fullscreen(wl_client *, wl_resource *, wl_resource *) {}
 static void toplevel_unset_fullscreen(wl_client *, wl_resource *) {}
