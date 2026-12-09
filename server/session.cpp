@@ -525,6 +525,12 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     if (surf->viewer_geom_valid && v->version >= 19)
         viewer_send(v, XWM_MSG_SURFACE_GEOMETRY, &surf->viewer_geom, sizeof(surf->viewer_geom));
 
+    // Size limits, if the app set any
+    const auto &lim = surf->viewer_limits;
+    if (surf->viewer_limits_valid && v->version >= 20 &&
+        (lim.min_width || lim.min_height || lim.max_width || lim.max_height))
+        viewer_send(v, XWM_MSG_SURFACE_SIZE_LIMITS, &lim, sizeof(lim));
+
     // XWM_MSG_FRAME (full)
     viewer_mark_frame(v, surf->id, nullptr);
 }
@@ -1393,6 +1399,18 @@ void session_surface_geometry(struct xwm_state *state, const xwm_surface_data *s
     for (size_t i = 0; i < sess->viewers.size(); ++i) {
         viewer_conn *v = sess->viewers[i];
         if (viewer_live(v) && v->version >= 19) viewer_enqueue(v, buf);
+    }
+}
+
+void session_surface_size_limits(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    auto buf =
+        build_msg(XWM_MSG_SURFACE_SIZE_LIMITS, &surf->viewer_limits, sizeof(surf->viewer_limits));
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 20) viewer_enqueue(v, buf);
     }
 }
 

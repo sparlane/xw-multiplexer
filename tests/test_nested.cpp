@@ -14,7 +14,8 @@
  *     Sub-surfaces restacked by the app (place_below the parent) are
  *     restacked by xw-view in the outer server.  A window with its title
  *     bar in a sub-surface above it (window geometry with a negative y, as
- *     foot draws it) gets that geometry outside: xw-view sets it.
+ *     foot draws it) gets that geometry outside: xw-view sets it, and the
+ *     app's minimum size likewise.
  *  2. A key typed into the outer window reaches the app.
  *  3. Pointer enter at a position, and a click, reach the app there.
  *  4. A scroll frame reaches the app as one frame (source, value120, axis).
@@ -203,22 +204,23 @@ static const wl_data_source_listener src_listener = {src_target, src_send, src_c
 // The outer viewer: what xw-view shows
 // ---------------------------------------------------------------------------
 struct Outer {
-    Viewer                                    v;
-    std::map<uint32_t, std::string>           titles;
-    std::map<uint32_t, xwm_surface_new>       surfaces;
-    std::map<uint32_t, xwm_framebuffer>       fbs;
-    std::vector<std::string>                  sel_mimes; // last SEL_OFFER
-    bool                                      sel_data_seen = false;
-    std::string                               sel_data;
-    std::vector<std::string>                  fetches;          // SEL_FETCH mimes
-    uint32_t                                  cursor_shape = 0; // last CURSOR_SHAPE
-    std::vector<std::string>                  psel_mimes;       // last PSEL_OFFER
-    bool                                      psel_data_seen = false;
-    std::string                               psel_data;
-    std::vector<std::string>                  psel_fetches; // PSEL_FETCH mimes
-    std::map<uint32_t, std::vector<uint32_t>> stacks;       // SURFACE_STACK by parent
-    std::map<uint32_t, xwm_surface_viewport>  viewports;
-    std::map<uint32_t, xwm_surface_geometry>  geometries;
+    Viewer                                      v;
+    std::map<uint32_t, std::string>             titles;
+    std::map<uint32_t, xwm_surface_new>         surfaces;
+    std::map<uint32_t, xwm_framebuffer>         fbs;
+    std::vector<std::string>                    sel_mimes; // last SEL_OFFER
+    bool                                        sel_data_seen = false;
+    std::string                                 sel_data;
+    std::vector<std::string>                    fetches;          // SEL_FETCH mimes
+    uint32_t                                    cursor_shape = 0; // last CURSOR_SHAPE
+    std::vector<std::string>                    psel_mimes;       // last PSEL_OFFER
+    bool                                        psel_data_seen = false;
+    std::string                                 psel_data;
+    std::vector<std::string>                    psel_fetches; // PSEL_FETCH mimes
+    std::map<uint32_t, std::vector<uint32_t>>   stacks;       // SURFACE_STACK by parent
+    std::map<uint32_t, xwm_surface_viewport>    viewports;
+    std::map<uint32_t, xwm_surface_geometry>    geometries;
+    std::map<uint32_t, xwm_surface_size_limits> limits;
 };
 static Outer out;
 static App   app;
@@ -308,6 +310,11 @@ static void handle(const Msg &m)
     case XWM_MSG_SURFACE_GEOMETRY: {
         auto g                       = payload<xwm_surface_geometry>(m);
         out.geometries[g.surface_id] = g;
+        break;
+    }
+    case XWM_MSG_SURFACE_SIZE_LIMITS: {
+        auto l                   = payload<xwm_surface_size_limits>(m);
+        out.limits[l.surface_id] = l;
         break;
     }
     case XWM_MSG_SURFACE_STACK: {
@@ -667,6 +674,7 @@ int main(int argc, char **argv)
         wl_surface_attach(bar, make_buffer(&app, 40, 10, 0xff202020), 0, 0);
         wl_surface_commit(bar);
         xdg_surface_set_window_geometry(g.xs, 0, -10, 40, 40);
+        xdg_toplevel_set_min_size(g.tl, 30, 20);
         wl_surface_attach(g.surf, make_buffer(&app, 40, 30, 0xff808080), 0, 0);
         wl_surface_damage(g.surf, 0, 0, 40, 30);
         wl_surface_commit(g.surf);
@@ -680,6 +688,15 @@ int main(int argc, char **argv)
                   },
                   5000),
               "xw-view's window %u: geometry not 0,-10 40x40 outside", gw);
+        CHECK(pump_until(
+                  [&] {
+                      if (!gw || !out.limits.count(gw)) return false;
+                      const auto &ol = out.limits[gw];
+                      return ol.min_width == 30 && ol.min_height == 20 && ol.max_width == 0 &&
+                             ol.max_height == 0;
+                  },
+                  5000),
+              "xw-view's window %u: min size not 30x20 outside", gw);
         wl_subsurface_destroy(sbar);
         wl_surface_destroy(bar);
         xdg_toplevel_destroy(g.tl);

@@ -329,9 +329,10 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
     // the frame so they can set up the right surface type (popup vs toplevel).
     bool announce = !surf->announced;
     if (announce) {
-        surf->announced          = true;
-        surf->viewer_input_valid = false; // viewers start from "the whole surface"
-        surf->viewer_geom_valid  = false; // and no window geometry
+        surf->announced           = true;
+        surf->viewer_input_valid  = false; // viewers start from "the whole surface"
+        surf->viewer_geom_valid   = false; // and no window geometry
+        surf->viewer_limits_valid = false; // or size limits
 
         xwm_surface_new sn{};
         sn.surface_id = surf->id;
@@ -367,6 +368,7 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         // frame
         surface_update_viewer_input(state, surf);
         surface_update_viewer_geometry(state, surf);
+        surface_update_viewer_size_limits(state, surf);
     }
 
     // Index loop: viewer_mark_frame may disconnect (but never erases) viewers.

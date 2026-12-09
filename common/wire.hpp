@@ -48,6 +48,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_STACK        = 0x42, // server→viewer: sub-surface stacking order (v15)
     XWM_MSG_SURFACE_VIEWPORT     = 0x43, // server→viewer: show part of a frame scaled (v16)
     XWM_MSG_SURFACE_GEOMETRY     = 0x44, // server→viewer: a toplevel's window geometry (v19)
+    XWM_MSG_SURFACE_SIZE_LIMITS  = 0x45, // server→viewer: a toplevel's min/max size (v20)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -121,7 +122,8 @@ enum xwm_encoding : uint32_t {
 //  18: SURFACE_CONFIGURE.state is a set of states (xwm_configure_state_bit);
 //      before, it is a single xdg_toplevel state (0: none)
 //  19: SURFACE_GEOMETRY (a toplevel's window geometry)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 19;
+//  20: SURFACE_SIZE_LIMITS (a toplevel's minimum and maximum size)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 20;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -506,6 +508,21 @@ struct __attribute__((packed)) xwm_surface_viewport {
 struct __attribute__((packed)) xwm_surface_geometry {
     uint32_t surface_id;
     int32_t  x, y, width, height;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_SIZE_LIMITS (v20): the minimum and maximum size an app set
+// on a toplevel (xdg_toplevel.set_min_size/set_max_size), in the viewer's
+// units for that window (as SURFACE_GEOMETRY); 0 means no limit.  The
+// viewer sets them on its real window, so the real compositor doesn't
+// configure it smaller (or larger) than the app can draw.  Sent after
+// SURFACE_NEW and when they change, before the FRAME they apply to; none
+// while the app has set none.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_size_limits {
+    uint32_t surface_id;
+    int32_t  min_width, min_height;
+    int32_t  max_width, max_height;
 };
 
 // ---------------------------------------------------------------------------

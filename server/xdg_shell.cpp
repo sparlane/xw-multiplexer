@@ -126,6 +126,8 @@ struct xdg_toplevel_data {
     int32_t               cfg_width     = 0;
     int32_t               cfg_height    = 0;
     std::vector<uint32_t> cfg_states;
+    // set_min_size / set_max_size, applied by the next commit
+    int32_t pending_min_w = 0, pending_min_h = 0, pending_max_w = 0, pending_max_h = 0;
 };
 
 // The output's size in logical (surface) coordinates: at its fractional
@@ -339,8 +341,46 @@ static void toplevel_resize(wl_client *client, wl_resource *res, wl_resource *, 
     if (d->xdg_surface_res) broadcast_surface_resize(d->xdg_surface_res, edges);
 }
 
-static void toplevel_set_max_size(wl_client *, wl_resource *, int32_t, int32_t) {}
-static void toplevel_set_min_size(wl_client *, wl_resource *, int32_t, int32_t) {}
+static void toplevel_set_max_size(wl_client *, wl_resource *res, int32_t w, int32_t h)
+{
+    if (w < 0 || h < 0) {
+        wl_resource_post_error(res, XDG_TOPLEVEL_ERROR_INVALID_SIZE, "negative max size");
+        return;
+    }
+    auto *d          = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    d->pending_max_w = w;
+    d->pending_max_h = h;
+}
+static void toplevel_set_min_size(wl_client *, wl_resource *res, int32_t w, int32_t h)
+{
+    if (w < 0 || h < 0) {
+        wl_resource_post_error(res, XDG_TOPLEVEL_ERROR_INVALID_SIZE, "negative min size");
+        return;
+    }
+    auto *d          = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    d->pending_min_w = w;
+    d->pending_min_h = h;
+}
+
+void xdg_shell_apply_size_limits(wl_resource *xdg_surface_res)
+{
+    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
+    if (!sd || !sd->toplevel_res || !sd->surface_res) return;
+    auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (!d || !surf) return;
+    // A limit of 0 is none; otherwise min may not exceed max.
+    if ((d->pending_max_w && d->pending_min_w > d->pending_max_w) ||
+        (d->pending_max_h && d->pending_min_h > d->pending_max_h)) {
+        wl_resource_post_error(sd->toplevel_res, XDG_TOPLEVEL_ERROR_INVALID_SIZE,
+                               "min size larger than max size");
+        return;
+    }
+    surf->min_w = d->pending_min_w;
+    surf->min_h = d->pending_min_h;
+    surf->max_w = d->pending_max_w;
+    surf->max_h = d->pending_max_h;
+}
 static void toplevel_set_maximized(wl_client *, wl_resource *res)
 {
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);

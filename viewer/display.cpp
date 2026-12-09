@@ -375,14 +375,22 @@ static bool pending_should_show(ViewerDisplayImpl *impl, const PendingSurface &p
 // ---------------------------------------------------------------------------
 static void vs_destroy(ViewerSurface *vs);
 
-// The app's window geometry on our real window, if it set one (applied by
-// the next commit).
+// The app's window geometry and size limits on our real window, if it set
+// any (applied by the next commit).
 static void vs_apply_geometry(ViewerDisplayImpl *impl, ViewerSurface *vs)
 {
     auto it = impl->window_geometries.find(vs->id);
-    if (it == impl->window_geometries.end() || !vs->xdg_surf) return;
-    const auto &g = it->second;
-    xdg_surface_set_window_geometry(vs->xdg_surf, g.x, g.y, g.width, g.height);
+    if (it != impl->window_geometries.end() && vs->xdg_surf) {
+        const auto &g = it->second;
+        xdg_surface_set_window_geometry(vs->xdg_surf, g.x, g.y, g.width, g.height);
+    }
+    // Its size limits too (double-buffered the same way)
+    auto lim = impl->size_limits.find(vs->id);
+    if (lim != impl->size_limits.end() && vs->toplevel) {
+        const auto &l = lim->second;
+        xdg_toplevel_set_min_size(vs->toplevel, l.min_width, l.min_height);
+        xdg_toplevel_set_max_size(vs->toplevel, l.max_width, l.max_height);
+    }
 }
 
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn)
@@ -964,6 +972,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->stack_orders.erase(sd->surface_id);
         impl->viewports.erase(sd->surface_id);
         impl->window_geometries.erase(sd->surface_id);
+        impl->size_limits.erase(sd->surface_id);
         impl->unresponsive.erase(sd->surface_id);
         popup_destroy_children(impl, sd->surface_id);
         auto pop_it = impl->popups.find(sd->surface_id);
@@ -1054,6 +1063,22 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (g.width <= 0 || g.height <= 0) break;
         impl->window_geometries[g.surface_id] = g;
         auto tl                               = impl->surfaces.find(g.surface_id);
+        if (tl != impl->surfaces.end() && !tl->second->hidden) vs_apply_geometry(impl, tl->second);
+        break;
+    }
+    case XWM_MSG_SURFACE_SIZE_LIMITS: {
+        // Like SURFACE_GEOMETRY: set now, applied by the next commit.
+        xwm_surface_size_limits l;
+        if (payload.size() < sizeof(l)) break;
+        memcpy(&l, payload.data(), sizeof(l));
+        // Nothing the real compositor would call a protocol error
+        auto ok = [](int32_t v) { return v >= 0 && v <= (int32_t)MAX_SURFACE_DIMENSION; };
+        if (!ok(l.min_width) || !ok(l.min_height) || !ok(l.max_width) || !ok(l.max_height) ||
+            (l.max_width && l.min_width > l.max_width) ||
+            (l.max_height && l.min_height > l.max_height))
+            break;
+        impl->size_limits[l.surface_id] = l;
+        auto tl                         = impl->surfaces.find(l.surface_id);
         if (tl != impl->surfaces.end() && !tl->second->hidden) vs_apply_geometry(impl, tl->second);
         break;
     }

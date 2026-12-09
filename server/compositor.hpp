@@ -138,6 +138,10 @@ struct xwm_surface_data {
     int32_t wgeom_w = 0;
     int32_t wgeom_h = 0;
 
+    // A toplevel's committed size limits (xdg_toplevel.set_min/max_size,
+    // logical; 0: none)
+    int32_t min_w = 0, min_h = 0, max_w = 0, max_h = 0;
+
     // True once SURFACE_NEW has been broadcast to viewers (prevents double-announce)
     bool announced = false;
 
@@ -151,6 +155,9 @@ struct xwm_surface_data {
     // coordinates); invalid until sent after an announce.
     bool                 viewer_geom_valid = false;
     xwm_surface_geometry viewer_geom{};
+    // Likewise its size limits (SURFACE_SIZE_LIMITS; viewers start with none)
+    bool                    viewer_limits_valid = false;
+    xwm_surface_size_limits viewer_limits{};
 
     // XWM_HOLD_BUFFERS: the buffer copied last, released by the next commit
     // with a buffer (or when the surface or the buffer goes).
@@ -178,6 +185,9 @@ void surface_popup_image_offset(struct xwm_state *state, const xwm_surface_data 
 
 // Called on every wl_surface.commit of a surface with an xdg_surface.
 void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res);
+// A commit of the surface: a toplevel's pending size limits take effect
+// (into the wl_surface's min_* / max_*), or invalid_size if min > max.
+void xdg_shell_apply_size_limits(struct wl_resource *xdg_surface_res);
 
 // The surface's input region in its viewer image's logical coordinates
 // (translated by the crop and clipped to the image).  Returns false for "the
@@ -190,6 +200,8 @@ void surface_update_viewer_input(struct xwm_state *state, xwm_surface_data *surf
 // Tell viewers a toplevel's window geometry (SURFACE_GEOMETRY) if it changed
 // since they were last told.
 void surface_update_viewer_geometry(struct xwm_state *state, xwm_surface_data *surf);
+// Likewise its size limits (SURFACE_SIZE_LIMITS).
+void surface_update_viewer_size_limits(struct xwm_state *state, xwm_surface_data *surf);
 
 // Returns surface data from a wl_surface resource
 xwm_surface_data *surface_data_from_resource(struct wl_resource *surface_res);
