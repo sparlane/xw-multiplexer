@@ -20,6 +20,10 @@ struct xdg_positioner_data {
     bool           has_size        = false;
     bool           has_anchor_rect = false;
     bool           reactive        = false; // re-placed when the output changes
+    // set_parent_size / set_parent_configure: passed to the real compositor
+    // for real popups (the server's placement doesn't depend on them)
+    int32_t parent_w = 0, parent_h = 0;
+    bool    parent_configure = false;
 };
 
 static void positioner_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -79,8 +83,16 @@ static void positioner_set_reactive(wl_client *, wl_resource *res)
 {
     ((xdg_positioner_data *)wl_resource_get_user_data(res))->reactive = true;
 }
-static void positioner_set_parent_size(wl_client *, wl_resource *, int32_t, int32_t) {}
-static void positioner_set_parent_configure(wl_client *, wl_resource *, uint32_t) {}
+static void positioner_set_parent_size(wl_client *, wl_resource *res, int32_t w, int32_t h)
+{
+    auto *d     = (xdg_positioner_data *)wl_resource_get_user_data(res);
+    d->parent_w = std::max(w, 0);
+    d->parent_h = std::max(h, 0);
+}
+static void positioner_set_parent_configure(wl_client *, wl_resource *res, uint32_t)
+{
+    ((xdg_positioner_data *)wl_resource_get_user_data(res))->parent_configure = true;
+}
 
 static void positioner_resource_destroy(wl_resource *res)
 {
@@ -598,8 +610,11 @@ struct xdg_popup_data {
     wl_resource   *xdg_surface_res = nullptr;
     xwm_state     *state           = nullptr;
     xwm_positioner rules;            // from the positioner of get_popup / reposition
-    bool           reactive = false; // re-placed when the output changes
-    xwm_rect32     geometry;         // last configured
+    bool           reactive = false; // re-placed when the output or an ancestor popup moves
+    int32_t        parent_w = 0, parent_h = 0; // from the positioner (set_parent_size)
+    bool           parent_configure = false;   // (set_parent_configure)
+    xwm_rect32     geometry;                   // last placed
+    xwm_rect32     sent;                       // last configured (sent to the app)
 
     bool    initial_done = false;       // the initial configure was sent
     bool    dismissed    = false;       // popup_done was sent: nothing more for it
@@ -784,8 +799,11 @@ static bool popup_take_positioner(wl_resource *popup_res, wl_resource *positione
             wl_client_post_implementation_error(client, "incomplete xdg_positioner");
         return false;
     }
-    pd->rules    = pos->rules;
-    pd->reactive = pos->reactive;
+    pd->rules            = pos->rules;
+    pd->reactive         = pos->reactive;
+    pd->parent_w         = pos->parent_w;
+    pd->parent_h         = pos->parent_h;
+    pd->parent_configure = pos->parent_configure;
     return true;
 }
 
@@ -840,6 +858,8 @@ static xwm_surface_data *popup_surface(xdg_popup_data *pd)
     return xs && xs->surface_res ? surface_data_from_resource(xs->surface_res) : nullptr;
 }
 
+static void popups_reconstrain(xwm_state *state, uint32_t ancestor);
+
 // Send the popup its (new) geometry: repositioned first if this answers a
 // reposition, then configure + xdg_surface.configure.  Viewers learn the
 // new position (POPUP_POSITION) if it moved.
@@ -853,7 +873,12 @@ static void popup_send_geometry(xdg_popup_data *pd, const xwm_rect32 &g, bool re
         self->popup_x = g.x;
         self->popup_y = g.y;
         if (moved && self->announced) session_popup_moved(pd->state, self);
+        // Reactive popups on it are reconstrained (their constraint area is
+        // offset by its position; popup_place may have moved it already)
+        if (pd->initial_done && (g.x != pd->sent.x || g.y != pd->sent.y))
+            popups_reconstrain(pd->state, self->id);
     }
+    pd->sent = g;
     if (reposition &&
         wl_resource_get_version(pd->popup_res) >= XDG_POPUP_REPOSITIONED_SINCE_VERSION)
         xdg_popup_send_repositioned(pd->popup_res, app_token);
@@ -927,7 +952,8 @@ static void popup_start_placement(xdg_popup_data *pd, bool reposition, uint32_t 
         m.token      = ++next_place_token ? next_place_token : ++next_place_token;
         m.flags      = (pd->want_grab ? XWM_POPUP_PLACE_GRAB : 0) |
                   (reposition ? XWM_POPUP_PLACE_REPOSITION : 0) |
-                  (pd->reactive ? XWM_POPUP_PLACE_REACTIVE : 0);
+                  (pd->reactive ? XWM_POPUP_PLACE_REACTIVE : 0) |
+                  (pd->parent_configure ? XWM_POPUP_PLACE_PARENT_CONFIGURE : 0);
         m.width                 = pd->rules.width;
         m.height                = pd->rules.height;
         m.anchor_x              = clamp32(pd->rules.anchor_rect.x + dx);
@@ -943,7 +969,8 @@ static void popup_start_placement(xdg_popup_data *pd, bool reposition, uint32_t 
         if (!pd->place_timer)
             pd->place_timer = wl_event_loop_add_timer(wl_display_get_event_loop(pd->state->display),
                                                       on_popup_place_timeout, pd);
-        if (pd->place_timer && session_popup_place(pd->state, m)) {
+        const xwm_popup_place_parent parent{pd->parent_w, pd->parent_h};
+        if (pd->place_timer && session_popup_place(pd->state, m, parent)) {
             pd->place_token      = m.token;
             pd->place_reposition = reposition;
             pd->reposition_token = app_token;
@@ -1334,21 +1361,44 @@ void xdg_shell_output_changed(struct xwm_state *state)
         toplevel_send_full_configure(state, td, td->cfg_width, td->cfg_height, st);
     }
 
-    // Reactive popups are reconstrained against the new output; one whose
-    // geometry changes gets configure + xdg_surface.configure.  (Surfaces
-    // are listed in creation order, so parents usually go first.)
+    // Reactive popups are reconstrained against the new output.
+    popups_reconstrain(state, 0);
+}
+
+// Is `ancestor` a parent (or further up) of popup surf?
+static bool popup_has_ancestor(xwm_state *state, const xwm_surface_data *surf, uint32_t ancestor)
+{
+    uint32_t id = surf->popup_parent;
+    for (int depth = 0; id && depth < 64; ++depth) {
+        if (id == ancestor) return true;
+        xwm_surface_data *p = surface_by_id(state, id);
+        if (!p || p->role != XWM_SURFACE_ROLE_POPUP) return false;
+        id = p->popup_parent;
+    }
+    return false;
+}
+
+// Reconstrain the reactive popups the server placed (below popup
+// `ancestor`, or all for 0): one whose geometry changes gets configure +
+// xdg_surface.configure.  (Surfaces are listed in creation order, so parents
+// usually go first.)  The real compositor reconstrains popups it placed.
+static void popups_reconstrain(xwm_state *state, uint32_t ancestor)
+{
+    xwm_surface_data *surf;
     wl_list_for_each(surf, &state->surfaces, link)
     {
         if (surf->role != XWM_SURFACE_ROLE_POPUP || !surf->xdg_surface_res) continue;
         auto *sd = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
         if (!sd || !sd->popup_res) continue;
         auto *pd = (xdg_popup_data *)wl_resource_get_user_data(sd->popup_res);
-        // (The real compositor reconstrains popups it placed itself.)
-        if (!pd || !pd->reactive || pd->viewer_placed || !pd->initial_done) continue;
+        if (!pd || !pd->reactive || pd->viewer_placed || !pd->initial_done || pd->dismissed)
+            continue;
+        if (ancestor && !popup_has_ancestor(state, surf, ancestor)) continue;
         const xwm_rect32 old = pd->geometry;
         popup_place(pd);
         const xwm_rect32 &g = pd->geometry;
         if (g.x == old.x && g.y == old.y && g.w == old.w && g.h == old.h) continue;
+        pd->sent = g;
         xdg_popup_send_configure(pd->popup_res, g.x, g.y, g.w, g.h);
         xdg_surface_send_configure(surf->xdg_surface_res, xwm_next_serial(state));
     }

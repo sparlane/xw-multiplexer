@@ -284,8 +284,9 @@ static void real_popup_surface_configure(void *data, xdg_surface *xs, uint32_t s
     xdg_surface_ack_configure(xs, serial);
     ViewerPopup *pop = real_popup_from(data);
     if (!pop) return;
-    bool first      = !pop->configured;
-    pop->configured = true;
+    pop->configure_serial = serial;
+    bool first            = !pop->configured;
+    pop->configured       = true;
     int32_t gx, gy; // the configure is relative to the parent's real geometry
     real_geometry_origin(ref->impl, pop->parent_id, &gx, &gy);
     popup_placed_reply(ref->impl, pop->id, pop->place_token, true,
@@ -324,7 +325,17 @@ void popup_apply_geometry(ViewerDisplayImpl *impl, ViewerPopup &pop)
                                         it->second.height);
 }
 
-static xdg_positioner *real_positioner(ViewerDisplayImpl *impl, const xwm_popup_place &m)
+// The latest configure serial of the parent's real xdg_surface (0: none).
+static uint32_t real_parent_serial(ViewerDisplayImpl *impl, uint32_t parent_id)
+{
+    auto tl = impl->surfaces.find(parent_id);
+    if (tl != impl->surfaces.end()) return tl->second->configure_serial;
+    auto pp = impl->popups.find(parent_id);
+    return pp != impl->popups.end() && pp->second.real ? pp->second.configure_serial : 0;
+}
+
+static xdg_positioner *real_positioner(ViewerDisplayImpl *impl, const xwm_popup_place &m,
+                                       const xwm_popup_place_parent &parent)
 {
     int32_t gx, gy; // the anchor rect is in the parent's image coordinates
     real_geometry_origin(impl, m.parent_id, &gx, &gy);
@@ -340,6 +351,15 @@ static xdg_positioner *real_positioner(ViewerDisplayImpl *impl, const xwm_popup_
     if ((m.flags & XWM_POPUP_PLACE_REACTIVE) &&
         xdg_positioner_get_version(p) >= XDG_POSITIONER_SET_REACTIVE_SINCE_VERSION)
         xdg_positioner_set_reactive(p);
+    // The parent's coming size and the configure it answers: the app's
+    // parent configure was ours, sent on from the real one we got last.
+    if (xdg_positioner_get_version(p) >= XDG_POSITIONER_SET_PARENT_SIZE_SINCE_VERSION) {
+        if (parent.parent_width > 0 && parent.parent_height > 0)
+            xdg_positioner_set_parent_size(p, parent.parent_width, parent.parent_height);
+        const uint32_t serial = real_parent_serial(impl, m.parent_id);
+        if ((m.flags & XWM_POPUP_PLACE_PARENT_CONFIGURE) && serial)
+            xdg_positioner_set_parent_configure(p, serial);
+    }
     return p;
 }
 
@@ -356,7 +376,8 @@ static xdg_surface *real_parent(ViewerDisplayImpl *impl, uint32_t parent_id)
     return nullptr;
 }
 
-void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m)
+void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m,
+                        const xwm_popup_place_parent &parent_ext)
 {
     // A reactive popup needs a compositor that reconstrains it (positioner v3);
     // otherwise the server keeps placing it.
@@ -374,7 +395,7 @@ void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m)
             popup_placed_reply(impl, m.surface_id, m.token, false);
             return;
         }
-        xdg_positioner *p = real_positioner(impl, m);
+        xdg_positioner *p = real_positioner(impl, m, parent_ext);
         // (place_token is set by the repositioned event for this token)
         xdg_popup_reposition(it->second.xdg_pop, p, m.token);
         xdg_positioner_destroy(p);
@@ -398,7 +419,7 @@ void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m)
     pop.wl_surf  = wl_compositor_create_surface(impl->compositor);
     pop.xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, pop.wl_surf);
     xdg_surface_add_listener(pop.xdg_surf, &real_popup_surface_listener, ref.get());
-    xdg_positioner *p = real_positioner(impl, m);
+    xdg_positioner *p = real_positioner(impl, m, parent_ext);
     pop.xdg_pop       = xdg_surface_get_popup(pop.xdg_surf, parent, p);
     xdg_positioner_destroy(p);
     xdg_popup_add_listener(pop.xdg_pop, &real_popup_listener, ref.get());

@@ -68,6 +68,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
         xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
         vs->has_pending_config = false;
     }
+    vs->configure_serial = serial;
     xdg_surface_ack_configure(surf, serial);
 
     // After vs_show() re-creates the xdg_toplevel, reattach the last frame
@@ -1126,9 +1127,12 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
     }
     case XWM_MSG_POPUP_PLACE: {
         if (payload.size() < sizeof(xwm_popup_place)) break;
-        xwm_popup_place m;
+        xwm_popup_place        m;
+        xwm_popup_place_parent parent{};
         memcpy(&m, payload.data(), sizeof(m));
-        handle_popup_place(impl, m);
+        if (payload.size() >= sizeof(m) + sizeof(parent))
+            memcpy(&parent, payload.data() + sizeof(m), sizeof(parent));
+        handle_popup_place(impl, m, parent);
         break;
     }
     case XWM_MSG_SURFACE_STACK:
