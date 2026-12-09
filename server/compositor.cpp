@@ -297,10 +297,13 @@ void surface_update_viewer_input(xwm_state *state, xwm_surface_data *surf)
     if (!same) session_surface_input_region(state, surf);
 }
 
-// A toplevel's window geometry in image coordinates: false if it has none.
+// A toplevel's or xdg_popup's window geometry in image coordinates: false
+// if it has none.
 static bool surface_viewer_geometry(const xwm_surface_data *s, xwm_surface_geometry *g)
 {
-    if (s->role != XWM_SURFACE_ROLE_TOPLEVEL || s->wgeom_w <= 0 || s->wgeom_h <= 0) return false;
+    const bool xdg = s->role == XWM_SURFACE_ROLE_TOPLEVEL ||
+                     (s->role == XWM_SURFACE_ROLE_POPUP && s->popup_geom_relative);
+    if (!xdg || s->wgeom_w <= 0 || s->wgeom_h <= 0) return false;
     int64_t x, y, w, h;
     if (s->snapshot_vp) { // the image is in surface units, from its origin
         x = (int64_t)s->wgeom_x - s->snapshot_origin_x;
@@ -476,6 +479,9 @@ static bool set_snapshot_viewport(xwm_surface_data *d, const vp_map *m)
 static void children_follow(xwm_surface_data *d)
 {
     if (!d->state) return;
+    // Its own image's position in its parent's moves with it too (see
+    // surface_popup_viewer_pos)
+    if (d->role == XWM_SURFACE_ROLE_POPUP && d->announced) session_popup_moved(d->state, d);
     xwm_surface_data *child;
     wl_list_for_each(child, &d->state->surfaces, link)
     {
@@ -968,6 +974,22 @@ void surface_popup_viewer_pos(xwm_state *state, const xwm_surface_data *surf, in
 {
     int64_t dx, dy;
     surface_popup_image_offset(state, surf, &dx, &dy);
+    // popup_x/y place an xdg_popup's window geometry (a sub-surface's
+    // surface): its image starts at its crop (or viewport origin), which
+    // isn't the geometry's origin when the geometry reaches outside the
+    // buffer (sub-surfaces around it).
+    if (surf->popup_geom_relative && surf->wgeom_w > 0 && surf->wgeom_h > 0) {
+        dx -= surf->wgeom_x;
+        dy -= surf->wgeom_y;
+    }
+    if (surf->snapshot_vp) {
+        dx += surf->snapshot_origin_x;
+        dy += surf->snapshot_origin_y;
+    } else {
+        const int32_t scale = std::max(surf->snapshot_scale, 1);
+        dx += surf->snapshot_crop_x / scale;
+        dy += surf->snapshot_crop_y / scale;
+    }
     *x = (int32_t)std::clamp<int64_t>((int64_t)surf->popup_x + dx, INT32_MIN, INT32_MAX);
     *y = (int32_t)std::clamp<int64_t>((int64_t)surf->popup_y + dy, INT32_MIN, INT32_MAX);
 }
