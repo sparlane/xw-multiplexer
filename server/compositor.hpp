@@ -132,6 +132,9 @@ struct xwm_surface_data {
     // than its surface origin (wl_subsurface)
     bool popup_geom_relative = false;
 
+    // A toplevel's parent toplevel (xdg_toplevel.set_parent; 0: none), sent
+    // to viewers as SURFACE_PARENT
+    uint32_t toplevel_parent = 0;
     // The zxdg_toplevel_decoration_v1 mode the app was told (0: it has no
     // decoration object), sent to viewers as SURFACE_DECORATION
     uint32_t decoration_mode = 0;

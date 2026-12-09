@@ -540,6 +540,12 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
         (lim.min_width || lim.min_height || lim.max_width || lim.max_height))
         viewer_send(v, XWM_MSG_SURFACE_SIZE_LIMITS, &lim, sizeof(lim));
 
+    // Its parent toplevel, if it has one
+    if (surf->toplevel_parent && v->version >= 24) {
+        xwm_surface_parent m{surf->id, surf->toplevel_parent};
+        viewer_send(v, XWM_MSG_SURFACE_PARENT, &m, sizeof(m));
+    }
+
     // Who draws its decorations, if the app has a decoration object
     if (surf->decoration_mode && v->version >= 22) {
         xwm_surface_decoration m{surf->id, surf->decoration_mode};
@@ -1461,6 +1467,25 @@ void session_surface_decoration(struct xwm_state *state, const xwm_surface_data 
         viewer_conn *v = sess->viewers[i];
         if (viewer_live(v) && v->version >= 22) viewer_enqueue(v, buf);
     }
+}
+
+void session_surface_parent(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_surface_parent m{surf->id, surf->toplevel_parent};
+    auto               buf = build_msg(XWM_MSG_SURFACE_PARENT, &m, sizeof(m));
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 24) viewer_enqueue(v, buf);
+    }
+}
+
+void session_surface_window_menu(struct xwm_state *state, uint32_t surface_id, int32_t x, int32_t y)
+{
+    if (!state->session) return;
+    xwm_surface_window_menu m{surface_id, x, y};
+    send_to_primary(state->session, XWM_MSG_SURFACE_WINDOW_MENU, &m, sizeof(m));
 }
 
 void session_surface_size_limits(struct xwm_state *state, const xwm_surface_data *surf)

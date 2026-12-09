@@ -31,7 +31,9 @@
  *     wp_viewport, and a pointer enter reaches the app in its coordinates.
  *  7e. Window state requests (maximize, fullscreen, minimize) reach the
  *     outer viewer as xw-view's own requests, and the configure the outer
- *     viewer answers with reaches the app.
+ *     viewer answers with reaches the app.  A dialog's parent is set on
+ *     xw-view's windows outside, and the window menu asked for after a
+ *     click reaches the outer viewer.
  *  7f. Decorations: the outer viewer can draw them (VIEWER_FEATURES), so
  *     xw-view reports it can and the app is told server_side; xw-view asks
  *     the outer server for server side on its window.  When the outer
@@ -239,6 +241,8 @@ struct Outer {
     // MINIMIZE (4) requests, by surface
     std::map<uint32_t, std::vector<uint32_t>> wm_requests;
     std::map<uint32_t, uint32_t>              decorations; // SURFACE_DECORATION modes
+    std::map<uint32_t, uint32_t>              parents;     // SURFACE_PARENT
+    std::vector<xwm_surface_window_menu>      menus;       // SURFACE_WINDOW_MENU
 };
 static Outer out;
 static App   app;
@@ -354,6 +358,14 @@ static void handle(const Msg &m)
         out.wm_requests[f.surface_id].push_back(2 + (f.fullscreen ? 1 : 0));
         break;
     }
+    case XWM_MSG_SURFACE_PARENT: {
+        auto sp                    = payload<xwm_surface_parent>(m);
+        out.parents[sp.surface_id] = sp.parent_id;
+        break;
+    }
+    case XWM_MSG_SURFACE_WINDOW_MENU:
+        out.menus.push_back(payload<xwm_surface_window_menu>(m));
+        break;
     case XWM_MSG_SURFACE_DECORATION: {
         auto d                        = payload<xwm_surface_decoration>(m);
         out.decorations[d.surface_id] = d.mode;
@@ -1070,6 +1082,47 @@ int main(int argc, char **argv)
         outer_configure(W, H, XDG_TOPLEVEL_STATE_ACTIVATED);
         CHECK(pump_until([&] { return cfg.w == W && cfg.h == H; }, 3000),
               "the outer restoring configure reached the app as %dx%d", cfg.w, cfg.h);
+
+        // A dialog of the window
+        const char *dtitle = "nested-dialog";
+        Toplevel    dlg;
+        dlg.surf = wl_compositor_create_surface(app.comp);
+        dlg.xs   = xdg_wm_base_get_xdg_surface(app.wm, dlg.surf);
+        dlg.tl   = xdg_surface_get_toplevel(dlg.xs);
+        xdg_surface_add_listener(dlg.xs, &harness_xs_listener, &dlg);
+        xdg_toplevel_set_title(dlg.tl, dtitle);
+        xdg_toplevel_set_parent(dlg.tl, t.tl);
+        wl_surface_commit(dlg.surf);
+        wl_display_roundtrip(app.dpy);
+        wl_surface_attach(dlg.surf, make_buffer(&app, 20, 20, 0xff445566), 0, 0);
+        wl_surface_commit(dlg.surf);
+        wl_display_flush(app.dpy);
+        uint32_t dw = 0;
+        CHECK(pump_until(
+                  [&] {
+                      dw = window_id(dtitle);
+                      return dw && out.parents.count(dw) && out.parents[dw] == win;
+                  },
+                  3000),
+              "the dialog's parent outside is %u, want %u", dw ? out.parents[dw] : 0, win);
+        xdg_toplevel_destroy(dlg.tl);
+        xdg_surface_destroy(dlg.xs);
+        wl_surface_destroy(dlg.surf);
+
+        // The window menu, after a right click
+        in.press_serial = 0;
+        send_ptr(win, XWM_PTR_ENTER, 10, 10);
+        send_ptr(win, XWM_PTR_BUTTON, 10, 10, 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
+        CHECK(pump_until([] { return in.press_serial != 0; }, 3000), "no press for the menu");
+        xdg_toplevel_show_window_menu(t.tl, app.seat, in.press_serial, 7, 8);
+        wl_display_flush(app.dpy);
+        CHECK(pump_until([&] { return !out.menus.empty(); }, 3000),
+              "the window menu didn't reach the outer viewer");
+        if (!out.menus.empty())
+            CHECK(out.menus[0].surface_id == win && out.menus[0].x == 7 && out.menus[0].y == 8,
+                  "window menu for %u at %d,%d, want %u at 7,8", out.menus[0].surface_id,
+                  out.menus[0].x, out.menus[0].y, win);
+        send_ptr(win, XWM_PTR_BUTTON, 10, 10, 0x111, WL_POINTER_BUTTON_STATE_RELEASED);
     }
 
     // 7f. Decorations through xw-view
