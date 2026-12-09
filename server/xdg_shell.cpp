@@ -590,6 +590,22 @@ static const struct xdg_popup_interface popup_implementation = {
 
 static void xdg_surface_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
 
+// What window management the app may offer (xdg_toplevel v5+): only what
+// works through the viewer, so apps don't show controls that do nothing.
+static void toplevel_send_wm_capabilities(wl_resource *res)
+{
+    if (wl_resource_get_version(res) < XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) return;
+    static const uint32_t caps[] = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE};
+    struct wl_array       arr;
+    wl_array_init(&arr);
+    for (uint32_t c : caps) {
+        auto *e = (uint32_t *)wl_array_add(&arr, sizeof(c));
+        if (e) *e = c;
+    }
+    xdg_toplevel_send_wm_capabilities(res, &arr);
+    wl_array_release(&arr);
+}
+
 static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32_t id)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
@@ -610,6 +626,7 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     }
 
     // Configure handshake: width=0,height=0 means the client picks its size
+    toplevel_send_wm_capabilities(tl_res);
     toplevel_send_full_configure(d->state, tl_data, 0, 0, {});
     d->configured = true;
 
