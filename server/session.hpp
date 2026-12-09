@@ -62,6 +62,11 @@ void session_surface_stack(struct xwm_state *state, const struct xwm_surface_dat
 void session_surface_geometry(struct xwm_state *state, const struct xwm_surface_data *surf);
 // Send a toplevel's decoration mode (surf->decoration_mode) to every viewer.
 void session_surface_decoration(struct xwm_state *state, const struct xwm_surface_data *surf);
+// Send a toplevel's parent (surf->toplevel_parent) to every viewer.
+void session_surface_parent(struct xwm_state *state, const struct xwm_surface_data *surf);
+// Ask the primary viewer to show a toplevel's window menu at x, y.
+void session_surface_window_menu(struct xwm_state *state, uint32_t surface_id, int32_t x,
+                                 int32_t y);
 // Send a toplevel's size limits (surf->viewer_limits) to every viewer.
 void session_surface_size_limits(struct xwm_state *state, const struct xwm_surface_data *surf);
 

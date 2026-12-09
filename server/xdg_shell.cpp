@@ -177,7 +177,47 @@ static void toplevel_send_full_configure(xwm_state *state, xdg_toplevel_data *d,
 }
 
 static void toplevel_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
-static void toplevel_set_parent(wl_client *, wl_resource *, wl_resource *) {}
+// xdg_toplevel.set_parent: viewers set the same on their real windows.
+static void toplevel_set_parent(wl_client *, wl_resource *res, wl_resource *parent)
+{
+    auto             *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto             *sd   = d->xdg_surface_res
+                                 ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                                 : nullptr;
+    xwm_surface_data *surf = xdg_shell_toplevel_surface(res);
+    if (!sd || !sd->state || !surf) return;
+    xwm_surface_data *psurf = parent ? xdg_shell_toplevel_surface(parent) : nullptr;
+    const uint32_t    pid   = psurf ? psurf->id : 0;
+    // The parent may not be the toplevel or one of its descendants.
+    uint32_t id = pid;
+    for (int depth = 0; id && depth < 1000; ++depth) {
+        if (id == surf->id) {
+            wl_resource_post_error(res, XDG_TOPLEVEL_ERROR_INVALID_PARENT,
+                                   "the parent would be a descendant of the toplevel");
+            return;
+        }
+        xwm_surface_data *s = compositor_surface(sd->state, id);
+        id                  = s ? s->toplevel_parent : 0;
+    }
+    if (pid == surf->toplevel_parent) return;
+    surf->toplevel_parent = pid;
+    XWM_LOG_DEBUG << "xdg_toplevel " << surf->id << ": parent " << pid << std::endl;
+    if (surf->announced) session_surface_parent(sd->state, surf);
+}
+
+// A toplevel goes: its children get its parent, as the protocol says.
+static void toplevel_unparent_children(xwm_state *state, xwm_surface_data *surf)
+{
+    if (!state || !surf) return;
+    xwm_surface_data *child;
+    wl_list_for_each(child, &state->surfaces, link)
+    {
+        if (child->toplevel_parent != surf->id) continue;
+        child->toplevel_parent = surf->toplevel_parent;
+        if (child->announced) session_surface_parent(state, child);
+    }
+    surf->toplevel_parent = 0;
+}
 static void toplevel_set_title(wl_client *, wl_resource *res, const char *title)
 {
     auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
@@ -204,9 +244,21 @@ static void toplevel_set_app_id(wl_client *, wl_resource *res, const char *app_i
     }
     XWM_LOG_DEBUG << "xdg_toplevel: app_id=" << app_id << std::endl;
 }
-static void toplevel_show_window_menu(wl_client *, wl_resource *, wl_resource *, uint32_t, int32_t,
-                                      int32_t)
+// xdg_toplevel.show_window_menu: after a press of the app's, the primary
+// viewer (24+) asks its real compositor (x, y are relative to the window
+// geometry, which the real window has too).
+static void toplevel_show_window_menu(wl_client *client, wl_resource *res, wl_resource *,
+                                      uint32_t serial, int32_t x, int32_t y)
 {
+    auto             *d    = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto             *sd   = d->xdg_surface_res
+                                 ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                                 : nullptr;
+    xwm_surface_data *surf = xdg_shell_toplevel_surface(res);
+    if (!sd || !sd->state || !surf || !surf->announced) return;
+    if (!seat_input_serial_ok(sd->state, client, serial)) return;
+    if (session_primary_version(sd->state) >= 24)
+        session_surface_window_menu(sd->state, surf->id, x, y);
 }
 
 // No real window will answer a state request (no primary viewer): configure
@@ -511,6 +563,8 @@ static void toplevel_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     if (d->decoration) decoration_toplevel_destroyed(d->decoration);
+    if (xwm_surface_data *surf = xdg_shell_toplevel_surface(res))
+        toplevel_unparent_children(surf->state, surf);
     if (d->xdg_surface_res) {
         auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
         if (sd && sd->toplevel_res == res) sd->toplevel_res = nullptr;
@@ -648,10 +702,10 @@ static void xdg_surface_destroy(wl_client *, wl_resource *res) { wl_resource_des
 static void toplevel_send_wm_capabilities(wl_resource *res)
 {
     if (wl_resource_get_version(res) < XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) return;
-    static const uint32_t caps[] = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
-                                    XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
-                                    XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE};
-    struct wl_array       arr;
+    static const uint32_t caps[] = {
+        XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE, XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+        XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE, XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU};
+    struct wl_array arr;
     wl_array_init(&arr);
     for (uint32_t c : caps) {
         auto *e = (uint32_t *)wl_array_add(&arr, sizeof(c));
@@ -1059,7 +1113,11 @@ static void xdg_surface_resource_destroy(wl_resource *res)
 void xdg_shell_surface_destroyed(wl_resource *xdg_surface_res)
 {
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
-    if (d) d->surface_res = nullptr;
+    if (!d) return;
+    // (A disconnecting client's wl_surface goes before its toplevel.)
+    if (d->toplevel_res && d->surface_res && d->state)
+        toplevel_unparent_children(d->state, surface_data_from_resource(d->surface_res));
+    d->surface_res = nullptr;
 }
 
 static const struct xdg_surface_interface xdg_surface_implementation = {
