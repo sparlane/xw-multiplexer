@@ -22,6 +22,9 @@
  *     wl_surface is committed later.
  *  6. A reactive popup is re-placed (and reconfigured) when the output
  *     shrinks; a non-reactive one isn't.
+ *  6a. A reactive submenu follows its parent menu: when the parent is
+ *     repositioned to the right edge, the submenu (flip_x) no longer fits
+ *     on the right and is reconfigured on the left.
  *  6b. xdg_popup.grab with a serial the app was never sent: popup_done.
  *  8. With a placing viewer (the primary viewer's real compositor): the
  *     POPUP_PLACE request comes after the initial commit, with the grab
@@ -564,6 +567,40 @@ int main(int argc, char **argv)
         xdg_surface_destroy(r.xs);
         wl_surface_destroy(r.surf);
         xdg_positioner_destroy(pr);
+    }
+
+    // ---- 6a. a reactive submenu follows its parent: P at 20,50; S at P's
+    // right edge (101 in P, 121..221 on the output).  P repositioned to 600
+    // puts S at 701..801, past 800: S flips to P's left (0 in P).
+    {
+        Popup           pm, sm;
+        xdg_positioner *pp = menu_positioner(20, 30, 30, 20, BL, BR, 0);
+        popup_open(pm, txs, pp);
+        CHECK(pm.x == 20, "6a: parent menu at x=%d", pm.x);
+        xdg_positioner *ps = menu_positioner(100, 0, 1, 1, XDG_POSITIONER_ANCHOR_TOP_RIGHT,
+                                             XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+                                             XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X);
+        xdg_positioner_set_reactive(ps);
+        popup_open(sm, pm.xs, ps);
+        CHECK(sm.x == 101, "6a: submenu at x=%d, want 101", sm.x);
+        const int       sm_before = sm.configures;
+        xdg_positioner *pp2       = menu_positioner(600, 30, 30, 20, BL, BR, 0);
+        xdg_popup_reposition(pm.popup, pp2, 61);
+        CHECK(wait_for([&] { return pm.got_repositioned && pm.x == 600; }),
+              "6a: parent menu not repositioned (x=%d)", pm.x);
+        CHECK(wait_for([&] { return sm.configures > sm_before; }),
+              "6a: the reactive submenu wasn't reconfigured when its parent moved");
+        CHECK(sm.x == 0, "6a: submenu re-placed at x=%d, want 0 (flipped)", sm.x);
+        xdg_popup_destroy(sm.popup);
+        xdg_surface_destroy(sm.xs);
+        wl_surface_destroy(sm.surf);
+        xdg_popup_destroy(pm.popup);
+        xdg_surface_destroy(pm.xs);
+        wl_surface_destroy(pm.surf);
+        xdg_positioner_destroy(pp);
+        xdg_positioner_destroy(pp2);
+        xdg_positioner_destroy(ps);
+        wl_display_roundtrip(app.dpy);
     }
 
     xdg_popup_destroy(b.popup);
