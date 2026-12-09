@@ -43,6 +43,7 @@ tests/test_primary_selection
 tests/test_viewporter
 tests/test_fractional_scale
 tests/test_window_geometry
+tests/test_window_state
 fuzz/fuzz_frame_codec
 fuzz/fuzz_viewer_msgs
 fuzz/crash-*

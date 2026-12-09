@@ -551,6 +551,13 @@ static bool peer_is_us(int fd)
 // ---------------------------------------------------------------------------
 // Accept callback
 // ---------------------------------------------------------------------------
+uint32_t session_primary_version(struct xwm_state *state)
+{
+    if (!state->session) return 0;
+    const viewer_conn *v = primary_viewer(state->session);
+    return v ? v->version : 0;
+}
+
 bool session_has_viewers(const struct xwm_state *state)
 {
     if (!state->session) return false;
