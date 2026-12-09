@@ -27,6 +27,10 @@
  *     its parent's next commit is placed against the old geometry; the
  *     parent's commit applies it.  A size that isn't positive is
  *     xdg_surface.invalid_size.
+ * 11. A popup whose geometry reaches outside its buffer (sub-surfaces
+ *     around it): viewers get its image placed where the image is (the
+ *     geometry's position plus the geometry's offset into the image), and a
+ *     viewer at 23 its geometry in image coordinates (one at 18 none).
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_geometry <viewer-socket-path>
  */
@@ -386,6 +390,71 @@ int main(int argc, char **argv)
         CHECK(app_protocol_error(&e, &xdg_surface_interface, XDG_SURFACE_ERROR_INVALID_SIZE),
               "10: a zero-width geometry isn't invalid_size");
         app_close(&e);
+    }
+
+    // 11. A popup with a geometry reaching 3,2 outside its 17x12 buffer, at
+    // the top-left of t3's geometry (t3's image is cropped to it)
+    {
+        xdg_positioner *pos = xdg_wm_base_create_positioner(a.wm);
+        xdg_positioner_set_size(pos, 20, 14);
+        xdg_positioner_set_anchor_rect(pos, 0, 0, 1, 1);
+        xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+        xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        Toplevel pop;
+        pop.surf = wl_compositor_create_surface(a.comp);
+        pop.xs   = xdg_wm_base_get_xdg_surface(a.wm, pop.surf);
+        xdg_surface_add_listener(pop.xs, &harness_xs_listener, &pop);
+        xdg_popup *popup = xdg_surface_get_popup(pop.xs, t3.xs, pos);
+        xdg_positioner_destroy(pos);
+        xdg_surface_set_window_geometry(pop.xs, -3, -2, 20, 14);
+        wl_surface_commit(pop.surf);
+        for (int i = 0; i < 100 && !pop.configured_serial; ++i) {
+            Msg m;
+            viewer_next(&v, &a, &m, 20);
+        }
+        CHECK(pop.configured_serial, "11: popup not configured");
+        wl_surface_attach(pop.surf, make_buffer(&a, 17, 12, 0xff00aa00), 0, 0);
+        wl_surface_commit(pop.surf);
+        wl_display_flush(a.dpy);
+        Msg  m;
+        bool geom = false;
+        CHECK(viewer_wait(
+                  &v, &a,
+                  [&](const Msg &x) {
+                      if (x.type == XWM_MSG_SURFACE_NEW &&
+                          payload<xwm_surface_new>(x).role == XWM_SURFACE_ROLE_POPUP)
+                          m = x;
+                      if (m.type && x.type == XWM_MSG_SURFACE_GEOMETRY &&
+                          payload<xwm_surface_geometry>(x).surface_id ==
+                              payload<xwm_surface_new>(m).surface_id) {
+                          geom   = true;
+                          auto g = payload<xwm_surface_geometry>(x);
+                          CHECK(geom_is(g, -3, -2, 20, 14), "11: popup geometry %d,%d %dx%d", g.x,
+                                g.y, g.width, g.height);
+                      }
+                      return m.type && x.type == XWM_MSG_FRAME &&
+                             payload<xwm_frame>(x).surface_id ==
+                                 payload<xwm_surface_new>(m).surface_id;
+                  },
+                  2000),
+              "11: no SURFACE_NEW and FRAME for the popup");
+        const auto pn = payload<xwm_surface_new>(m);
+        CHECK(pn.popup_x == 3 && pn.popup_y == 2, "11: popup image at %d,%d, want 3,2", pn.popup_x,
+              pn.popup_y);
+        CHECK(geom, "11: no SURFACE_GEOMETRY for the popup");
+        bool old_geom = false;
+        viewer_wait(
+            &old, &a,
+            [&](const Msg &x) {
+                old_geom |= x.type == XWM_MSG_SURFACE_GEOMETRY &&
+                            payload<xwm_surface_geometry>(x).surface_id == pn.surface_id;
+                return x.type == XWM_MSG_FRAME && payload<xwm_frame>(x).surface_id == pn.surface_id;
+            },
+            2000);
+        CHECK(!old_geom, "11: a viewer at 18 got the popup's geometry");
+        xdg_popup_destroy(popup);
+        xdg_surface_destroy(pop.xs);
+        wl_surface_destroy(pop.surf);
     }
 
     wl_pointer_destroy(ptr);

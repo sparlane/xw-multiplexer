@@ -276,6 +276,8 @@ static const xdg_popup_listener real_popup_listener = {real_popup_configure, rea
 // The configure sequence ends with xdg_surface.configure: ack it, report the
 // geometry (answering a pending POPUP_PLACE, or as an update), and show the
 // popup's content if it is already here.
+static void real_geometry_origin(ViewerDisplayImpl *impl, uint32_t id, int32_t *x, int32_t *y);
+
 static void real_popup_surface_configure(void *data, xdg_surface *xs, uint32_t serial)
 {
     auto *ref = (ViewerDisplayImpl::RealPopupRef *)data;
@@ -284,7 +286,10 @@ static void real_popup_surface_configure(void *data, xdg_surface *xs, uint32_t s
     if (!pop) return;
     bool first      = !pop->configured;
     pop->configured = true;
-    popup_placed_reply(ref->impl, pop->id, pop->place_token, true, pop->cfg_x, pop->cfg_y,
+    int32_t gx, gy; // the configure is relative to the parent's real geometry
+    real_geometry_origin(ref->impl, pop->parent_id, &gx, &gy);
+    popup_placed_reply(ref->impl, pop->id, pop->place_token, true,
+                       (int32_t)((int64_t)pop->cfg_x + gx), (int32_t)((int64_t)pop->cfg_y + gy),
                        pop->cfg_w, pop->cfg_h);
     pop->place_token = 0;
     if (first) {
@@ -299,11 +304,34 @@ static void real_popup_surface_configure(void *data, xdg_surface *xs, uint32_t s
 }
 static const xdg_surface_listener real_popup_surface_listener = {real_popup_surface_configure};
 
+// Where the real compositor takes a window's geometry to start, in the
+// coordinates of its image: what we set (SURFACE_GEOMETRY), else the image's
+// origin.  Positioner anchor rects and popup configures are relative to it.
+static void real_geometry_origin(ViewerDisplayImpl *impl, uint32_t id, int32_t *x, int32_t *y)
+{
+    auto it = impl->window_geometries.find(id);
+    *x      = it != impl->window_geometries.end() ? it->second.x : 0;
+    *y      = it != impl->window_geometries.end() ? it->second.y : 0;
+}
+
+// A real popup's own window geometry (SURFACE_GEOMETRY, protocol 23), set
+// for its next commit.
+void popup_apply_geometry(ViewerDisplayImpl *impl, ViewerPopup &pop)
+{
+    auto it = impl->window_geometries.find(pop.id);
+    if (pop.real && pop.xdg_surf && it != impl->window_geometries.end())
+        xdg_surface_set_window_geometry(pop.xdg_surf, it->second.x, it->second.y, it->second.width,
+                                        it->second.height);
+}
+
 static xdg_positioner *real_positioner(ViewerDisplayImpl *impl, const xwm_popup_place &m)
 {
+    int32_t gx, gy; // the anchor rect is in the parent's image coordinates
+    real_geometry_origin(impl, m.parent_id, &gx, &gy);
     xdg_positioner *p = xdg_wm_base_create_positioner(impl->wm_base);
     xdg_positioner_set_size(p, m.width, m.height);
-    xdg_positioner_set_anchor_rect(p, m.anchor_x, m.anchor_y, std::max(m.anchor_w, 0),
+    xdg_positioner_set_anchor_rect(p, (int32_t)((int64_t)m.anchor_x - gx),
+                                   (int32_t)((int64_t)m.anchor_y - gy), std::max(m.anchor_w, 0),
                                    std::max(m.anchor_h, 0));
     xdg_positioner_set_anchor(p, m.anchor);
     xdg_positioner_set_gravity(p, m.gravity);
@@ -377,6 +405,7 @@ void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m)
     if ((m.flags & XWM_POPUP_PLACE_GRAB) && impl->seat && impl->last_input_serial)
         xdg_popup_grab(pop.xdg_pop, impl->seat, impl->last_input_serial);
     apply_input_region(impl, pop.id, pop.wl_surf, false);
+    popup_apply_geometry(impl, pop);
     impl->wl_to_xwm_id[pop.wl_surf] = pop.id;
     wl_surface_commit(pop.wl_surf); // initial commit: the compositor configures it
     wl_display_flush(impl->display);

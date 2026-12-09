@@ -294,6 +294,8 @@ void popup_render_frame(ViewerDisplayImpl *impl, ViewerPopup &pop, uint32_t widt
                         const std::vector<xwm_rect> *rects = nullptr);
 // XWM_MSG_POPUP_POSITION
 void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
+// A real popup's own window geometry (SURFACE_GEOMETRY), set for its next commit.
+void popup_apply_geometry(ViewerDisplayImpl *impl, ViewerPopup &pop);
 // XWM_MSG_POPUP_PLACE
 void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m);
 // Set how surface `id`'s frame (w x h pixels at `scale`) shows on `surf`: its
