@@ -117,7 +117,8 @@ struct viewer_conn {
     bool            has_output = false;
     xwm_output_info output;
     bool            has_keymap = false;
-    std::string     keymap; // normalised (compiled and re-serialised)
+    std::string     keymap;       // normalised (compiled and re-serialised)
+    uint32_t        features = 0; // VIEWER_FEATURES (xwm_viewer_feature bits)
     // Its real compositor's clipboard and primary selection (SEL_INCOMING /
     // PSEL_INCOMING; indexed by xwm_sel_kind; empty: none)
     std::vector<std::string> sel_mimes[2];

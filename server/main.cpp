@@ -6,6 +6,7 @@
 #include "primary_selection.hpp"
 #include "viewporter.hpp"
 #include "fractional_scale.hpp"
+#include "decoration.hpp"
 #include "output.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
@@ -94,6 +95,7 @@ int main(int argc, char *argv[])
     primary_selection_global_create(state);
     viewporter_global_create(state);
     fractional_scale_global_create(state);
+    decoration_global_create(state);
 
     // Session manager: viewer socket (separate from Wayland socket)
     const char *sess_name = socket_name ? socket_name : socket;

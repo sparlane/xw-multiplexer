@@ -136,9 +136,13 @@ struct xwm_state {
     bool                     has_incoming_sel = false;
     // Primary selection (primary_selection.cpp): the app's source, the
     // devices, and the real compositor's selection (forwarded by the viewer)
-    struct wl_resource      *psel_source = nullptr; // zwp_primary_selection_source_v1
-    struct wl_list           primary_devices;       // psel_device::link
-    struct wl_list           fractional_scales;     // wp_fractional_scale_v1 resources
+    struct wl_resource *psel_source = nullptr; // zwp_primary_selection_source_v1
+    struct wl_list      primary_devices;       // psel_device::link
+    struct wl_list      fractional_scales;     // wp_fractional_scale_v1 resources
+    struct wl_list      decorations;           // xwm_decoration::link (decoration.cpp)
+    // The primary viewer's real compositor draws server-side decorations
+    // (VIEWER_FEATURES); kept while there is no primary viewer
+    bool                     ssd_available = false;
     std::vector<std::string> incoming_primary_mimes;
     // Pending receive() calls (both selections): an app waits for data from the incoming selection
     std::vector<xwm_pending_fetch> incoming_pending;
