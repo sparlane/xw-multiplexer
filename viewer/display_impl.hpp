@@ -173,6 +173,8 @@ struct ViewerDisplayImpl {
     // SURFACE_GEOMETRYs by surface id: set on the toplevel's real
     // xdg_surface when it exists, and whenever its role is (re)created
     std::unordered_map<uint32_t, xwm_surface_geometry> window_geometries;
+    // SURFACE_SIZE_LIMITS by surface id, set on the real xdg_toplevel likewise
+    std::unordered_map<uint32_t, xwm_surface_size_limits> size_limits;
 
     // Window filtering
     std::unordered_set<uint32_t> filter_ids;
