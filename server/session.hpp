@@ -75,7 +75,8 @@ void session_surface_input_region(struct xwm_state *state, const struct xwm_surf
 
 // Ask the primary viewer to place a popup with its real compositor.  Returns
 // false if there is no primary viewer.
-bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg);
+bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg,
+                         const xwm_popup_place_parent &parent);
 
 // Tell viewers the server places this popup from now on (POPUP_ABANDON).
 void session_popup_abandon(struct xwm_state *state, uint32_t surface_id);

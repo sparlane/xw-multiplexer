@@ -46,7 +46,9 @@
  *     whose own geometry reaches 2 px outside its buffer is shown outside
  *     where the app was told it is: xw-view gives the outer server the
  *     anchor and gets the answer relative to its window's real geometry,
- *     and sets the popup's geometry on its real popup.
+ *     and sets the popup's geometry on its real popup.  Its positioner's
+ *     parent size and parent configure reach the outer server (its
+ *     POPUP_PLACE to the outer viewer has them).
  *  9. xw-view exits 0 on SIGTERM.
  *
  * Usage: WAYLAND_DISPLAY=<inner> test_nested <inner-viewer-socket>
@@ -240,9 +242,11 @@ struct Outer {
     // SURFACE_MAXIMIZE (1) / UNMAXIMIZE (0) / FULLSCREEN (2 + on) /
     // MINIMIZE (4) requests, by surface
     std::map<uint32_t, std::vector<uint32_t>> wm_requests;
-    std::map<uint32_t, uint32_t>              decorations; // SURFACE_DECORATION modes
-    std::map<uint32_t, uint32_t>              parents;     // SURFACE_PARENT
-    std::vector<xwm_surface_window_menu>      menus;       // SURFACE_WINDOW_MENU
+    std::map<uint32_t, uint32_t>              decorations;  // SURFACE_DECORATION modes
+    std::map<uint32_t, uint32_t>              parents;      // SURFACE_PARENT
+    std::vector<xwm_surface_window_menu>      menus;        // SURFACE_WINDOW_MENU
+    xwm_popup_place                           last_place{}; // the last POPUP_PLACE
+    xwm_popup_place_parent                    last_place_parent{};
 };
 static Outer out;
 static App   app;
@@ -380,7 +384,12 @@ static void handle(const Msg &m)
     case XWM_MSG_POPUP_PLACE: {
         // The test is the outer server's primary viewer: let the outer
         // server place xw-view's popups itself, as a real compositor would.
-        auto             p = payload<xwm_popup_place>(m);
+        auto p                = payload<xwm_popup_place>(m);
+        out.last_place        = p;
+        out.last_place_parent = {};
+        if (m.data.size() >= sizeof(p) + sizeof(xwm_popup_place_parent))
+            memcpy(&out.last_place_parent, m.data.data() + sizeof(p),
+                   sizeof(out.last_place_parent));
         xwm_popup_placed a{};
         a.surface_id = p.surface_id;
         a.token      = p.token;
@@ -628,6 +637,7 @@ int main(int argc, char **argv)
     // The "real compositor" draws server-side decorations (7f)
     xwm_viewer_features ssd{XWM_VIEWER_FEATURE_SSD};
     viewer_send(&out.v, XWM_MSG_VIEWER_FEATURES, &ssd, sizeof(ssd));
+    app.wm_version = 6; // positioner parent size/configure (v3)
     if (!app_open(&app) || !app.seat || !app.ddm) {
         fprintf(stderr, TEST_NAME ": can't connect the app\n");
         return 1;
@@ -1240,6 +1250,8 @@ int main(int argc, char **argv)
         xdg_positioner_set_anchor_rect(gpos, 5, 5, 1, 1);
         xdg_positioner_set_anchor(gpos, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);
         xdg_positioner_set_gravity(gpos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        xdg_positioner_set_parent_size(gpos, 64, 58);
+        xdg_positioner_set_parent_configure(gpos, g.configured_serial);
         gp.surf = wl_compositor_create_surface(app.comp);
         gp.xs   = xdg_wm_base_get_xdg_surface(app.wm, gp.surf);
         xdg_surface_add_listener(gp.xs, &pxs_listener, &gp);
@@ -1252,6 +1264,12 @@ int main(int argc, char **argv)
               "the title-bar window's popup wasn't configured");
         CHECK(gp.x == 6 && gp.y == 6, "title-bar window's popup configured at %d,%d, want 6,6",
               gp.x, gp.y);
+        CHECK(out.last_place.parent_id == gw && out.last_place_parent.parent_width == 64 &&
+                  out.last_place_parent.parent_height == 58 &&
+                  (out.last_place.flags & XWM_POPUP_PLACE_PARENT_CONFIGURE),
+              "the outer server's POPUP_PLACE for it: parent %u, parent size %dx%d, flags %#x",
+              out.last_place.parent_id, out.last_place_parent.parent_width,
+              out.last_place_parent.parent_height, out.last_place.flags);
         wl_surface_attach(gp.surf, make_buffer(&app, 30, 20, 0xff0000ff), 0, 0);
         wl_surface_commit(gp.surf);
         // Its surface is 2,2 inside its geometry, which is 6,6 from the

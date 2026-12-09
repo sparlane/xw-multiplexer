@@ -136,7 +136,9 @@ enum xwm_encoding : uint32_t {
 //  23: SURFACE_GEOMETRY for xdg_popups too (set on real popups)
 //  24: SURFACE_PARENT / SURFACE_WINDOW_MENU (xdg_toplevel.set_parent and
 //      show_window_menu, passed to the real windows)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 24;
+//  25: POPUP_PLACE carries xwm_popup_place_parent and may have
+//      XWM_POPUP_PLACE_PARENT_CONFIGURE (set_parent_size/_configure)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 25;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -223,6 +225,9 @@ struct __attribute__((packed)) xwm_region_rect {
 static constexpr uint32_t XWM_POPUP_PLACE_GRAB       = 1u << 0; // the app asked for a grab
 static constexpr uint32_t XWM_POPUP_PLACE_REPOSITION = 1u << 1; // reposition an existing popup
 static constexpr uint32_t XWM_POPUP_PLACE_REACTIVE   = 1u << 2; // xdg_positioner.set_reactive
+// v25: xdg_positioner.set_parent_configure (the app answers its parent's
+// latest configure: the viewer gives its real parent's latest serial)
+static constexpr uint32_t XWM_POPUP_PLACE_PARENT_CONFIGURE = 1u << 3;
 
 struct __attribute__((packed)) xwm_popup_place {
     uint32_t surface_id;
@@ -233,6 +238,13 @@ struct __attribute__((packed)) xwm_popup_place {
     int32_t  anchor_x, anchor_y, anchor_w, anchor_h;
     uint32_t anchor, gravity, constraint_adjustment; // xdg_positioner enums
     int32_t  offset_x, offset_y;
+};
+
+// v25: appended to POPUP_PLACE (viewers at 25+ only): the parent's future
+// window geometry size the app gave (xdg_positioner.set_parent_size), 0x0
+// for none.
+struct __attribute__((packed)) xwm_popup_place_parent {
+    int32_t parent_width, parent_height;
 };
 
 static constexpr uint32_t XWM_POPUP_PLACED_OK       = 0;

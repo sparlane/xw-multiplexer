@@ -70,11 +70,12 @@ struct ViewerSurface {
     // Real outputs this window is on (wl_surface.enter/leave)
     std::vector<ViewerOutput *> on_outputs;
 
-    bool configured         = false;
-    bool needs_resize       = false;
-    bool has_pending_config = false;
-    bool hidden             = false; // true → xdg_toplevel destroyed, window invisible
-    bool needs_reattach     = false; // set by vs_show; cleared after configure ack
+    bool     configured         = false;
+    uint32_t configure_serial   = 0; // the latest xdg_surface.configure (set_parent_configure)
+    bool     needs_resize       = false;
+    bool     has_pending_config = false;
+    bool     hidden             = false; // true → xdg_toplevel destroyed, window invisible
+    bool     needs_reattach     = false; // set by vs_show; cleared after configure ack
 
     uint32_t pending_config_width  = 0;
     uint32_t pending_config_height = 0;
@@ -103,6 +104,7 @@ struct ViewerPopup {
     bool                configured  = false; // first xdg_surface.configure acked
     uint32_t            place_token = 0;     // POPUP_PLACE awaiting its answer
     int32_t             cfg_x = 0, cfg_y = 0, cfg_w = 0, cfg_h = 0; // last xdg_popup.configure
+    uint32_t            configure_serial = 0; // latest xdg_surface.configure (real popups)
     ShmBufferSet        bufs;
 };
 
@@ -299,7 +301,9 @@ void popup_move(ViewerDisplayImpl *impl, uint32_t id, int32_t x, int32_t y);
 // A real popup's own window geometry (SURFACE_GEOMETRY), set for its next commit.
 void popup_apply_geometry(ViewerDisplayImpl *impl, ViewerPopup &pop);
 // XWM_MSG_POPUP_PLACE
-void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m);
+// (parent: the protocol 25 extension; 0x0 without one)
+void handle_popup_place(ViewerDisplayImpl *impl, const xwm_popup_place &m,
+                        const xwm_popup_place_parent &parent);
 // Set how surface `id`'s frame (w x h pixels at `scale`) shows on `surf`: its
 // SURFACE_VIEWPORT with the real wp_viewporter, else at the buffer scale (1
 // if the frame isn't a whole number of logical units).  Takes effect on

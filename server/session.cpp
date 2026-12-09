@@ -1508,13 +1508,21 @@ void session_surface_input_region(struct xwm_state *state, const xwm_surface_dat
     viewers_broadcast(sess, build_msg(XWM_MSG_SURFACE_INPUT_REGION, p.data(), (uint32_t)p.size()));
 }
 
-bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg)
+bool session_popup_place(struct xwm_state *state, const xwm_popup_place &msg,
+                         const xwm_popup_place_parent &parent)
 {
     auto *sess = state->session;
     if (!sess) return false;
     viewer_conn *v = primary_viewer(sess);
     if (!v) return false;
-    viewer_send(v, XWM_MSG_POPUP_PLACE, &msg, sizeof(msg));
+    if (v->version >= 25) {
+        viewer_enqueue(v,
+                       build_msg2(XWM_MSG_POPUP_PLACE, &msg, sizeof(msg), &parent, sizeof(parent)));
+    } else {
+        xwm_popup_place m = msg;
+        m.flags &= ~XWM_POPUP_PLACE_PARENT_CONFIGURE;
+        viewer_send(v, XWM_MSG_POPUP_PLACE, &m, sizeof(m));
+    }
     return true;
 }
 
