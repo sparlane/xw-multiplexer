@@ -109,6 +109,9 @@ struct xdg_surface_data {
     wl_resource *popup_res;    // if role is popup
     xwm_state   *state;
     bool         configured;
+    // set_window_geometry, applied by the next commit
+    bool    geometry_pending = false;
+    int32_t pending_gx = 0, pending_gy = 0, pending_gw = 0, pending_gh = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -362,13 +365,22 @@ static void toplevel_set_min_size(wl_client *, wl_resource *res, int32_t w, int3
     d->pending_min_h = h;
 }
 
-void xdg_shell_apply_size_limits(wl_resource *xdg_surface_res)
+void xdg_shell_apply_pending(wl_resource *xdg_surface_res)
 {
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
-    if (!sd || !sd->toplevel_res || !sd->surface_res) return;
-    auto *d    = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
+    if (!sd || !sd->surface_res) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
-    if (!d || !surf) return;
+    if (!surf) return;
+    if (sd->geometry_pending) {
+        sd->geometry_pending = false;
+        surf->wgeom_x        = sd->pending_gx;
+        surf->wgeom_y        = sd->pending_gy;
+        surf->wgeom_w        = sd->pending_gw;
+        surf->wgeom_h        = sd->pending_gh;
+    }
+    if (!sd->toplevel_res) return;
+    auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
+    if (!d) return;
     // A limit of 0 is none; otherwise min may not exceed max.
     if ((d->pending_max_w && d->pending_min_w > d->pending_max_w) ||
         (d->pending_max_h && d->pending_min_h > d->pending_max_h)) {
@@ -886,15 +898,19 @@ static void xdg_surface_get_popup(wl_client *client, wl_resource *res, uint32_t 
 static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res, int32_t x, int32_t y,
                                             int32_t w, int32_t h)
 {
+    if (w <= 0 || h <= 0) {
+        wl_resource_post_error(res, XDG_SURFACE_ERROR_INVALID_SIZE,
+                               "window geometry size must be positive (got %dx%d)", w, h);
+        return;
+    }
+    // Double-buffered: applied by the next commit (xdg_shell_apply_pending).
     auto *d = (xdg_surface_data *)wl_resource_get_user_data(res);
-    if (d && d->surface_res) {
-        auto *surf_d = surface_data_from_resource(d->surface_res);
-        if (surf_d) {
-            surf_d->wgeom_x = x;
-            surf_d->wgeom_y = y;
-            surf_d->wgeom_w = w;
-            surf_d->wgeom_h = h;
-        }
+    if (d) {
+        d->geometry_pending = true;
+        d->pending_gx       = x;
+        d->pending_gy       = y;
+        d->pending_gw       = w;
+        d->pending_gh       = h;
     }
     XWM_LOG_DEBUG << "xdg_surface.set_window_geometry " << x << "," << y << " " << w << "x" << h
                   << std::endl;

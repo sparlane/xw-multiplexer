@@ -529,6 +529,9 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
         st.input_boxes.clear();
     }
 
+    // The window geometry and size limits set since the last commit.
+    if (d->xdg_surface_res) xdg_shell_apply_pending(d->xdg_surface_res);
+
     // This commit's frame callbacks join any not yet fired by the tick.
     wl_list_insert_list(d->current.frame_callbacks.prev, &st.frame_callbacks);
     wl_list_init(&st.frame_callbacks);
@@ -728,8 +731,7 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
     // Likewise its window geometry (which the viewer's real window takes
     // with the frame).
     if (d->state) surface_update_viewer_geometry(d->state, d);
-    // And its size limits, which take effect with this commit.
-    if (d->xdg_surface_res) xdg_shell_apply_size_limits(d->xdg_surface_res);
+    // And its size limits (applied with the geometry, above).
     if (d->state) surface_update_viewer_size_limits(d->state, d);
 
     // Broadcast the new snapshot to all attached viewers.
@@ -951,10 +953,13 @@ void surface_from_image(const xwm_surface_data *s, bool viewports, wl_fixed_t *x
     } else if (s->snapshot_vp) {
         *x = wl_fixed_from_double(s->vp_ox + wl_fixed_to_double(*x) * s->vp_kx);
         *y = wl_fixed_from_double(s->vp_oy + wl_fixed_to_double(*y) * s->vp_ky);
-    } else if (s->wgeom_w > 0) {
-        // The viewer shows the snapshot cropped to the window geometry
-        *x += wl_fixed_from_int(s->wgeom_x);
-        *y += wl_fixed_from_int(s->wgeom_y);
+    } else {
+        // The viewer shows the snapshot cropped to the window geometry, as
+        // clamped into the buffer: the image starts at the crop (which a
+        // geometry reaching outside the buffer doesn't move).
+        const int32_t scale = std::max(s->snapshot_scale, 1);
+        *x += wl_fixed_from_int(s->snapshot_crop_x / scale);
+        *y += wl_fixed_from_int(s->snapshot_crop_y / scale);
     }
 }
 
