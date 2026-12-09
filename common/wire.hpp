@@ -49,6 +49,8 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_VIEWPORT     = 0x43, // server→viewer: show part of a frame scaled (v16)
     XWM_MSG_SURFACE_GEOMETRY     = 0x44, // server→viewer: a toplevel's window geometry (v19)
     XWM_MSG_SURFACE_SIZE_LIMITS  = 0x45, // server→viewer: a toplevel's min/max size (v20)
+    XWM_MSG_SURFACE_FULLSCREEN   = 0x46, // server→viewer: app asked for (un)fullscreen (v21)
+    XWM_MSG_SURFACE_MINIMIZE     = 0x47, // server→viewer: app asked to be minimized (v21)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -123,7 +125,9 @@ enum xwm_encoding : uint32_t {
 //      before, it is a single xdg_toplevel state (0: none)
 //  19: SURFACE_GEOMETRY (a toplevel's window geometry)
 //  20: SURFACE_SIZE_LIMITS (a toplevel's minimum and maximum size)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 20;
+//  21: SURFACE_FULLSCREEN / SURFACE_MINIMIZE (xdg_toplevel requests, passed
+//      to the primary viewer's real window like SURFACE_MAXIMIZE)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 21;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -327,6 +331,23 @@ struct __attribute__((packed)) xwm_surface_maximize {
 // XWM_MSG_SURFACE_UNMAXIMIZE payload
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_surface_unmaximize {
+    uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_FULLSCREEN payload (v21): the app asked for its window to
+// be made fullscreen (1) or not (0).  The real compositor's answer comes
+// back as SURFACE_CONFIGURE.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_fullscreen {
+    uint32_t surface_id;
+    uint32_t fullscreen;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_MINIMIZE payload (v21)
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_minimize {
     uint32_t surface_id;
 };
 

@@ -1149,6 +1149,20 @@ void session_surface_unmaximize_requested(struct xwm_state *state, uint32_t surf
     send_to_primary(state->session, XWM_MSG_SURFACE_UNMAXIMIZE, &msg, sizeof(msg));
 }
 
+void session_surface_fullscreen_requested(struct xwm_state *state, uint32_t surface_id, bool on)
+{
+    if (!state || !state->session) return;
+    xwm_surface_fullscreen msg{surface_id, on ? 1u : 0u};
+    send_to_primary(state->session, XWM_MSG_SURFACE_FULLSCREEN, &msg, sizeof(msg));
+}
+
+void session_surface_minimize_requested(struct xwm_state *state, uint32_t surface_id)
+{
+    if (!state || !state->session) return;
+    xwm_surface_minimize msg{surface_id};
+    send_to_primary(state->session, XWM_MSG_SURFACE_MINIMIZE, &msg, sizeof(msg));
+}
+
 bool session_init(struct xwm_state *state, const char *name)
 {
     auto *sess     = new xwm_session{};
