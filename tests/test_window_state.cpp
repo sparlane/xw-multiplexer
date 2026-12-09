@@ -15,8 +15,8 @@
  *     the output's size, keeping its other states; unmaximized at 0x0
  *     (the app picks its size).
  *  4. An xdg_toplevel of version 5 or later gets wm_capabilities, before
- *     its first configure: maximize, fullscreen and minimize (what works
- *     through the viewer).
+ *     its first configure: maximize, fullscreen, minimize and the window
+ *     menu (what works through the viewer).
  *  5. set_fullscreen/unset_fullscreen go to a primary viewer at 21 as
  *     SURFACE_FULLSCREEN (asked before the first buffer: after its
  *     SURFACE_NEW), with no configure until the viewer's; set_minimized
@@ -25,6 +25,13 @@
  *  6. A primary viewer at 20 can't make its window fullscreen: the app is
  *     configured as it was (not fullscreen), and gets no SURFACE_MINIMIZE
  *     sent anywhere.
+ *  7. set_parent: a dialog whose parent was set before its first buffer
+ *     gets SURFACE_PARENT after its SURFACE_NEW; a change, and none, are
+ *     sent; a late viewer gets it, a viewer at 23 doesn't; when the parent
+ *     goes, its children get its parent (SURFACE_PARENT); a parent that is
+ *     the toplevel or its descendant is invalid_parent.
+ *  8. show_window_menu with a press serial sends the primary viewer
+ *     SURFACE_WINDOW_MENU (x, y as given); with another serial, nothing.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_state <viewer-socket-path>
  */
@@ -64,6 +71,32 @@ static const xdg_toplevel_listener tl_listener = {tl_configure, tl_close, tl_bou
 static bool has(const TlState &s, uint32_t st)
 {
     return std::find(s.states.begin(), s.states.end(), st) != s.states.end();
+}
+
+// The latest button press serial the app got
+static uint32_t press_serial = 0;
+static void     p_enter(void *, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t) {}
+static void     p_leave(void *, wl_pointer *, uint32_t, wl_surface *) {}
+static void     p_motion(void *, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t) {}
+static void     p_button(void *, wl_pointer *, uint32_t serial, uint32_t, uint32_t, uint32_t st)
+{
+    if (st == WL_POINTER_BUTTON_STATE_PRESSED) press_serial = serial;
+}
+static void                      p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+static void                      p_frame(void *, wl_pointer *) {}
+static void                      p_axis_source(void *, wl_pointer *, uint32_t) {}
+static void                      p_axis_stop(void *, wl_pointer *, uint32_t, uint32_t) {}
+static void                      p_axis_discrete(void *, wl_pointer *, uint32_t, int32_t) {}
+static void                      p_axis_value120(void *, wl_pointer *, uint32_t, int32_t) {}
+static const wl_pointer_listener p_listener = {
+    p_enter, p_leave,       p_motion,    p_button,        p_axis,
+    p_frame, p_axis_source, p_axis_stop, p_axis_discrete, p_axis_value120};
+
+static void destroy_toplevel(Toplevel *t)
+{
+    xdg_toplevel_destroy(t->tl);
+    xdg_surface_destroy(t->xs);
+    wl_surface_destroy(t->surf);
 }
 
 // Create a toplevel (configured, no buffer yet).
@@ -157,11 +190,12 @@ int main(int argc, char **argv)
         Toplevel t;
         TlState  s;
         CHECK(make_toplevel(&a, &t, &s), "3: toplevel");
-        const std::vector<uint32_t> caps = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
-                                            XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
-                                            XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE};
+        const std::vector<uint32_t> caps = {
+            XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE, XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+            XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE, XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU};
         CHECK(s.caps_before_configure && s.caps == caps,
-              "4: wm_capabilities (%zu, before configure %d), want maximize, fullscreen, minimize",
+              "4: wm_capabilities (%zu, before configure %d), want maximize, fullscreen, minimize, "
+              "window menu",
               s.caps.size(), s.caps_before_configure);
         draw(&a, &t, 64, 48);
         pump(&a, nullptr, 50);
@@ -316,6 +350,105 @@ int main(int argc, char **argv)
         xdg_surface_destroy(t2.xs);
         wl_surface_destroy(t2.surf);
     }
+    // 7. Parents
+    {
+        auto parent_msg = [&](Viewer *vw, uint32_t child, uint32_t *parent, int ms = 2000) {
+            return viewer_wait(
+                vw, &a,
+                [&](const Msg &m) {
+                    if (m.type != XWM_MSG_SURFACE_PARENT ||
+                        payload<xwm_surface_parent>(m).surface_id != child)
+                        return false;
+                    *parent = payload<xwm_surface_parent>(m).parent_id;
+                    return true;
+                },
+                ms);
+        };
+        Toplevel p2, dlg;
+        TlState  sp, sd;
+        CHECK(make_toplevel(&a, &p2, &sp) && make_toplevel(&a, &dlg, &sd), "7: toplevels");
+        draw(&a, &p2, 40, 40);
+        const uint32_t pid = wait_new(&v, &a);
+        xdg_toplevel_set_parent(dlg.tl, t.tl);
+        draw(&a, &dlg, 20, 20);
+        const uint32_t did    = wait_new(&v, &a);
+        uint32_t       parent = 0;
+        CHECK(did && parent_msg(&v, did, &parent) && parent == id,
+              "7: dialog's SURFACE_PARENT %u, want %u", parent, id);
+        xdg_toplevel_set_parent(dlg.tl, p2.tl);
+        wl_display_flush(a.dpy);
+        CHECK(parent_msg(&v, did, &parent) && parent == pid, "7: changed parent %u, want %u",
+              parent, pid);
+        {
+            Viewer late, old;
+            CHECK(viewer_connect(&late, argv[1]) && viewer_connect(&old, argv[1], 23),
+                  "7: late viewers");
+            CHECK(parent_msg(&late, did, &parent) && parent == pid, "7: late viewer's parent %u",
+                  parent);
+            CHECK(!parent_msg(&old, did, &parent, 300), "7: a viewer at 23 got SURFACE_PARENT");
+            viewer_close(&late);
+            viewer_close(&old);
+        }
+        xdg_toplevel_set_parent(p2.tl, t.tl); // t <- p2 <- dlg
+        wl_display_flush(a.dpy);
+        CHECK(parent_msg(&v, pid, &parent) && parent == id, "7: p2's parent %u", parent);
+        destroy_toplevel(&p2); // dlg gets p2's parent
+        wl_display_flush(a.dpy);
+        CHECK(parent_msg(&v, did, &parent) && parent == id,
+              "7: after its parent went, the dialog's parent is %u, want %u", parent, id);
+        xdg_toplevel_set_parent(dlg.tl, nullptr);
+        wl_display_flush(a.dpy);
+        CHECK(parent_msg(&v, did, &parent) && parent == 0, "7: unset parent %u", parent);
+        destroy_toplevel(&dlg);
+    }
+    {
+        App      e;
+        Toplevel x1, x2;
+        TlState  s1, s2;
+        e.wm_version = 6;
+        CHECK(app_open(&e) && make_toplevel(&e, &x1, &s1) && make_toplevel(&e, &x2, &s2), "7: app");
+        xdg_toplevel_set_parent(x2.tl, x1.tl);
+        xdg_toplevel_set_parent(x1.tl, x2.tl);
+        CHECK(app_protocol_error(&e, &xdg_toplevel_interface, XDG_TOPLEVEL_ERROR_INVALID_PARENT),
+              "7: a loop isn't invalid_parent");
+        app_close(&e);
+    }
+
+    // 8. The window menu, after a press
+    {
+        wl_pointer *ptr = wl_seat_get_pointer(a.seat);
+        wl_pointer_add_listener(ptr, &p_listener, nullptr);
+        wl_display_roundtrip(a.dpy);
+        xwm_input_ptr p{};
+        p.surface_id = id;
+        p.event_type = XWM_PTR_ENTER;
+        p.x = p.y = wl_fixed_from_int(5);
+        viewer_send(&v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+        p.event_type   = XWM_PTR_BUTTON;
+        p.button       = 0x111;
+        p.button_state = WL_POINTER_BUTTON_STATE_PRESSED;
+        viewer_send(&v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+        press_serial = 0;
+        for (int i = 0; i < 100 && !press_serial; ++i) pump(&a, &v, 20);
+        CHECK(press_serial, "8: no press");
+        xdg_toplevel_show_window_menu(t.tl, a.seat, press_serial + 1000, 1, 2); // not a press
+        xdg_toplevel_show_window_menu(t.tl, a.seat, press_serial, 10, 12);
+        wl_display_flush(a.dpy);
+        Msg m;
+        CHECK(viewer_wait(
+                  &v, &a, [&](const Msg &x) { return x.type == XWM_MSG_SURFACE_WINDOW_MENU; }, 2000,
+                  &m),
+              "8: no SURFACE_WINDOW_MENU");
+        const auto wm = payload<xwm_surface_window_menu>(m);
+        CHECK(wm.surface_id == id && wm.x == 10 && wm.y == 12,
+              "8: SURFACE_WINDOW_MENU %u at %d,%d, want %u at 10,12 (once)", wm.surface_id, wm.x,
+              wm.y, id);
+        p.button_state = WL_POINTER_BUTTON_STATE_RELEASED;
+        viewer_send(&v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+        pump(&a, &v, 50);
+        wl_pointer_destroy(ptr);
+    }
+
     viewer_close(&v);
 
     // 6. A primary viewer at 20: fullscreen isn't granted, minimize ignored

@@ -428,6 +428,22 @@ static void vs_apply_decoration(ViewerDisplayImpl *impl, ViewerSurface *vs)
                                              : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
 }
 
+// SURFACE_PARENT: set vs's real parent, and its children's (vs's real
+// toplevel was just made).  A parent not shown (hidden, or not here yet) is
+// none, until it is.
+static void vs_apply_parents(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (!vs->toplevel) return;
+    auto shown = [&](uint32_t id) -> xdg_toplevel * {
+        auto it = impl->surfaces.find(id);
+        return it != impl->surfaces.end() && !it->second->hidden ? it->second->toplevel : nullptr;
+    };
+    if (vs->parent_id) xdg_toplevel_set_parent(vs->toplevel, shown(vs->parent_id));
+    for (auto &[id, child] : impl->surfaces)
+        if (child != vs && child->parent_id == vs->id && child->toplevel && !child->hidden)
+            xdg_toplevel_set_parent(child->toplevel, vs->toplevel);
+}
+
 static void vs_destroy_decoration(ViewerSurface *vs)
 {
     if (vs->decoration) zxdg_toplevel_decoration_v1_destroy(vs->decoration);
@@ -478,6 +494,7 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
     xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
     xdg_toplevel_set_title(vs->toplevel, "xw-view");
     vs_apply_geometry(impl, vs);
+    vs_apply_parents(impl, vs); // (its own parent once SURFACE_PARENT comes)
 
     wl_surface_commit(vs->wl_surf);
     wl_display_roundtrip(impl->display); // wait for configure
@@ -696,6 +713,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
     vs_apply_geometry(impl, vs);
     vs_apply_decoration(impl, vs);
+    vs_apply_parents(impl, vs);
 
     vs->configured     = false;
     vs->needs_reattach = true; // configure callback will reattach the buffer
@@ -1235,6 +1253,33 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (it == impl->surfaces.end()) break;
         it->second->decoration_mode = sd.mode;
         vs_apply_decoration(impl, it->second); // the real configure follows
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SURFACE_PARENT: {
+        if (payload.size() < sizeof(xwm_surface_parent)) break;
+        xwm_surface_parent sp;
+        memcpy(&sp, payload.data(), sizeof(sp));
+        auto it = impl->surfaces.find(sp.surface_id);
+        if (it == impl->surfaces.end()) break;
+        ViewerSurface *vs    = it->second;
+        const bool     unset = vs->parent_id && !sp.parent_id;
+        vs->parent_id        = sp.parent_id;
+        if (unset && vs->toplevel && !vs->hidden) xdg_toplevel_set_parent(vs->toplevel, nullptr);
+        if (!vs->hidden) vs_apply_parents(impl, vs);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SURFACE_WINDOW_MENU: {
+        if (payload.size() < sizeof(xwm_surface_window_menu)) break;
+        xwm_surface_window_menu wm;
+        memcpy(&wm, payload.data(), sizeof(wm));
+        auto it = impl->surfaces.find(wm.surface_id);
+        // With our own latest press, as the real compositor requires
+        if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel &&
+            impl->seat && impl->last_input_serial)
+            xdg_toplevel_show_window_menu(it->second->toplevel, impl->seat, impl->last_input_serial,
+                                          wm.x, wm.y);
         wl_display_flush(impl->display);
         break;
     }

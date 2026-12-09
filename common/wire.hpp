@@ -52,7 +52,9 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_SIZE_LIMITS  = 0x45, // server→viewer: a toplevel's min/max size (v20)
     XWM_MSG_SURFACE_FULLSCREEN   = 0x46, // server→viewer: app asked for (un)fullscreen (v21)
     XWM_MSG_SURFACE_MINIMIZE     = 0x47, // server→viewer: app asked to be minimized (v21)
-    XWM_MSG_SURFACE_DECORATION = 0x48, // server→viewer: who draws a toplevel's decorations (v22)
+    XWM_MSG_SURFACE_DECORATION  = 0x48, // server→viewer: who draws a toplevel's decorations (v22)
+    XWM_MSG_SURFACE_PARENT      = 0x49, // server→viewer: a toplevel's parent toplevel (v24)
+    XWM_MSG_SURFACE_WINDOW_MENU = 0x4A, // server→viewer: app asked for its window menu (v24)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -132,7 +134,9 @@ enum xwm_encoding : uint32_t {
 //  22: VIEWER_FEATURES / SURFACE_DECORATION (xdg-decoration: server-side
 //      decorations drawn by the viewer's real compositor)
 //  23: SURFACE_GEOMETRY for xdg_popups too (set on real popups)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 23;
+//  24: SURFACE_PARENT / SURFACE_WINDOW_MENU (xdg_toplevel.set_parent and
+//      show_window_menu, passed to the real windows)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 24;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -371,6 +375,29 @@ enum xwm_decoration_mode : uint32_t {
 struct __attribute__((packed)) xwm_surface_decoration {
     uint32_t surface_id;
     uint32_t mode; // xwm_decoration_mode
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_PARENT payload (v24): the toplevel a toplevel's app made
+// its parent (xdg_toplevel.set_parent: a dialog's main window), 0 for none.
+// Viewers set the same on their real windows, so the real compositor keeps
+// dialogs above their parent.  Sent after SURFACE_NEW (if not 0) and when
+// it changes, also when the parent goes (its own parent takes its place).
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_parent {
+    uint32_t surface_id;
+    uint32_t parent_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_WINDOW_MENU payload (v24): the app asked for its window
+// menu (xdg_toplevel.show_window_menu, after a button or key press) at x, y
+// relative to its window geometry.  Sent to the primary viewer, which asks
+// its real compositor with its own latest press.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_window_menu {
+    uint32_t surface_id;
+    int32_t  x, y;
 };
 
 // ---------------------------------------------------------------------------

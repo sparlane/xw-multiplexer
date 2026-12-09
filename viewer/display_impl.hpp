@@ -60,6 +60,8 @@ struct ViewerSurface {
     struct wp_viewport *viewport     = nullptr; // for a SURFACE_VIEWPORT
     // The real compositor's preferred fractional scale for this window
     struct wp_fractional_scale_v1 *fractional_scale = nullptr;
+    // SURFACE_PARENT: its parent toplevel (0: none), set on the real window
+    uint32_t parent_id = 0;
     // SURFACE_DECORATION: the mode the app was told (0: none), asked of the
     // real compositor with this window's decoration object
     uint32_t                            decoration_mode = 0;
