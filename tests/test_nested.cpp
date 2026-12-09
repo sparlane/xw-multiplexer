@@ -29,6 +29,9 @@
  *  7c. A window with a wp_viewport (a 64x48 buffer shown at 32x24, cropped
  *     to its window geometry) is shown by xw-view with the outer server's
  *     wp_viewport, and a pointer enter reaches the app in its coordinates.
+ *  7e. Window state requests (maximize, fullscreen, minimize) reach the
+ *     outer viewer as xw-view's own requests, and the configure the outer
+ *     viewer answers with reaches the app.
  *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
@@ -221,6 +224,9 @@ struct Outer {
     std::map<uint32_t, xwm_surface_viewport>    viewports;
     std::map<uint32_t, xwm_surface_geometry>    geometries;
     std::map<uint32_t, xwm_surface_size_limits> limits;
+    // SURFACE_MAXIMIZE (1) / UNMAXIMIZE (0) / FULLSCREEN (2 + on) /
+    // MINIMIZE (4) requests, by surface
+    std::map<uint32_t, std::vector<uint32_t>> wm_requests;
 };
 static Outer out;
 static App   app;
@@ -325,6 +331,20 @@ static void handle(const Msg &m)
         if (h.count) memcpy(ids.data(), m.data.data() + sizeof(h), (size_t)h.count * 4);
         break;
     }
+    case XWM_MSG_SURFACE_MAXIMIZE:
+        out.wm_requests[payload<xwm_surface_maximize>(m).surface_id].push_back(1);
+        break;
+    case XWM_MSG_SURFACE_UNMAXIMIZE:
+        out.wm_requests[payload<xwm_surface_unmaximize>(m).surface_id].push_back(0);
+        break;
+    case XWM_MSG_SURFACE_FULLSCREEN: {
+        auto f = payload<xwm_surface_fullscreen>(m);
+        out.wm_requests[f.surface_id].push_back(2 + (f.fullscreen ? 1 : 0));
+        break;
+    }
+    case XWM_MSG_SURFACE_MINIMIZE:
+        out.wm_requests[payload<xwm_surface_minimize>(m).surface_id].push_back(4);
+        break;
     case XWM_MSG_CURSOR_SHAPE:
         out.cursor_shape = payload<xwm_cursor_shape>(m).shape;
         break;
@@ -959,6 +979,73 @@ int main(int argc, char **argv)
         CHECK(pump_until([] { return app_scale == 120; }, 3000),
               "the app's preferred_scale is %u after the reset (want 120)", app_scale);
         wp_fractional_scale_v1_destroy(fs);
+    }
+
+    // 7e. Window state requests go through xw-view to the outer compositor
+    {
+        struct Cfg {
+            int                   n = 0;
+            int32_t               w = 0, h = 0;
+            std::vector<uint32_t> states;
+        };
+        static Cfg                         cfg;
+        static const xdg_toplevel_listener tl = {
+            [](void *, xdg_toplevel *, int32_t w, int32_t h, wl_array *st) {
+                cfg.n++;
+                cfg.w = w;
+                cfg.h = h;
+                cfg.states.assign((const uint32_t *)st->data,
+                                  (const uint32_t *)st->data + st->size / sizeof(uint32_t));
+            },
+            [](void *, xdg_toplevel *) {}, [](void *, xdg_toplevel *, int32_t, int32_t) {},
+            [](void *, xdg_toplevel *, wl_array *) {}};
+        xdg_toplevel_add_listener(t.tl, &tl, nullptr);
+        auto requested = [&](uint32_t r) {
+            const auto &v = out.wm_requests[win];
+            return std::find(v.begin(), v.end(), r) != v.end();
+        };
+        auto has_state = [](uint32_t st) {
+            return std::find(cfg.states.begin(), cfg.states.end(), st) != cfg.states.end();
+        };
+        auto outer_configure = [&](uint32_t w, uint32_t h, uint32_t st) {
+            xwm_surface_configure c{win, w, h,
+                                    xwm_configure_state_bit(st) |
+                                        xwm_configure_state_bit(XDG_TOPLEVEL_STATE_ACTIVATED)};
+            viewer_send(&out.v, XWM_MSG_SURFACE_CONFIGURE, &c, sizeof(c));
+        };
+        xdg_toplevel_set_maximized(t.tl);
+        wl_display_flush(app.dpy);
+        CHECK(pump_until([&] { return requested(1); }, 3000),
+              "maximize didn't reach the outer viewer");
+        outer_configure(300, 200, XDG_TOPLEVEL_STATE_MAXIMIZED);
+        CHECK(pump_until(
+                  [&] {
+                      return cfg.w == 300 && cfg.h == 200 &&
+                             has_state(XDG_TOPLEVEL_STATE_MAXIMIZED);
+                  },
+                  3000),
+              "the outer maximized configure reached the app as %dx%d", cfg.w, cfg.h);
+        xdg_toplevel_set_fullscreen(t.tl, nullptr);
+        wl_display_flush(app.dpy);
+        CHECK(pump_until([&] { return requested(3); }, 3000),
+              "fullscreen didn't reach the outer viewer");
+        outer_configure(400, 300, XDG_TOPLEVEL_STATE_FULLSCREEN);
+        CHECK(pump_until(
+                  [&] {
+                      return cfg.w == 400 && cfg.h == 300 &&
+                             has_state(XDG_TOPLEVEL_STATE_FULLSCREEN);
+                  },
+                  3000),
+              "the outer fullscreen configure reached the app as %dx%d", cfg.w, cfg.h);
+        xdg_toplevel_unset_fullscreen(t.tl);
+        xdg_toplevel_unset_maximized(t.tl);
+        xdg_toplevel_set_minimized(t.tl);
+        wl_display_flush(app.dpy);
+        CHECK(pump_until([&] { return requested(2) && requested(0) && requested(4); }, 3000),
+              "unfullscreen, unmaximize or minimize didn't reach the outer viewer");
+        outer_configure(W, H, XDG_TOPLEVEL_STATE_ACTIVATED);
+        CHECK(pump_until([&] { return cfg.w == W && cfg.h == H; }, 3000),
+              "the outer restoring configure reached the app as %dx%d", cfg.w, cfg.h);
     }
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");

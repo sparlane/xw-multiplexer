@@ -79,6 +79,11 @@ void session_surface_maximize_requested(struct xwm_state *state, uint32_t surfac
 // Notify the primary viewer that a surface requested unmaximize.
 void session_surface_unmaximize_requested(struct xwm_state *state, uint32_t surface_id);
 
+// Notify the primary viewer (protocol 21+) that a surface asked for
+// fullscreen (or not), or to be minimized.
+void session_surface_fullscreen_requested(struct xwm_state *state, uint32_t surface_id, bool on);
+void session_surface_minimize_requested(struct xwm_state *state, uint32_t surface_id);
+
 // Tell viewers whether toplevel surface_id's app answers pings.
 void session_surface_responsive(struct xwm_state *state, uint32_t surface_id, bool responsive);
 

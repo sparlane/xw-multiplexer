@@ -8,12 +8,23 @@
  *     activated) reaches the app as it is.  unset_maximized likewise
  *     (SURFACE_UNMAXIMIZE, no configure).
  *  2. A toplevel asking to be maximized before its first buffer: the
- *     primary viewer gets SURFACE_MAXIMIZE after its SURFACE_NEW.
+ *     primary viewer gets SURFACE_MAXIMIZE after its SURFACE_NEW, and
+ *     nothing for the unset_maximized/unset_fullscreen before it (GTK
+ *     sends them for every new window).
  *  3. With no viewer, the server configures the app itself: maximized at
  *     the output's size, keeping its other states; unmaximized at 0x0
  *     (the app picks its size).
  *  4. An xdg_toplevel of version 5 or later gets wm_capabilities, before
- *     its first configure: maximize only (what works through the viewer).
+ *     its first configure: maximize, fullscreen and minimize (what works
+ *     through the viewer).
+ *  5. set_fullscreen/unset_fullscreen go to a primary viewer at 21 as
+ *     SURFACE_FULLSCREEN (asked before the first buffer: after its
+ *     SURFACE_NEW), with no configure until the viewer's; set_minimized
+ *     as SURFACE_MINIMIZE.  With no viewer, fullscreen is configured at
+ *     the output's size.
+ *  6. A primary viewer at 20 can't make its window fullscreen: the app is
+ *     configured as it was (not fullscreen), and gets no SURFACE_MINIMIZE
+ *     sent anywhere.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_state <viewer-socket-path>
  */
@@ -146,10 +157,12 @@ int main(int argc, char **argv)
         Toplevel t;
         TlState  s;
         CHECK(make_toplevel(&a, &t, &s), "3: toplevel");
-        CHECK(s.caps_before_configure &&
-                  s.caps == std::vector<uint32_t>{XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE},
-              "4: wm_capabilities (%zu, before configure %d), want maximize only", s.caps.size(),
-              s.caps_before_configure);
+        const std::vector<uint32_t> caps = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
+                                            XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+                                            XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE};
+        CHECK(s.caps_before_configure && s.caps == caps,
+              "4: wm_capabilities (%zu, before configure %d), want maximize, fullscreen, minimize",
+              s.caps.size(), s.caps_before_configure);
         draw(&a, &t, 64, 48);
         pump(&a, nullptr, 50);
         const int n = s.configures;
@@ -164,6 +177,17 @@ int main(int argc, char **argv)
                   s.h == 0,
               "3: no viewer: unmaximize configured %d time(s), %dx%d, maximized %d",
               s.configures - n - 1, s.w, s.h, has(s, XDG_TOPLEVEL_STATE_MAXIMIZED));
+        xdg_toplevel_set_fullscreen(t.tl, nullptr);
+        pump(&a, nullptr, 100);
+        CHECK(s.configures == n + 3 && has(s, XDG_TOPLEVEL_STATE_FULLSCREEN) && s.w > 0 && s.h > 0,
+              "5: no viewer: fullscreen configured %d time(s), %dx%d", s.configures - n - 2, s.w,
+              s.h);
+        xdg_toplevel_unset_fullscreen(t.tl);
+        pump(&a, nullptr, 100);
+        CHECK(s.configures == n + 4 && !has(s, XDG_TOPLEVEL_STATE_FULLSCREEN) && s.w == 0,
+              "5: no viewer: unfullscreen configured %d time(s), %dx%d", s.configures - n - 3, s.w,
+              s.h);
+        xdg_toplevel_set_minimized(t.tl); // nothing to do it: ignored
         xdg_toplevel_destroy(t.tl);
         xdg_surface_destroy(t.xs);
         wl_surface_destroy(t.surf);
@@ -207,20 +231,116 @@ int main(int argc, char **argv)
         TlState  s2;
         CHECK(make_toplevel(&a, &t2, &s2), "2: toplevel");
         const int n2 = s2.configures;
+        xdg_toplevel_unset_fullscreen(t2.tl);
+        xdg_toplevel_unset_maximized(t2.tl);
         xdg_toplevel_set_maximized(t2.tl);
         pump(&a, &v, 100);
         CHECK(s2.configures == n2, "2: configured before the viewer had the window");
         draw(&a, &t2, 32, 32);
         const uint32_t id2 = wait_new(&v, &a);
         CHECK(id2 != 0, "2: no SURFACE_NEW");
-        CHECK(wait_for(&v, &a, XWM_MSG_SURFACE_MAXIMIZE, id2),
+        bool unset = false;
+        CHECK(viewer_wait(
+                  &v, &a,
+                  [&](const Msg &m) {
+                      unset |= m.type == XWM_MSG_SURFACE_UNMAXIMIZE ||
+                               m.type == XWM_MSG_SURFACE_FULLSCREEN;
+                      return m.type == XWM_MSG_SURFACE_MAXIMIZE &&
+                             payload<xwm_surface_maximize>(m).surface_id == id2;
+                  },
+                  2000),
               "2: no SURFACE_MAXIMIZE after SURFACE_NEW");
+        CHECK(!unset, "2: the unsets before the first buffer were sent");
         xdg_toplevel_destroy(t2.tl);
         xdg_surface_destroy(t2.xs);
         wl_surface_destroy(t2.surf);
     }
 
+    // 5. Fullscreen and minimize through a primary viewer at 21
+    n = s.configures;
+    xdg_toplevel_set_fullscreen(t.tl, nullptr);
+    wl_display_flush(a.dpy);
+    {
+        Msg m;
+        CHECK(viewer_wait(
+                  &v, &a,
+                  [&](const Msg &x) {
+                      return x.type == XWM_MSG_SURFACE_FULLSCREEN &&
+                             payload<xwm_surface_fullscreen>(x).surface_id == id;
+                  },
+                  2000, &m) &&
+                  payload<xwm_surface_fullscreen>(m).fullscreen == 1,
+              "5: no SURFACE_FULLSCREEN(1)");
+    }
+    pump(&a, &v, 100);
+    CHECK(s.configures == n, "5: fullscreen configured the app before the viewer (%dx%d)", s.w,
+          s.h);
+    viewer_configure(&v, id, 1024, 768,
+                     {XDG_TOPLEVEL_STATE_FULLSCREEN, XDG_TOPLEVEL_STATE_ACTIVATED});
+    pump(&a, &v, 100);
+    CHECK(s.configures == n + 1 && s.w == 1024 && s.h == 768 &&
+              has(s, XDG_TOPLEVEL_STATE_FULLSCREEN),
+          "5: real fullscreen configure: %d, %dx%d", s.configures - n, s.w, s.h);
+    n = s.configures;
+    xdg_toplevel_unset_fullscreen(t.tl);
+    wl_display_flush(a.dpy);
+    {
+        Msg m;
+        CHECK(viewer_wait(
+                  &v, &a,
+                  [&](const Msg &x) {
+                      return x.type == XWM_MSG_SURFACE_FULLSCREEN &&
+                             payload<xwm_surface_fullscreen>(x).surface_id == id;
+                  },
+                  2000, &m) &&
+                  payload<xwm_surface_fullscreen>(m).fullscreen == 0,
+              "5: no SURFACE_FULLSCREEN(0)");
+    }
+    pump(&a, &v, 100);
+    CHECK(s.configures == n, "5: unfullscreen configured the app");
+    viewer_configure(&v, id, 1024, 768, {XDG_TOPLEVEL_STATE_ACTIVATED}); // the real answer
+    xdg_toplevel_set_minimized(t.tl);
+    wl_display_flush(a.dpy);
+    CHECK(wait_for(&v, &a, XWM_MSG_SURFACE_MINIMIZE, id), "5: no SURFACE_MINIMIZE");
+    {
+        Toplevel t2;
+        TlState  s2;
+        CHECK(make_toplevel(&a, &t2, &s2), "5: toplevel");
+        xdg_toplevel_set_fullscreen(t2.tl, nullptr);
+        pump(&a, &v, 50);
+        draw(&a, &t2, 32, 32);
+        const uint32_t id2 = wait_new(&v, &a);
+        CHECK(id2 != 0 && wait_for(&v, &a, XWM_MSG_SURFACE_FULLSCREEN, id2),
+              "5: no SURFACE_FULLSCREEN after SURFACE_NEW");
+        xdg_toplevel_destroy(t2.tl);
+        xdg_surface_destroy(t2.xs);
+        wl_surface_destroy(t2.surf);
+    }
     viewer_close(&v);
+
+    // 6. A primary viewer at 20: fullscreen isn't granted, minimize ignored
+    Viewer old;
+    CHECK(viewer_connect(&old, argv[1], 20), "6: viewer at 20 connect");
+    CHECK(wait_for(&old, &a, XWM_MSG_FRAME, id), "6: no FRAME for the window");
+    pump(&a, &old, 50);
+    n = s.configures;
+    xdg_toplevel_set_fullscreen(t.tl, nullptr);
+    xdg_toplevel_set_minimized(t.tl);
+    wl_display_flush(a.dpy);
+    bool got = false;
+    viewer_wait(
+        &old, &a,
+        [&](const Msg &x) {
+            got |= x.type == XWM_MSG_SURFACE_FULLSCREEN || x.type == XWM_MSG_SURFACE_MINIMIZE;
+            return false;
+        },
+        200);
+    CHECK(!got, "6: a viewer at 20 got SURFACE_FULLSCREEN or SURFACE_MINIMIZE");
+    CHECK(s.configures == n + 1 && !has(s, XDG_TOPLEVEL_STATE_FULLSCREEN) && s.w == 1024 &&
+              s.h == 768,
+          "6: fullscreen with a viewer at 20: %d configure(s), %dx%d, fullscreen %d",
+          s.configures - n, s.w, s.h, has(s, XDG_TOPLEVEL_STATE_FULLSCREEN));
+    viewer_close(&old);
     app_close(&a);
     if (failures) return 1;
     printf(TEST_NAME ": OK\n");
