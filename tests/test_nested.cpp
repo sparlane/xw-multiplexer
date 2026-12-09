@@ -32,6 +32,11 @@
  *  7e. Window state requests (maximize, fullscreen, minimize) reach the
  *     outer viewer as xw-view's own requests, and the configure the outer
  *     viewer answers with reaches the app.
+ *  7f. Decorations: the outer viewer can draw them (VIEWER_FEATURES), so
+ *     xw-view reports it can and the app is told server_side; xw-view asks
+ *     the outer server for server side on its window.  When the outer
+ *     viewer stops granting them, xw-view's real decoration is refused,
+ *     it reports so, and the app is told client_side.
  *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
@@ -47,6 +52,7 @@
 #include "../primary-selection-unstable-v1-client.h"
 #include "../viewporter-client.h"
 #include "../fractional-scale-v1-client.h"
+#include "../xdg-decoration-unstable-v1-client.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -227,6 +233,7 @@ struct Outer {
     // SURFACE_MAXIMIZE (1) / UNMAXIMIZE (0) / FULLSCREEN (2 + on) /
     // MINIMIZE (4) requests, by surface
     std::map<uint32_t, std::vector<uint32_t>> wm_requests;
+    std::map<uint32_t, uint32_t>              decorations; // SURFACE_DECORATION modes
 };
 static Outer out;
 static App   app;
@@ -342,6 +349,11 @@ static void handle(const Msg &m)
         out.wm_requests[f.surface_id].push_back(2 + (f.fullscreen ? 1 : 0));
         break;
     }
+    case XWM_MSG_SURFACE_DECORATION: {
+        auto d                        = payload<xwm_surface_decoration>(m);
+        out.decorations[d.surface_id] = d.mode;
+        break;
+    }
     case XWM_MSG_SURFACE_MINIMIZE:
         out.wm_requests[payload<xwm_surface_minimize>(m).surface_id].push_back(4);
         break;
@@ -368,6 +380,7 @@ static wp_cursor_shape_manager_v1              *shape_mgr = nullptr;
 static zwp_primary_selection_device_manager_v1 *psel_mgr  = nullptr;
 static wp_viewporter                           *vporter   = nullptr;
 static wp_fractional_scale_manager_v1          *frac_mgr  = nullptr;
+static zxdg_decoration_manager_v1              *deco_mgr  = nullptr;
 static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface, uint32_t)
 {
     if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name))
@@ -375,6 +388,9 @@ static void reg_global(void *, wl_registry *r, uint32_t name, const char *iface,
             r, name, &wp_cursor_shape_manager_v1_interface, 1);
     else if (!strcmp(iface, wp_viewporter_interface.name))
         vporter = (wp_viewporter *)wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+    else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name))
+        deco_mgr = (zxdg_decoration_manager_v1 *)wl_registry_bind(
+            r, name, &zxdg_decoration_manager_v1_interface, 1);
     else if (!strcmp(iface, wp_fractional_scale_manager_v1_interface.name))
         frac_mgr = (wp_fractional_scale_manager_v1 *)wl_registry_bind(
             r, name, &wp_fractional_scale_manager_v1_interface, 1);
@@ -592,6 +608,9 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
 
     CHECK(viewer_connect(&out.v, outer_vsock), "outer viewer connect");
+    // The "real compositor" draws server-side decorations (7f)
+    xwm_viewer_features ssd{XWM_VIEWER_FEATURE_SSD};
+    viewer_send(&out.v, XWM_MSG_VIEWER_FEATURES, &ssd, sizeof(ssd));
     if (!app_open(&app) || !app.seat || !app.ddm) {
         fprintf(stderr, TEST_NAME ": can't connect the app\n");
         return 1;
@@ -1046,6 +1065,37 @@ int main(int argc, char **argv)
         outer_configure(W, H, XDG_TOPLEVEL_STATE_ACTIVATED);
         CHECK(pump_until([&] { return cfg.w == W && cfg.h == H; }, 3000),
               "the outer restoring configure reached the app as %dx%d", cfg.w, cfg.h);
+    }
+
+    // 7f. Decorations through xw-view
+    CHECK(deco_mgr, "no zxdg_decoration_manager_v1");
+    if (deco_mgr) {
+        static uint32_t                                   app_mode = 0;
+        static const zxdg_toplevel_decoration_v1_listener dl       = {
+            [](void *, zxdg_toplevel_decoration_v1 *, uint32_t m) { app_mode = m; }};
+        zxdg_toplevel_decoration_v1 *deco =
+            zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, t.tl);
+        zxdg_toplevel_decoration_v1_add_listener(deco, &dl, nullptr);
+        zxdg_toplevel_decoration_v1_set_mode(deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+        wl_display_flush(app.dpy);
+        CHECK(pump_until(
+                  [&] {
+                      return app_mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE &&
+                             out.decorations[win] == XWM_DECORATION_SERVER_SIDE;
+                  },
+                  3000),
+              "server side: app %u, xw-view's window outside %u", app_mode, out.decorations[win]);
+        // The outer viewer stops granting them: refused, reported, CSD
+        xwm_viewer_features none{0};
+        viewer_send(&out.v, XWM_MSG_VIEWER_FEATURES, &none, sizeof(none));
+        CHECK(pump_until(
+                  [&] {
+                      return app_mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE &&
+                             out.decorations[win] == XWM_DECORATION_CLIENT_SIDE;
+                  },
+                  3000),
+              "refused: app %u, xw-view's window outside %u", app_mode, out.decorations[win]);
+        zxdg_toplevel_decoration_v1_destroy(deco);
     }
 
     CHECK(stop_viewer(viewer), "xw-view didn't exit 0 on SIGTERM");

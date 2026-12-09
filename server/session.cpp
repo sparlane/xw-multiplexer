@@ -5,6 +5,7 @@
 #include "compositor.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
+#include "decoration.hpp"
 #include "data_device.hpp"
 #include "primary_selection.hpp"
 #include "output.hpp"
@@ -121,6 +122,13 @@ static void apply_primary_env(xwm_session *sess)
     if (v->has_output && output_update(sess->state, v->output))
         xdg_shell_output_changed(sess->state);
     if (v->has_keymap) seat_set_keymap(sess->state, v->keymap, v->repeat_rate, v->repeat_delay);
+    const bool ssd = v->version >= 22 && (v->features & XWM_VIEWER_FEATURE_SSD);
+    if (ssd != sess->state->ssd_available) {
+        XWM_LOG_INFO << "session: server-side decorations " << (ssd ? "available" : "unavailable")
+                     << std::endl;
+        sess->state->ssd_available = ssd;
+        decoration_update(sess->state);
+    }
 }
 
 static long monotonic_ms()
@@ -530,6 +538,12 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     if (surf->viewer_limits_valid && v->version >= 20 &&
         (lim.min_width || lim.min_height || lim.max_width || lim.max_height))
         viewer_send(v, XWM_MSG_SURFACE_SIZE_LIMITS, &lim, sizeof(lim));
+
+    // Who draws its decorations, if the app has a decoration object
+    if (surf->decoration_mode && v->version >= 22) {
+        xwm_surface_decoration m{surf->id, surf->decoration_mode};
+        viewer_send(v, XWM_MSG_SURFACE_DECORATION, &m, sizeof(m));
+    }
 
     // XWM_MSG_FRAME (full)
     viewer_mark_frame(v, surf->id, nullptr);
@@ -970,6 +984,13 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
     case XWM_MSG_VIEWER_KEYMAP:
         on_viewer_keymap(v, data, size);
         break;
+    case XWM_MSG_VIEWER_FEATURES: {
+        xwm_viewer_features f;
+        if (!read_payload(data, size, &f)) break;
+        v->features = f.flags;
+        if (v->is_primary) apply_primary_env(v->sess);
+        break;
+    }
     case XWM_MSG_INPUT_KEY:
         on_input_key(v, data, size);
         break;
@@ -1420,6 +1441,18 @@ void session_surface_geometry(struct xwm_state *state, const xwm_surface_data *s
     for (size_t i = 0; i < sess->viewers.size(); ++i) {
         viewer_conn *v = sess->viewers[i];
         if (viewer_live(v) && v->version >= 19) viewer_enqueue(v, buf);
+    }
+}
+
+void session_surface_decoration(struct xwm_state *state, const xwm_surface_data *surf)
+{
+    auto *sess = state->session;
+    if (!sess) return;
+    xwm_surface_decoration m{surf->id, surf->decoration_mode};
+    auto                   buf = build_msg(XWM_MSG_SURFACE_DECORATION, &m, sizeof(m));
+    for (size_t i = 0; i < sess->viewers.size(); ++i) {
+        viewer_conn *v = sess->viewers[i];
+        if (viewer_live(v) && v->version >= 22) viewer_enqueue(v, buf);
     }
 }
 

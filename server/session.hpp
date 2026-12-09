@@ -60,6 +60,8 @@ void session_surface_stack(struct xwm_state *state, const struct xwm_surface_dat
 
 // Send a toplevel's window geometry (surf->viewer_geom) to every viewer.
 void session_surface_geometry(struct xwm_state *state, const struct xwm_surface_data *surf);
+// Send a toplevel's decoration mode (surf->decoration_mode) to every viewer.
+void session_surface_decoration(struct xwm_state *state, const struct xwm_surface_data *surf);
 // Send a toplevel's size limits (surf->viewer_limits) to every viewer.
 void session_surface_size_limits(struct xwm_state *state, const struct xwm_surface_data *surf);
 

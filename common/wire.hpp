@@ -42,6 +42,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_POPUP_PLACED         = 0x33, // viewer→server: where the real compositor put a popup
     XWM_MSG_POPUP_DONE           = 0x34, // viewer→server: the real compositor dismissed a popup
     XWM_MSG_RUN                  = 0x35, // viewer→server: start a program in the session
+    XWM_MSG_VIEWER_FEATURES      = 0x36, // viewer→server: what its real compositor can do (v22)
     XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
     XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
@@ -51,6 +52,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_SURFACE_SIZE_LIMITS  = 0x45, // server→viewer: a toplevel's min/max size (v20)
     XWM_MSG_SURFACE_FULLSCREEN   = 0x46, // server→viewer: app asked for (un)fullscreen (v21)
     XWM_MSG_SURFACE_MINIMIZE     = 0x47, // server→viewer: app asked to be minimized (v21)
+    XWM_MSG_SURFACE_DECORATION = 0x48, // server→viewer: who draws a toplevel's decorations (v22)
 
     // Clipboard (selection) — outgoing: app clipboard → real compositor
     XWM_MSG_SEL_OFFER = 0x50, // server→viewer: app set selection (MIME list)
@@ -127,7 +129,9 @@ enum xwm_encoding : uint32_t {
 //  20: SURFACE_SIZE_LIMITS (a toplevel's minimum and maximum size)
 //  21: SURFACE_FULLSCREEN / SURFACE_MINIMIZE (xdg_toplevel requests, passed
 //      to the primary viewer's real window like SURFACE_MAXIMIZE)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 21;
+//  22: VIEWER_FEATURES / SURFACE_DECORATION (xdg-decoration: server-side
+//      decorations drawn by the viewer's real compositor)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 22;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -349,6 +353,37 @@ struct __attribute__((packed)) xwm_surface_fullscreen {
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_surface_minimize {
     uint32_t surface_id;
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_DECORATION payload (v22): the decoration mode the app was
+// told (zxdg_toplevel_decoration_v1.configure).  Viewers ask their real
+// compositor for the same mode on their window, so a window whose app draws
+// no decorations (server side) gets the real compositor's.  Sent after
+// SURFACE_NEW and when it changes; none while the app has no decoration
+// object (the real compositor's default applies).
+// ---------------------------------------------------------------------------
+enum xwm_decoration_mode : uint32_t {
+    XWM_DECORATION_CLIENT_SIDE = 1, // the app draws them
+    XWM_DECORATION_SERVER_SIDE = 2, // the real compositor does
+};
+struct __attribute__((packed)) xwm_surface_decoration {
+    uint32_t surface_id;
+    uint32_t mode; // xwm_decoration_mode
+};
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_VIEWER_FEATURES payload (v22): what the viewer's real compositor
+// can do for the session's windows, sent after ATTACH_ACK and when it
+// changes.  The primary viewer's decide what apps are told.
+// ---------------------------------------------------------------------------
+enum xwm_viewer_feature : uint32_t {
+    // Server-side decorations: the real compositor offers xdg-decoration and
+    // grants server_side (a refusal clears it)
+    XWM_VIEWER_FEATURE_SSD = 1u << 0,
+};
+struct __attribute__((packed)) xwm_viewer_features {
+    uint32_t flags; // xwm_viewer_feature bits
 };
 
 // ---------------------------------------------------------------------------
