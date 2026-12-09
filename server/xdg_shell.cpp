@@ -5,6 +5,7 @@
 #include "seat.hpp"
 #include "compositor.hpp"
 #include "session.hpp"
+#include "decoration.hpp"
 #include "../xdg-shell-server.h"
 #include <wayland-server.h>
 #include <algorithm>
@@ -136,6 +137,8 @@ struct xdg_toplevel_data {
     // announced
     int8_t early_maximized  = -1;
     int8_t early_fullscreen = -1;
+    // Its zxdg_toplevel_decoration_v1 (decoration.cpp), if any
+    wl_resource *decoration = nullptr;
 };
 
 // The output's size in logical (surface) coordinates: at its fractional
@@ -478,9 +481,36 @@ void xdg_shell_surface_announced(struct xwm_surface_data *surf)
     d->early_maximized = d->early_fullscreen = -1;
 }
 
+struct xwm_surface_data *xdg_shell_toplevel_surface(wl_resource *toplevel)
+{
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(toplevel);
+    auto *sd = d && d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    return sd && sd->surface_res ? surface_data_from_resource(sd->surface_res) : nullptr;
+}
+wl_resource *xdg_shell_toplevel_decoration(wl_resource *toplevel)
+{
+    return ((xdg_toplevel_data *)wl_resource_get_user_data(toplevel))->decoration;
+}
+void xdg_shell_toplevel_set_decoration(wl_resource *toplevel, wl_resource *deco)
+{
+    ((xdg_toplevel_data *)wl_resource_get_user_data(toplevel))->decoration = deco;
+}
+void xdg_shell_toplevel_reconfigure(wl_resource *toplevel)
+{
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(toplevel);
+    auto *sd = d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    if (!sd || !sd->state) return;
+    toplevel_send_full_configure(sd->state, d, d->cfg_width, d->cfg_height, d->cfg_states);
+}
+
 static void toplevel_resource_destroy(wl_resource *res)
 {
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    if (d->decoration) decoration_toplevel_destroyed(d->decoration);
     if (d->xdg_surface_res) {
         auto *sd = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
         if (sd && sd->toplevel_res == res) sd->toplevel_res = nullptr;

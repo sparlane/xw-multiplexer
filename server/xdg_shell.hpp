@@ -38,4 +38,12 @@ void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id);
 // requests the app made before.
 void xdg_shell_surface_announced(struct xwm_surface_data *surf);
 
+// For decoration.cpp: an xdg_toplevel's wl_surface data (nullptr once it is
+// gone), its zxdg_toplevel_decoration_v1 (one at most), and sending its
+// last configure again (after a decoration configure).
+struct xwm_surface_data *xdg_shell_toplevel_surface(struct wl_resource *toplevel);
+struct wl_resource      *xdg_shell_toplevel_decoration(struct wl_resource *toplevel);
+void xdg_shell_toplevel_set_decoration(struct wl_resource *toplevel, struct wl_resource *deco);
+void xdg_shell_toplevel_reconfigure(struct wl_resource *toplevel);
+
 void xdg_shell_dismiss_popups(struct xwm_state *state, uint32_t clicked_surface_id);

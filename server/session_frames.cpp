@@ -370,6 +370,7 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
         surface_update_viewer_input(state, surf);
         surface_update_viewer_geometry(state, surf);
         surface_update_viewer_size_limits(state, surf);
+        if (surf->decoration_mode) session_surface_decoration(state, surf);
         xdg_shell_surface_announced(surf);
     }
 

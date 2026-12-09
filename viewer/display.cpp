@@ -10,6 +10,7 @@
 #include "../primary-selection-unstable-v1-client.h"
 #include "../viewporter-client.h"
 #include "../fractional-scale-v1-client.h"
+#include "../xdg-decoration-unstable-v1-client.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
@@ -312,6 +313,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name, 
     } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
         impl->viewporter =
             (wp_viewporter *)wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0) {
+        impl->decoration_mgr = (zxdg_decoration_manager_v1 *)wl_registry_bind(
+            reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         impl->cursor_shape_mgr = (wp_cursor_shape_manager_v1 *)wl_registry_bind(
             reg, name, &wp_cursor_shape_manager_v1_interface, 1);
@@ -377,6 +381,59 @@ static void vs_destroy(ViewerSurface *vs);
 
 // The app's window geometry and size limits on our real window, if it set
 // any (applied by the next commit).
+// ---------------------------------------------------------------------------
+// Decorations (xdg-decoration): the real compositor draws a window's title
+// bar when its app was told server_side
+// ---------------------------------------------------------------------------
+// Tell the server what the real compositor can do (protocol 22), if it
+// changed.
+static void display_report_features(ViewerDisplayImpl *impl)
+{
+    if (!impl->conn || impl->protocol_version < 22) return;
+    xwm_viewer_features f{};
+    if (impl->decoration_mgr && !impl->ssd_refused) f.flags |= XWM_VIEWER_FEATURE_SSD;
+    if (f.flags == impl->features_sent) return;
+    impl->features_sent = f.flags;
+    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_FEATURES, &f, sizeof(f));
+}
+
+static void decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *, uint32_t mode)
+{
+    auto *vs = (ViewerSurface *)data;
+    // Server side asked for and refused: tell the server, so apps draw
+    // their own; granted (again): it can have them.
+    if (vs->decoration_mode == XWM_DECORATION_SERVER_SIDE)
+        vs->impl->ssd_refused = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    else if (mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE)
+        vs->impl->ssd_refused = false;
+    display_report_features(vs->impl);
+}
+static const struct zxdg_toplevel_decoration_v1_listener decoration_listener = {
+    .configure = decoration_configure,
+};
+
+// Ask the real compositor for the window's mode (before the toplevel's
+// first commit, or with its next one).
+static void vs_apply_decoration(ViewerDisplayImpl *impl, ViewerSurface *vs)
+{
+    if (!impl->decoration_mgr || !vs->toplevel || !vs->decoration_mode) return;
+    if (!vs->decoration) {
+        vs->decoration =
+            zxdg_decoration_manager_v1_get_toplevel_decoration(impl->decoration_mgr, vs->toplevel);
+        zxdg_toplevel_decoration_v1_add_listener(vs->decoration, &decoration_listener, vs);
+    }
+    zxdg_toplevel_decoration_v1_set_mode(vs->decoration,
+                                         vs->decoration_mode == XWM_DECORATION_SERVER_SIDE
+                                             ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+                                             : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+}
+
+static void vs_destroy_decoration(ViewerSurface *vs)
+{
+    if (vs->decoration) zxdg_toplevel_decoration_v1_destroy(vs->decoration);
+    vs->decoration = nullptr;
+}
+
 static void vs_apply_geometry(ViewerDisplayImpl *impl, ViewerSurface *vs)
 {
     auto it = impl->window_geometries.find(vs->id);
@@ -442,6 +499,7 @@ static void vs_destroy(ViewerSurface *vs)
     shm_clear(vs->bufs);
     if (vs->viewport) wp_viewport_destroy(vs->viewport);
     if (vs->fractional_scale) wp_fractional_scale_v1_destroy(vs->fractional_scale);
+    vs_destroy_decoration(vs);
     if (vs->toplevel) xdg_toplevel_destroy(vs->toplevel);
     if (vs->xdg_surf) xdg_surface_destroy(vs->xdg_surf);
     if (vs->wl_surf) wl_surface_destroy(vs->wl_surf);
@@ -596,6 +654,7 @@ void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs)
     vs->on_outputs.clear();
     reselect_output(impl);
     impl->wl_to_xwm_id.erase(vs->wl_surf);
+    vs_destroy_decoration(vs);
     if (vs->toplevel) {
         xdg_toplevel_destroy(vs->toplevel);
         vs->toplevel = nullptr;
@@ -636,6 +695,7 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     vs_apply_title(impl, vs);
     if (!vs->app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, vs->app_id.c_str());
     vs_apply_geometry(impl, vs);
+    vs_apply_decoration(impl, vs);
 
     vs->configured     = false;
     vs->needs_reattach = true; // configure callback will reattach the buffer
@@ -825,6 +885,7 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(impl_->cursor_shape_mgr);
     if (impl_->viewporter) wp_viewporter_destroy(impl_->viewporter);
     if (impl_->fractional_mgr) wp_fractional_scale_manager_v1_destroy(impl_->fractional_mgr);
+    if (impl_->decoration_mgr) zxdg_decoration_manager_v1_destroy(impl_->decoration_mgr);
     if (impl_->cursor_shm) munmap(impl_->cursor_shm, impl_->cursor_size);
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
@@ -904,6 +965,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->protocol_version                     = agreed;
         XWM_LOG_INFO << "xw-view: connected to session '" << h.session_name << "' (protocol "
                      << agreed << ")\n";
+        display_report_features(impl);
         break;
     }
     case XWM_MSG_SURFACE_NEW: {
@@ -1160,6 +1222,17 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             xdg_toplevel_set_fullscreen(it->second->toplevel, nullptr);
         else
             xdg_toplevel_unset_fullscreen(it->second->toplevel);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SURFACE_DECORATION: {
+        if (payload.size() < sizeof(xwm_surface_decoration)) break;
+        xwm_surface_decoration sd;
+        memcpy(&sd, payload.data(), sizeof(sd));
+        auto it = impl->surfaces.find(sd.surface_id);
+        if (it == impl->surfaces.end()) break;
+        it->second->decoration_mode = sd.mode;
+        vs_apply_decoration(impl, it->second); // the real configure follows
         wl_display_flush(impl->display);
         break;
     }

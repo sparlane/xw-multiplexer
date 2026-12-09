@@ -60,6 +60,10 @@ struct ViewerSurface {
     struct wp_viewport *viewport     = nullptr; // for a SURFACE_VIEWPORT
     // The real compositor's preferred fractional scale for this window
     struct wp_fractional_scale_v1 *fractional_scale = nullptr;
+    // SURFACE_DECORATION: the mode the app was told (0: none), asked of the
+    // real compositor with this window's decoration object
+    uint32_t                            decoration_mode = 0;
+    struct zxdg_toplevel_decoration_v1 *decoration      = nullptr;
 
     // Real outputs this window is on (wl_surface.enter/leave)
     std::vector<ViewerOutput *> on_outputs;
@@ -139,6 +143,11 @@ struct ViewerDisplayImpl {
     struct wp_cursor_shape_manager_v1     *cursor_shape_mgr = nullptr;
     struct wp_viewporter                  *viewporter       = nullptr;
     struct wp_fractional_scale_manager_v1 *fractional_mgr   = nullptr;
+    // xdg-decoration: server-side decorations, reported with VIEWER_FEATURES
+    // (unless the real compositor refused them: ssd_refused)
+    struct zxdg_decoration_manager_v1 *decoration_mgr = nullptr;
+    bool                               ssd_refused    = false;
+    uint32_t                           features_sent  = UINT32_MAX; // none yet
     // The latest preferred fractional scale of any window (120ths; 0: none
     // yet), reported with VIEWER_OUTPUT
     uint32_t                          fractional_scale120 = 0;
