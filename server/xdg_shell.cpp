@@ -131,9 +131,11 @@ struct xdg_toplevel_data {
     std::vector<uint32_t> cfg_states;
     // set_min_size / set_max_size, applied by the next commit
     int32_t pending_min_w = 0, pending_min_h = 0, pending_max_w = 0, pending_max_h = 0;
-    // set/unset_maximized asked for before viewers had the window (-1:
-    // none), passed to the primary viewer when it is announced
-    int8_t early_maximized = -1;
+    // set/unset_maximized and set/unset_fullscreen asked for before viewers
+    // had the window (-1: none), passed to the primary viewer when it is
+    // announced
+    int8_t early_maximized  = -1;
+    int8_t early_fullscreen = -1;
 };
 
 // The output's size in logical (surface) coordinates: at its fractional
@@ -242,30 +244,10 @@ static void broadcast_surface_resize(wl_resource *xdg_surface_res, uint32_t edge
     session_surface_resize_requested(sd->state, surf->id, edges);
 }
 
-static void broadcast_surface_maximize(wl_resource *xdg_surface_res)
-{
-    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
-    if (!sd || !sd->surface_res) return;
-    if (!sd || !sd->state) return;
-    auto *surf = surface_data_from_resource(sd->surface_res);
-    if (!surf) return;
-    session_surface_maximize_requested(sd->state, surf->id);
-}
-
 static wl_resource *find_surface_resource_by_id(xwm_state *state, uint32_t surface_id)
 {
     xwm_surface_data *surf = compositor_surface(state, surface_id);
     return surf ? surf->self : nullptr;
-}
-
-static void broadcast_surface_unmaximize(wl_resource *xdg_surface_res)
-{
-    auto *sd = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
-    if (!sd || !sd->surface_res) return;
-    if (!sd || !sd->state) return;
-    auto *surf = surface_data_from_resource(sd->surface_res);
-    if (!surf) return;
-    session_surface_unmaximize_requested(sd->state, surf->id);
 }
 
 // The first xdg_toplevel version with state s (0: none has it).
@@ -401,14 +383,27 @@ void xdg_shell_apply_pending(wl_resource *xdg_surface_res)
     surf->max_w = d->pending_max_w;
     surf->max_h = d->pending_max_h;
 }
-// set_maximized / unset_maximized: the primary viewer's real window is
-// asked, and its real compositor's configure comes back as
-// SURFACE_CONFIGURE.  No configure of our own: a guess (it used to be 0x0
-// with only the maximized state) would have the app draw a frame at the
-// wrong size and without its other states first.  Asked before viewers have
-// the window, the request waits for its SURFACE_NEW.  With no primary
-// viewer, nothing else will answer: the server configures the app itself.
-static void toplevel_request_maximized(wl_resource *res, bool on)
+// Pass a window state request to the primary viewer's real window.
+static void toplevel_forward_state(xwm_state *state, uint32_t id, uint32_t st, bool on)
+{
+    if (st == XDG_TOPLEVEL_STATE_FULLSCREEN)
+        session_surface_fullscreen_requested(state, id, on);
+    else if (on)
+        session_surface_maximize_requested(state, id);
+    else
+        session_surface_unmaximize_requested(state, id);
+}
+
+// set_maximized / set_fullscreen and their unsets (st is the state): the
+// primary viewer's real window is asked, and its real compositor's
+// configure comes back as SURFACE_CONFIGURE.  No configure of our own: a
+// guess (it used to be 0x0 with only the maximized state) would have the
+// app draw a frame at the wrong size and without its other states first.
+// Asked before viewers have the window, a set waits for its SURFACE_NEW
+// (GTK unsets both on every new window: those are dropped).  With no primary viewer, nothing else
+// will answer: the server configures the app itself.  A primary viewer too old for fullscreen can't
+// make its window fullscreen: the app is configured as it is (the request isn't granted).
+static void toplevel_request_state(wl_resource *res, uint32_t st, bool on)
 {
     auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
     auto *sd = d->xdg_surface_res
@@ -417,43 +412,71 @@ static void toplevel_request_maximized(wl_resource *res, bool on)
     if (!sd || !sd->state || !sd->surface_res) return;
     auto *surf = surface_data_from_resource(sd->surface_res);
     if (!surf) return;
-    if (session_primary_version(sd->state) == 0) {
-        d->early_maximized = -1;
-        toplevel_configure_locally(sd->state, d, XDG_TOPLEVEL_STATE_MAXIMIZED, on);
+    int8_t &early = st == XDG_TOPLEVEL_STATE_FULLSCREEN ? d->early_fullscreen : d->early_maximized;
+    const uint32_t primary = session_primary_version(sd->state);
+    XWM_LOG_DEBUG << "xdg_toplevel " << surf->id << ": "
+                  << (st == XDG_TOPLEVEL_STATE_FULLSCREEN ? "fullscreen" : "maximized") << " " << on
+                  << " (primary viewer at " << primary << ")" << std::endl;
+    if (primary == 0) {
+        early = -1;
+        toplevel_configure_locally(sd->state, d, st, on);
         sd->configured = true;
+    } else if (st == XDG_TOPLEVEL_STATE_FULLSCREEN && primary < 21) {
+        early = -1;
+        toplevel_send_full_configure(sd->state, d, d->cfg_width, d->cfg_height, d->cfg_states);
     } else if (!surf->announced) {
-        d->early_maximized = on ? 1 : 0;
-    } else if (on) {
-        broadcast_surface_maximize(d->xdg_surface_res);
+        early = on ? 1 : -1; // a new window is neither: an unset is no change
     } else {
-        broadcast_surface_unmaximize(d->xdg_surface_res);
+        toplevel_forward_state(sd->state, surf->id, st, on);
     }
 }
 static void toplevel_set_maximized(wl_client *, wl_resource *res)
 {
-    toplevel_request_maximized(res, true);
+    toplevel_request_state(res, XDG_TOPLEVEL_STATE_MAXIMIZED, true);
 }
 static void toplevel_unset_maximized(wl_client *, wl_resource *res)
 {
-    toplevel_request_maximized(res, false);
+    toplevel_request_state(res, XDG_TOPLEVEL_STATE_MAXIMIZED, false);
+}
+// The output argument is ignored: there is only one.
+static void toplevel_set_fullscreen(wl_client *, wl_resource *res, wl_resource *)
+{
+    toplevel_request_state(res, XDG_TOPLEVEL_STATE_FULLSCREEN, true);
+}
+static void toplevel_unset_fullscreen(wl_client *, wl_resource *res)
+{
+    toplevel_request_state(res, XDG_TOPLEVEL_STATE_FULLSCREEN, false);
+}
+// Minimizing has no configure (and the app can't know it happened): only
+// the real window can do it, so without a primary viewer at 21 it is
+// ignored, as is a request for a window viewers don't have yet.
+static void toplevel_set_minimized(wl_client *, wl_resource *res)
+{
+    auto *d  = (xdg_toplevel_data *)wl_resource_get_user_data(res);
+    auto *sd = d->xdg_surface_res
+                   ? (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res)
+                   : nullptr;
+    if (!sd || !sd->state || !sd->surface_res) return;
+    auto *surf = surface_data_from_resource(sd->surface_res);
+    if (surf && surf->announced && session_primary_version(sd->state) >= 21)
+        session_surface_minimize_requested(sd->state, surf->id);
 }
 
 void xdg_shell_surface_announced(struct xwm_surface_data *surf)
 {
     if (!surf->xdg_surface_res) return;
     auto *sd = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
-    if (!sd || !sd->toplevel_res) return;
+    if (!sd || !sd->toplevel_res || !sd->state) return;
     auto *d = (xdg_toplevel_data *)wl_resource_get_user_data(sd->toplevel_res);
-    if (!d || d->early_maximized < 0) return;
-    if (d->early_maximized)
-        broadcast_surface_maximize(surf->xdg_surface_res);
-    else
-        broadcast_surface_unmaximize(surf->xdg_surface_res);
-    d->early_maximized = -1;
+    if (!d) return;
+    if (d->early_maximized >= 0)
+        toplevel_forward_state(sd->state, surf->id, XDG_TOPLEVEL_STATE_MAXIMIZED,
+                               d->early_maximized);
+    if (d->early_fullscreen >= 0)
+        toplevel_forward_state(sd->state, surf->id, XDG_TOPLEVEL_STATE_FULLSCREEN,
+                               d->early_fullscreen);
+    d->early_maximized = d->early_fullscreen = -1;
 }
-static void toplevel_set_fullscreen(wl_client *, wl_resource *, wl_resource *) {}
-static void toplevel_unset_fullscreen(wl_client *, wl_resource *) {}
-static void toplevel_set_minimized(wl_client *, wl_resource *) {}
 
 static void toplevel_resource_destroy(wl_resource *res)
 {
@@ -595,7 +618,9 @@ static void xdg_surface_destroy(wl_client *, wl_resource *res) { wl_resource_des
 static void toplevel_send_wm_capabilities(wl_resource *res)
 {
     if (wl_resource_get_version(res) < XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) return;
-    static const uint32_t caps[] = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE};
+    static const uint32_t caps[] = {XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
+                                    XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+                                    XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE};
     struct wl_array       arr;
     wl_array_init(&arr);
     for (uint32_t c : caps) {

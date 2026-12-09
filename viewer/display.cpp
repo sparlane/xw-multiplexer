@@ -1137,6 +1137,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto  it = impl->surfaces.find(sm->surface_id);
         if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel)
             xdg_toplevel_set_maximized(it->second->toplevel);
+        wl_display_flush(impl->display);
         break;
     }
     case XWM_MSG_SURFACE_UNMAXIMIZE: {
@@ -1145,6 +1146,31 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         auto  it = impl->surfaces.find(su->surface_id);
         if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel)
             xdg_toplevel_unset_maximized(it->second->toplevel);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SURFACE_FULLSCREEN: {
+        if (payload.size() < sizeof(xwm_surface_fullscreen)) break;
+        xwm_surface_fullscreen sf;
+        memcpy(&sf, payload.data(), sizeof(sf));
+        auto it = impl->surfaces.find(sf.surface_id);
+        if (it == impl->surfaces.end() || it->second->hidden || !it->second->toplevel) break;
+        // On the output the real compositor picks (the one the window is on)
+        if (sf.fullscreen)
+            xdg_toplevel_set_fullscreen(it->second->toplevel, nullptr);
+        else
+            xdg_toplevel_unset_fullscreen(it->second->toplevel);
+        wl_display_flush(impl->display);
+        break;
+    }
+    case XWM_MSG_SURFACE_MINIMIZE: {
+        if (payload.size() < sizeof(xwm_surface_minimize)) break;
+        xwm_surface_minimize sm;
+        memcpy(&sm, payload.data(), sizeof(sm));
+        auto it = impl->surfaces.find(sm.surface_id);
+        if (it != impl->surfaces.end() && !it->second->hidden && it->second->toplevel)
+            xdg_toplevel_set_minimized(it->second->toplevel);
+        wl_display_flush(impl->display);
         break;
     }
     case XWM_MSG_FRAME: {
