@@ -339,6 +339,27 @@ void surface_update_viewer_geometry(xwm_state *state, xwm_surface_data *surf)
     session_surface_geometry(state, surf);
 }
 
+void surface_update_viewer_size_limits(xwm_state *state, xwm_surface_data *surf)
+{
+    if (!surf->announced || surf->role != XWM_SURFACE_ROLE_TOPLEVEL) return;
+    // Logical units → the viewer's: 1 with a viewport, else as for the
+    // window geometry (buffer pixels when the image isn't whole units).
+    int64_t mul = 1;
+    if (!surf->snapshot_vp) {
+        const int32_t scale = std::max(surf->snapshot_scale, 1);
+        const bool whole = surf->snapshot_width % scale == 0 && surf->snapshot_height % scale == 0;
+        mul              = whole ? 1 : scale;
+    }
+    auto c = [mul](int32_t v) { return (int32_t)std::min<int64_t>((int64_t)v * mul, 1 << 30); };
+    xwm_surface_size_limits       l{surf->id, c(surf->min_w), c(surf->min_h), c(surf->max_w),
+                              c(surf->max_h)};
+    const xwm_surface_size_limits none{surf->id, 0, 0, 0, 0};
+    const xwm_surface_size_limits had = surf->viewer_limits_valid ? surf->viewer_limits : none;
+    surf->viewer_limits_valid         = true;
+    surf->viewer_limits               = l;
+    if (memcmp(&l, &had, sizeof(l)) != 0) session_surface_size_limits(state, surf);
+}
+
 static void held_buffer_destroyed(wl_listener *l, void *)
 {
     xwm_surface_data *d = wl_container_of(l, d, held_buffer_destroy);
@@ -707,6 +728,9 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
     // Likewise its window geometry (which the viewer's real window takes
     // with the frame).
     if (d->state) surface_update_viewer_geometry(d->state, d);
+    // And its size limits, which take effect with this commit.
+    if (d->xdg_surface_res) xdg_shell_apply_size_limits(d->xdg_surface_res);
+    if (d->state) surface_update_viewer_size_limits(d->state, d);
 
     // Broadcast the new snapshot to all attached viewers.
     // Cursor surfaces are sent as XWM_MSG_CURSOR, not as regular frames.

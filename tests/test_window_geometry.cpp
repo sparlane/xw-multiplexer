@@ -1,6 +1,7 @@
 /*
- * test_window_geometry: a toplevel's window geometry reaches viewers as
- * SURFACE_GEOMETRY, in the coordinates of the image they show.
+ * test_window_geometry: a toplevel's window geometry and size limits reach
+ * viewers (SURFACE_GEOMETRY, SURFACE_SIZE_LIMITS), in the units of the
+ * image they show.
  *
  *  1. An app drawing its title bar in a sub-surface above its main surface
  *     (as foot does) sets a geometry with a negative y: a viewer at 19 gets
@@ -13,6 +14,12 @@
  *  5. A late viewer gets the current geometry after SURFACE_NEW, before
  *     its FRAME.
  *  6. A toplevel without a geometry sends none.
+ *  7. Size limits (set_min_size/set_max_size) reach a viewer at 20 before
+ *     the FRAME of the commit that applies them; a viewer at 18 gets none;
+ *     unchanged ones aren't resent; a late viewer gets them before its
+ *     FRAME; clearing them sends zeros.
+ *  8. A negative size, or a minimum above the maximum when committed, is
+ *     xdg_toplevel.invalid_size.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_geometry <viewer-socket-path>
  */
@@ -40,9 +47,11 @@ static bool map_with_geometry(App *a, Toplevel *t, int w, int h, int32_t scale, 
 // What a viewer got for surface `id` up to (and including) its next FRAME:
 // whether a SURFACE_GEOMETRY came before it, and the last one.
 struct Before {
-    bool                 frame = false;
-    bool                 geom  = false;
-    xwm_surface_geometry g{};
+    bool                    frame = false;
+    bool                    geom  = false;
+    xwm_surface_geometry    g{};
+    bool                    lim = false; // SURFACE_SIZE_LIMITS, the last in l
+    xwm_surface_size_limits l{};
 };
 static Before until_frame(Viewer *v, App *a, uint32_t id)
 {
@@ -54,6 +63,11 @@ static Before until_frame(Viewer *v, App *a, uint32_t id)
                 payload<xwm_surface_geometry>(m).surface_id == id) {
                 b.geom = true;
                 b.g    = payload<xwm_surface_geometry>(m);
+            }
+            if (m.type == XWM_MSG_SURFACE_SIZE_LIMITS &&
+                payload<xwm_surface_size_limits>(m).surface_id == id) {
+                b.lim = true;
+                b.l   = payload<xwm_surface_size_limits>(m);
             }
             if (m.type == XWM_MSG_FRAME && payload<xwm_frame>(m).surface_id == id) b.frame = true;
             return b.frame;
@@ -74,6 +88,19 @@ static uint32_t wait_new(Viewer *v, App *a)
             2000, &m))
         return 0;
     return payload<xwm_surface_new>(m).surface_id;
+}
+
+static bool lim_is(const xwm_surface_size_limits &l, int32_t mw, int32_t mh, int32_t xw, int32_t xh)
+{
+    return l.min_width == mw && l.min_height == mh && l.max_width == xw && l.max_height == xh;
+}
+
+// A new buffer for t (w x h), committed.
+static void redraw(App *a, Toplevel *t, int w, int h)
+{
+    wl_surface_attach(t->surf, make_buffer(a, w, h, 0xff778899), 0, 0);
+    wl_surface_damage(t->surf, 0, 0, w, h);
+    wl_surface_commit(t->surf);
 }
 
 static bool geom_is(const xwm_surface_geometry &g, int32_t x, int32_t y, int32_t w, int32_t h)
@@ -174,6 +201,74 @@ int main(int argc, char **argv)
     const uint32_t id3 = wait_new(&v, &a);
     b                  = until_frame(&v, &a, id3);
     CHECK(b.frame && !b.geom, "6: a toplevel without geometry got SURFACE_GEOMETRY");
+    CHECK(!b.lim, "6: a toplevel without size limits got SURFACE_SIZE_LIMITS");
+
+    // 7. Size limits on the first window, applied by the commit
+    xdg_toplevel_set_min_size(t.tl, 40, 30);
+    xdg_toplevel_set_max_size(t.tl, 400, 0);
+    redraw(&a, &t, 80, 60);
+    b = until_frame(&v, &a, id);
+    CHECK(b.frame && b.lim && lim_is(b.l, 40, 30, 400, 0),
+          "7: limits (%d) min %dx%d max %dx%d before the FRAME, want 40x30, 400x0", b.lim,
+          b.l.min_width, b.l.min_height, b.l.max_width, b.l.max_height);
+    b = until_frame(&old, &a, id);
+    CHECK(b.frame && !b.lim, "7: a viewer at 18 got SURFACE_SIZE_LIMITS");
+    redraw(&a, &t, 80, 60);
+    b = until_frame(&v, &a, id);
+    CHECK(b.frame && !b.lim, "7: unchanged limits sent again");
+    {
+        Viewer late2;
+        CHECK(viewer_connect(&late2, argv[1]), "7: late viewer connect");
+        bool                    got_new = false, got_lim = false, frame = false;
+        xwm_surface_size_limits l{};
+        viewer_wait(
+            &late2, &a,
+            [&](const Msg &m) {
+                if (m.type == XWM_MSG_SURFACE_NEW && payload<xwm_surface_new>(m).surface_id == id)
+                    got_new = true;
+                if (got_new && m.type == XWM_MSG_SURFACE_SIZE_LIMITS &&
+                    payload<xwm_surface_size_limits>(m).surface_id == id) {
+                    got_lim = true;
+                    l       = payload<xwm_surface_size_limits>(m);
+                }
+                if (got_new && m.type == XWM_MSG_FRAME && payload<xwm_frame>(m).surface_id == id)
+                    frame = true;
+                return frame;
+            },
+            2000);
+        CHECK(frame && got_lim && lim_is(l, 40, 30, 400, 0),
+              "7: late viewer: limits (%d) before its FRAME", got_lim);
+        viewer_close(&late2);
+    }
+    xdg_toplevel_set_min_size(t.tl, 0, 0);
+    xdg_toplevel_set_max_size(t.tl, 0, 0);
+    redraw(&a, &t, 80, 60);
+    b = until_frame(&v, &a, id);
+    CHECK(b.frame && b.lim && lim_is(b.l, 0, 0, 0, 0), "7: cleared limits not sent (%d)", b.lim);
+
+    // 8. Errors, each on its own connection
+    {
+        App      e;
+        Toplevel et;
+        CHECK(app_open(&e) && map_with_geometry(&e, &et, 32, 32, 1, false, 0, 0, 0, 0), "8: app");
+        xdg_toplevel_set_min_size(et.tl, -1, 10);
+        CHECK(app_protocol_error(&e, &xdg_toplevel_interface, XDG_TOPLEVEL_ERROR_INVALID_SIZE),
+              "8: a negative min size isn't invalid_size");
+        app_close(&e);
+    }
+    {
+        App      e;
+        Toplevel et;
+        CHECK(app_open(&e) && map_with_geometry(&e, &et, 32, 32, 1, false, 0, 0, 0, 0), "8: app");
+        xdg_toplevel_set_min_size(et.tl, 100, 10);
+        xdg_toplevel_set_max_size(et.tl, 50, 0);
+        wl_display_roundtrip(e.dpy);
+        CHECK(wl_display_get_error(e.dpy) == 0, "8: an uncommitted min > max is already an error");
+        wl_surface_commit(et.surf);
+        CHECK(app_protocol_error(&e, &xdg_toplevel_interface, XDG_TOPLEVEL_ERROR_INVALID_SIZE),
+              "8: a committed min > max isn't invalid_size");
+        app_close(&e);
+    }
 
     viewer_close(&v);
     viewer_close(&old);
