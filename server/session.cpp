@@ -530,7 +530,8 @@ static void send_surface_snapshot(viewer_conn *v, xwm_surface_data *surf)
     }
 
     // Window geometry, if the app set one
-    if (surf->viewer_geom_valid && v->version >= 19)
+    if (surf->viewer_geom_valid &&
+        v->version >= (surf->role == XWM_SURFACE_ROLE_TOPLEVEL ? 19u : 23u))
         viewer_send(v, XWM_MSG_SURFACE_GEOMETRY, &surf->viewer_geom, sizeof(surf->viewer_geom));
 
     // Size limits, if the app set any
@@ -1433,6 +1434,12 @@ void session_popup_moved(struct xwm_state *state, const xwm_surface_data *surf)
     viewers_broadcast(sess, build_msg(XWM_MSG_POPUP_POSITION, &msg, sizeof(msg)));
 }
 
+// Toplevels' window geometry goes to viewers from protocol 19, popups' from 23.
+static uint32_t session_geometry_version(const xwm_surface_data *surf)
+{
+    return surf->role == XWM_SURFACE_ROLE_TOPLEVEL ? 19 : 23;
+}
+
 void session_surface_geometry(struct xwm_state *state, const xwm_surface_data *surf)
 {
     auto *sess = state->session;
@@ -1440,7 +1447,7 @@ void session_surface_geometry(struct xwm_state *state, const xwm_surface_data *s
     auto buf = build_msg(XWM_MSG_SURFACE_GEOMETRY, &surf->viewer_geom, sizeof(surf->viewer_geom));
     for (size_t i = 0; i < sess->viewers.size(); ++i) {
         viewer_conn *v = sess->viewers[i];
-        if (viewer_live(v) && v->version >= 19) viewer_enqueue(v, buf);
+        if (viewer_live(v) && v->version >= session_geometry_version(surf)) viewer_enqueue(v, buf);
     }
 }
 

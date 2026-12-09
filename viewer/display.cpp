@@ -1126,6 +1126,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         impl->window_geometries[g.surface_id] = g;
         auto tl                               = impl->surfaces.find(g.surface_id);
         if (tl != impl->surfaces.end() && !tl->second->hidden) vs_apply_geometry(impl, tl->second);
+        auto pp = impl->popups.find(g.surface_id);
+        if (pp != impl->popups.end()) popup_apply_geometry(impl, pp->second);
         break;
     }
     case XWM_MSG_SURFACE_SIZE_LIMITS: {

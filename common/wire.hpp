@@ -48,7 +48,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
     XWM_MSG_SURFACE_STACK        = 0x42, // server→viewer: sub-surface stacking order (v15)
     XWM_MSG_SURFACE_VIEWPORT     = 0x43, // server→viewer: show part of a frame scaled (v16)
-    XWM_MSG_SURFACE_GEOMETRY     = 0x44, // server→viewer: a toplevel's window geometry (v19)
+    XWM_MSG_SURFACE_GEOMETRY     = 0x44, // server→viewer: a window's geometry (v19; popups v23)
     XWM_MSG_SURFACE_SIZE_LIMITS  = 0x45, // server→viewer: a toplevel's min/max size (v20)
     XWM_MSG_SURFACE_FULLSCREEN   = 0x46, // server→viewer: app asked for (un)fullscreen (v21)
     XWM_MSG_SURFACE_MINIMIZE     = 0x47, // server→viewer: app asked to be minimized (v21)
@@ -131,7 +131,8 @@ enum xwm_encoding : uint32_t {
 //      to the primary viewer's real window like SURFACE_MAXIMIZE)
 //  22: VIEWER_FEATURES / SURFACE_DECORATION (xdg-decoration: server-side
 //      decorations drawn by the viewer's real compositor)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 22;
+//  23: SURFACE_GEOMETRY for xdg_popups too (set on real popups)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 23;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -560,6 +561,11 @@ struct __attribute__((packed)) xwm_surface_viewport {
 // window by the app's geometry, not by everything drawn around it
 // (invisible resize borders, shadows).  Sent after SURFACE_NEW and when it
 // changes, before the FRAME it applies to; none while the app has set none.
+// From protocol 23 also for xdg_popups: a viewer showing one as a real popup
+// sets it there, so the real compositor places the popup's geometry (not the
+// bounding box of everything drawn) where the positioner says.  Real popup
+// positioners and answers are relative to the parent's real window
+// geometry: a viewer converts them from and to image coordinates with it.
 // ---------------------------------------------------------------------------
 struct __attribute__((packed)) xwm_surface_geometry {
     uint32_t surface_id;

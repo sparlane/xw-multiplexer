@@ -40,6 +40,11 @@
  *  8. With --real-popups, a grabbing popup is placed by the outer server
  *     (as xw-view's real compositor) and configured in the app at the
  *     position the outer viewer shows it; a click outside dismisses it.
+ *     On a window with its title bar above it (geometry y = -10), a popup
+ *     whose own geometry reaches 2 px outside its buffer is shown outside
+ *     where the app was told it is: xw-view gives the outer server the
+ *     anchor and gets the answer relative to its window's real geometry,
+ *     and sets the popup's geometry on its real popup.
  *  9. xw-view exits 0 on SIGTERM.
  *
  * Usage: WAYLAND_DISPLAY=<inner> test_nested <inner-viewer-socket>
@@ -1154,6 +1159,68 @@ int main(int argc, char **argv)
         click(win, 60, 44); // outside the popup
         CHECK(pump_until([&] { return pop.done; }, 3000),
               "a click outside didn't dismiss the popup");
+
+        // A popup on a window with a title bar above it
+        const char *title = "nested-popup-geometry";
+        Toplevel    g;
+        CHECK(map_toplevel(&app, &g, 64, 48, title), "geometry toplevel");
+        wl_surface    *bar  = wl_compositor_create_surface(app.comp);
+        wl_subsurface *sbar = wl_subcompositor_get_subsurface(app.sub, bar, g.surf);
+        wl_subsurface_set_position(sbar, 0, -10);
+        wl_surface_attach(bar, make_buffer(&app, 64, 10, 0xff202020), 0, 0);
+        wl_surface_commit(bar);
+        xdg_surface_set_window_geometry(g.xs, 0, -10, 64, 58);
+        wl_surface_attach(g.surf, make_buffer(&app, 64, 48, 0xff808080), 0, 0);
+        wl_surface_damage(g.surf, 0, 0, 64, 48);
+        wl_surface_commit(g.surf);
+        uint32_t gw = 0;
+        CHECK(pump_until(
+                  [&] {
+                      gw = window_id(title);
+                      return gw && out.geometries.count(gw) && out.geometries[gw].y == -10;
+                  },
+                  5000),
+              "the title-bar window didn't reach the outer viewer with its geometry");
+        Popup           gp;
+        xdg_positioner *gpos = xdg_wm_base_create_positioner(app.wm);
+        xdg_positioner_set_size(gpos, 34, 24);
+        xdg_positioner_set_anchor_rect(gpos, 5, 5, 1, 1);
+        xdg_positioner_set_anchor(gpos, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);
+        xdg_positioner_set_gravity(gpos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        gp.surf = wl_compositor_create_surface(app.comp);
+        gp.xs   = xdg_wm_base_get_xdg_surface(app.wm, gp.surf);
+        xdg_surface_add_listener(gp.xs, &pxs_listener, &gp);
+        gp.pp = xdg_surface_get_popup(gp.xs, g.xs, gpos);
+        xdg_popup_add_listener(gp.pp, &pp_listener, &gp);
+        xdg_positioner_destroy(gpos);
+        xdg_surface_set_window_geometry(gp.xs, -2, -2, 34, 24);
+        wl_surface_commit(gp.surf);
+        CHECK(pump_until([&] { return gp.configured || gp.done; }, 3000),
+              "the title-bar window's popup wasn't configured");
+        CHECK(gp.x == 6 && gp.y == 6, "title-bar window's popup configured at %d,%d, want 6,6",
+              gp.x, gp.y);
+        wl_surface_attach(gp.surf, make_buffer(&app, 30, 20, 0xff0000ff), 0, 0);
+        wl_surface_commit(gp.surf);
+        // Its surface is 2,2 inside its geometry, which is 6,6 from the
+        // window's geometry, which starts 10 above the image: 8,-2
+        uint32_t gpid = 0;
+        CHECK(pump_until(
+                  [&] {
+                      for (const auto &[id, sn] : out.surfaces)
+                          if (sn.parent_id == gw && sn.role == XWM_SURFACE_ROLE_POPUP) gpid = id;
+                      return gpid && out.fbs.count(gpid) && out.fbs[gpid].width == 30;
+                  },
+                  3000),
+              "the title-bar window's popup didn't reach the outer viewer");
+        if (gpid) {
+            const auto &sn = out.surfaces[gpid];
+            CHECK(sn.popup_x == 8 && sn.popup_y == -2,
+                  "outside, the title-bar window's popup is at %d,%d, want 8,-2", sn.popup_x,
+                  sn.popup_y);
+        }
+        xdg_popup_destroy(gp.pp);
+        xdg_surface_destroy(gp.xs);
+        wl_surface_destroy(gp.surf);
     }
     CHECK(stop_viewer(viewer), "xw-view (--real-popups) didn't exit 0 on SIGTERM");
 
