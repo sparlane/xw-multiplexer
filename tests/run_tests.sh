@@ -117,6 +117,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_fractional_scale "$vsock"
 check test_fractional_scale $?
 WAYLAND_DISPLAY=$sock ./tests/test_window_geometry "$vsock"
 check test_window_geometry $?
+WAYLAND_DISPLAY=$sock ./tests/test_window_state "$vsock"
+check test_window_state $?
 # xw-view end to end: it views this session, inside a second ("outer")
 # server playing the real compositor, whose viewer is the test.
 osock=xwm-$label-outer-$$
