@@ -12,6 +12,8 @@
  *  3. With no viewer, the server configures the app itself: maximized at
  *     the output's size, keeping its other states; unmaximized at 0x0
  *     (the app picks its size).
+ *  4. An xdg_toplevel of version 5 or later gets wm_capabilities, before
+ *     its first configure: maximize only (what works through the viewer).
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_state <viewer-socket-path>
  */
@@ -20,6 +22,8 @@
 
 // What the app's xdg_toplevel was last configured with.
 struct TlState {
+    bool                  caps_before_configure = false;
+    std::vector<uint32_t> caps;
     int                   configures = 0;
     int32_t               w = -1, h = -1;
     std::vector<uint32_t> states;
@@ -34,9 +38,16 @@ static void tl_configure(void *data, xdg_toplevel *, int32_t w, int32_t h, wl_ar
     const auto *p = (const uint32_t *)states->data;
     for (size_t i = 0; i < states->size / sizeof(uint32_t); ++i) s->states.push_back(p[i]);
 }
-static void                        tl_close(void *, xdg_toplevel *) {}
-static void                        tl_bounds(void *, xdg_toplevel *, int32_t, int32_t) {}
-static void                        tl_caps(void *, xdg_toplevel *, wl_array *) {}
+static void tl_close(void *, xdg_toplevel *) {}
+static void tl_bounds(void *, xdg_toplevel *, int32_t, int32_t) {}
+static void tl_caps(void *data, xdg_toplevel *, wl_array *caps)
+{
+    auto *s                  = (TlState *)data;
+    s->caps_before_configure = s->configures == 0;
+    s->caps.clear();
+    const auto *p = (const uint32_t *)caps->data;
+    for (size_t i = 0; i < caps->size / sizeof(uint32_t); ++i) s->caps.push_back(p[i]);
+}
 static const xdg_toplevel_listener tl_listener = {tl_configure, tl_close, tl_bounds, tl_caps};
 
 static bool has(const TlState &s, uint32_t st)
@@ -135,6 +146,10 @@ int main(int argc, char **argv)
         Toplevel t;
         TlState  s;
         CHECK(make_toplevel(&a, &t, &s), "3: toplevel");
+        CHECK(s.caps_before_configure &&
+                  s.caps == std::vector<uint32_t>{XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE},
+              "4: wm_capabilities (%zu, before configure %d), want maximize only", s.caps.size(),
+              s.caps_before_configure);
         draw(&a, &t, 64, 48);
         pump(&a, nullptr, 50);
         const int n = s.configures;
