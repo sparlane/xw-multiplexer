@@ -1,3 +1,21 @@
+xw-multiplexer (0.2.0) unstable; urgency=medium
+
+  * Offer selections only to the keyboard-focused client.
+  * Don't reconfigure a toplevel on move or resize requests.
+  * Send toplevels every state the real compositor configured.
+  * Pass toplevels' window geometry and size limits to the viewer's real
+    window; apply xdg_surface.set_window_geometry on the next commit.
+  * Leave maximize configures to the real compositor; pass fullscreen and
+    minimize requests to the viewer's real window.
+  * Send xdg_toplevel.wm_capabilities.
+  * Offer xdg-decoration: server-side decorations from the real compositor.
+  * Place real popups by their parent's and their own window geometry.
+  * Pass set_parent and show_window_menu to the viewer's real windows.
+  * Re-place reactive popups when their parent popup moves; pass the
+    positioner's parent size and configure.
+
+ -- Scott Parlane <scott@parlanenz.com>  Thu, 10 Dec 2026 21:17:38 +1300
+
 xw-multiplexer (0.1.0) unstable; urgency=medium
 
   * Initial Debian packaging.
