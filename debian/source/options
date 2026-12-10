@@ -1,0 +1,10 @@
+# docker-debuild leaves its output in the source tree: keep earlier builds'
+# packages (and mk-build-deps' leftovers) out of the native source tarball.
+tar-ignore
+tar-ignore = "*.deb"
+tar-ignore = "*.ddeb"
+tar-ignore = "*.dsc"
+tar-ignore = "*.tar.xz"
+tar-ignore = "*.changes"
+tar-ignore = "*.buildinfo"
+tar-ignore = "*.build"
