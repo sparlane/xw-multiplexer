@@ -39,6 +39,9 @@ The first viewer is primary. Typing, clicking, scrolling or moving the pointer i
 a window can transfer control. The session follows the primary viewer's screen size,
 scale and keyboard layout, and shares the clipboard and primary selection with it.
 
+Read [How it works](HOW_IT_WORKS.md) for a walkthrough of app launches, reconnection
+and remote viewing over SSH.
+
 ## Viewer options
 
 | Option | Effect |
