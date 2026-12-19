@@ -105,6 +105,9 @@ struct viewer_conn {
 
     std::map<uint32_t, viewer_surface> surfaces; // by surface id
 
+    // Modifier reports can precede the first key press that claims primary.
+    uint32_t mods_depressed = 0, mods_latched = 0, mods_locked = 0, mods_group = 0;
+
     // Where this viewer's pointer is (from its enter/motion/leave, tracked
     // even while it isn't primary), so a click that claims primary can
     // first enter the surface at the right spot: buttons carry no position.

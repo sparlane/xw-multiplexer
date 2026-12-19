@@ -31,6 +31,7 @@
 #include "harness.hpp"
 #include "../primary-selection-unstable-v1-client.h"
 
+#include <linux/input-event-codes.h>
 #include <string>
 
 static zwp_primary_selection_device_manager_v1 *pmgr = nullptr;
@@ -382,7 +383,8 @@ int main(int argc, char **argv)
         // Keyboard input claims primary: apps are offered its selections,
         // and it has reported none
         xwm_input_key k{};
-        k.key = XWM_KEY_MODIFIERS_ONLY;
+        k.key   = KEY_A;
+        k.state = WL_KEYBOARD_KEY_STATE_PRESSED;
         viewer_send(&old, XWM_MSG_INPUT_KEY, &k, sizeof(k));
         settle(&a);
         CHECK(!d1.offer, "step 7: the old primary's selection still offered");
@@ -411,6 +413,8 @@ int main(int argc, char **argv)
         }
         zwp_primary_selection_source_v1_destroy(src3);
         // Give primary back to v: its selection (step 3) is offered again
+        viewer_send(&v, XWM_MSG_INPUT_KEY, &k, sizeof(k));
+        k.state = WL_KEYBOARD_KEY_STATE_RELEASED;
         viewer_send(&v, XWM_MSG_INPUT_KEY, &k, sizeof(k));
         settle(&a);
         CHECK(d1.offer && d1.mimes.size() == 2, "step 7: v's selection not offered again (%zu)",

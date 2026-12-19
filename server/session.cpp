@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <time.h>
 #include <limits.h>
+#include <linux/input-event-codes.h>
 #include <stdint.h>
 
 #include <vector>
@@ -131,6 +132,17 @@ static void apply_primary_env(xwm_session *sess)
     }
 }
 
+// Restore the incoming viewer's modifiers under its own keymap. For a
+// keyboard takeover, send them with the target's enter before the first key.
+static void restore_modifiers(viewer_conn *v, uint32_t surface_id = 0)
+{
+    xwm_state *state = v->sess->state;
+    if (state->mods_depressed != v->mods_depressed || state->mods_latched != v->mods_latched ||
+        state->mods_locked != v->mods_locked || state->mods_group != v->mods_group)
+        seat_send_modifiers(state, surface_id, v->mods_depressed, v->mods_latched, v->mods_locked,
+                            v->mods_group);
+}
+
 static long monotonic_ms()
 {
     struct timespec ts;
@@ -233,6 +245,7 @@ void viewer_disconnect(viewer_conn *v)
                 other->is_primary = true;
                 XWM_LOG_INFO << "session: promoted fd=" << other->fd << " to primary\n";
                 apply_primary_env(sess);
+                restore_modifiers(other);
                 xdg_shell_primary_changed(sess->state);
                 break;
             }
@@ -700,9 +713,9 @@ template <typename T> static bool read_payload(const uint8_t *data, size_t size,
     return true;
 }
 
-// Whichever viewer sends input becomes the primary (last-active-wins).
-// This lets any attached viewer interact; only one viewer is primary at a time.
-static void claim_primary(viewer_conn *v)
+// Only activity that signals intent (a key press, pointer enter, click or scroll)
+// takes control. Releases and focus cleanup can arrive after a handoff.
+static void claim_primary(viewer_conn *v, uint32_t keyboard_surface = 0)
 {
     if (v->is_primary) return;
     xwm_session *sess = v->sess;
@@ -711,6 +724,7 @@ static void claim_primary(viewer_conn *v)
     v->is_primary = true;
     seat_release_all(sess->state);
     apply_primary_env(sess);
+    restore_modifiers(v, keyboard_surface);
     xdg_shell_primary_changed(sess->state);
 }
 
@@ -736,6 +750,7 @@ static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
     if (!primary_viewer(sess)) {
         v->is_primary = true;
         apply_primary_selections(sess);
+        restore_modifiers(v);
     }
     compositor_viewer_attached(sess->state);
 
@@ -810,17 +825,30 @@ static void on_viewer_keymap(viewer_conn *v, const uint8_t *data, size_t size)
 
 static void on_input_key(viewer_conn *v, const uint8_t *data, size_t size)
 {
-    claim_primary(v);
     xwm_input_key k;
     if (!read_payload(data, size, &k)) return;
     xwm_state *state = v->sess->state;
-    // A key event carries no modifier state (the viewer sends modifier
-    // changes separately), so don't forward its zeroed mods fields.
-    if (k.key == XWM_KEY_MODIFIERS_ONLY)
-        seat_send_modifiers(state, k.surface_id, k.mods_depressed, k.mods_latched, k.mods_locked,
-                            k.group);
-    else
-        seat_send_key(state, k.surface_id, k.time_ms, k.key, k.state);
+    if (k.surface_id && !compositor_surface(state, k.surface_id)) return;
+
+    // A keyboard leave sends releases followed by a modifier reset. Remember
+    // the reset even when another viewer has already taken over.
+    if (k.key == XWM_KEY_MODIFIERS_ONLY) {
+        v->mods_depressed = k.mods_depressed;
+        v->mods_latched   = k.mods_latched;
+        v->mods_locked    = k.mods_locked;
+        v->mods_group     = k.group;
+        if (v->is_primary)
+            seat_send_modifiers(state, k.surface_id, k.mods_depressed, k.mods_latched,
+                                k.mods_locked, k.group);
+        return;
+    }
+
+    if (k.key == KEY_RESERVED || k.key > KEY_MAX) return;
+    if (k.state == WL_KEYBOARD_KEY_STATE_PRESSED)
+        claim_primary(v, k.surface_id);
+    else if (k.state != WL_KEYBOARD_KEY_STATE_RELEASED || !v->is_primary)
+        return;
+    seat_send_key(state, k.surface_id, k.time_ms, k.key, k.state);
 }
 
 // Pointer coordinates from a viewer are in its image of the surface (the
