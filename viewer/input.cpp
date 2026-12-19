@@ -220,8 +220,7 @@ static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t d
                           uint32_t latched, uint32_t locked, uint32_t group)
 {
     auto *in = (InputState *)data;
-    // Piggyback modifier state by sending a key event with key=0
-    // A real implementation would batch this; for now it works
+    // Report modifiers separately so an already-held Shift applies to the first key.
     xwm_input_key msg{};
     msg.surface_id     = in->focused_surface_id;
     msg.key            = XWM_KEY_MODIFIERS_ONLY;

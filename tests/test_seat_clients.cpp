@@ -29,7 +29,8 @@
  *     to the viewer.  wl_data_device.set_selection from A (no keyboard
  *     focus, bogus serial) is refused (cancelled); from B it is offered.
  * 15. A second viewer taking over (primary) releases keys held through the
- *     first viewer before its own key arrives.
+ *     first viewer before its own key arrives. Late leave events cannot
+ *     reclaim focus, but a shifted key press can.
  * 18. Primary disconnect releases held input with and without a successor.
  *  7. (last) A destroys its focused surface: focus is dropped (no crash, no
  *     events for the dead surface); a key for B then focuses B.
@@ -597,6 +598,39 @@ int main(int argc, char **argv)
         CHECK(q_release >= 0 && w_press > q_release,
               "step 15: held KEY_Q not released before the new primary's key");
     }
+    // Viewer 1's late keyboard leave sends releases and a modifier reset.
+    a.clear(), b.clear();
+    key(a.surface_id, KEY_Q, 0);
+    mods(0, a.surface_id);
+    settle(100);
+    CHECK(total(b, "leave") == 0 && total(b, "key") == 0 && total(b, "mods") == 0 &&
+              total(a, "enter") == 0,
+          "step 15: stale keyboard leave interrupted viewer 2");
+
+    // Viewer 1 returns with Shift already down. Only the press takes control.
+    mods(1, a.surface_id);
+    settle(100);
+    CHECK(total(a, "enter") == 0 && total(b, "key") == 0 && total(b, "mods") == 0,
+          "step 15: Shift alone reclaimed primary");
+    key(a.surface_id, KEY_R, 1);
+    CHECK(wait_for([&] { return total(a, "key") >= 2 && total(b, "leave") >= 2; }),
+          "step 15: viewer 1 did not reclaim focus");
+    for (auto *kbd : b.kbds) {
+        auto &e = kbd->evs;
+        CHECK(kbd->count("key") == 1 && e[0].what == "key" && e[0].a == KEY_W && e[0].b == 0,
+              "step 15: expected one W release before focus moved");
+    }
+    for (auto *kbd : a.kbds) {
+        auto &e = kbd->evs;
+        CHECK(e.size() >= 3 && e[0].what == "enter" && e[0].keys.empty() && e[1].what == "mods" &&
+                  e[1].a == 1 && e[2].what == "key" && e[2].a == KEY_R && e[2].b == 1,
+              "step 15: first key after takeover was not Shift+R");
+    }
+    key(a.surface_id, KEY_R, 0);
+    mods(0, a.surface_id);
+    CHECK(wait_for([&] { return total(a, "mods") >= 4; }), "step 15: Shift not cleared");
+    key(b.surface_id, KEY_W, 0, v2); // stale release
+    key(b.surface_id, KEY_W, 1, v2); // restore viewer 2 for step 16
     key(b.surface_id, KEY_W, 0, v2);
     settle(100);
 

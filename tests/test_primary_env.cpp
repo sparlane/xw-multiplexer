@@ -477,7 +477,8 @@ int main(int argc, char **argv)
 
     // ---- 7. B takes over: its output and keymap apply
     km_before = keymaps;
-    send_key(b, KEY_B, 1); // input claims primary
+    keys.clear();
+    send_key(b, KEY_W, 1); // input claims primary
     CHECK(wait_for([&] { return outputs_seen[out1].width == 800; }),
           "step 7: new primary's output not applied (%d)", outputs_seen[out1].width);
     CHECK(outputs_seen[out1].height == 600 && outputs_seen[out1].scale == 1,
@@ -489,13 +490,36 @@ int main(int argc, char **argv)
     CHECK(wait_for([] { return rep_rate == 10 && rep_delay == 500; }), "step 7: repeat %d/%d",
           rep_rate, rep_delay);
 
-    // ---- 8. B leaves: A is promoted, its settings return
+    // Neither a late keyboard leave nor a malformed press can take back
+    // the output, keymap or held W from B.
     km_before = keymaps;
+    send_key(a, KEY_A, 0);
+    send_key(a, XWM_KEY_MODIFIERS_ONLY, 0);
+    xwm_input_key bad{};
+    xwm_send(a.fd, XWM_MSG_INPUT_KEY, &bad, sizeof(bad) - 1);
+    send_key(a, KEY_A, 99);
+    send_key(a, KEY_MAX + 1, 1);
+    bad.key        = KEY_A;
+    bad.state      = WL_KEYBOARD_KEY_STATE_PRESSED;
+    bad.surface_id = 999999;
+    xwm_send(a.fd, XWM_MSG_INPUT_KEY, &bad, sizeof(bad));
+    settle(150);
+    CHECK(keys.size() == 1 && keys[0].key == KEY_W && keys[0].state == 1,
+          "step 7: stale input interrupted W");
+    CHECK(outputs_seen[out1].width == 800 && keymaps == km_before &&
+              app_keysym(KEY_Q) == XKB_KEY_a && rep_rate == 10,
+          "step 7: stale input changed B's environment");
+
+    // ---- 8. B leaves: A is promoted, its settings return
+    mods.clear();
     close(b.fd);
     CHECK(wait_for([&] { return outputs_seen[out1].width == 2560; }),
           "step 8: promoted viewer's output not re-applied");
     CHECK(wait_for([&] { return keymaps > km_before; }) && app_keysym(KEY_Y) == XKB_KEY_z,
           "step 8: promoted viewer's keymap not re-applied");
+
+    for (const auto &m : mods)
+        CHECK(m.depressed == 0, "step 8: promotion restored Shift after A's reset");
 
     // ---- 9. scale-2 buffer with a window-geometry crop
     viewer_drain(a);
