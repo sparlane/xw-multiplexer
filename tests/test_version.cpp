@@ -134,7 +134,8 @@ int main(int argc, char **argv)
     // 4. An unknown message, then one the server answers.
     uint8_t junk[12] = {1, 2, 3};
     viewer_send(&new_v, 0x7fff, junk, sizeof(junk));
-    xwm_sel_req req{};
+    xwm_sel_request req{};
+    req.request_id = 1;
     snprintf(req.mime, sizeof(req.mime), "text/plain");
     viewer_send(&new_v, XWM_MSG_SEL_REQ, &req, sizeof(req));
     CHECK(viewer_wait_type(&new_v, &a, XWM_MSG_SEL_DATA, 2000),

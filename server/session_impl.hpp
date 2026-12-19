@@ -2,6 +2,7 @@
 // Internal to the session module (session*.cpp): viewer connections, their
 // outbound queues and the FRAME pipeline.  Not for other server modules.
 #include "../common/wire.hpp"
+#include "../common/clipboard_requests.hpp"
 #include "../common/frame_codec.hpp"
 #include <wayland-server.h>
 #include <pixman.h>
@@ -122,6 +123,9 @@ struct viewer_conn {
     bool              has_keymap = false;
     std::string       keymap;       // normalised (compiled and re-serialised)
     uint32_t          features = 0; // VIEWER_FEATURES (xwm_viewer_feature bits)
+    ClipboardRequests fetches;
+    wl_event_source  *fetch_timer = nullptr;
+
     // Its real compositor's clipboard and primary selection (SEL_INCOMING /
     // PSEL_INCOMING; indexed by xwm_sel_kind; empty: none)
     std::vector<std::string> sel_mimes[2];
@@ -235,15 +239,13 @@ void frame_worker_start(xwm_session *sess);
 void frame_worker_stop(xwm_session *sess);
 
 // --- session_clipboard.cpp: app clipboard / DnD data to viewers ---
-// Ask the app's data source for `mime` and send it to viewer_id when done.
-// The viewer always gets one answer: empty with no source (null), when the
-// read can't start, or when the data exceeds XWM_MAX_SEL_DATA_BYTES.
+// Each request gets one reply, empty on refusal, cancellation or timeout.
 enum xwm_source_kind : uint8_t {
     XWM_SOURCE_SELECTION, // wl_data_source of the clipboard: answered with SEL_DATA
     XWM_SOURCE_PRIMARY,   // zwp_primary_selection_source_v1: PSEL_DATA
     XWM_SOURCE_DND,       // wl_data_source of a drag: DND_DATA
 };
-void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
-                       uint64_t viewer_id, xwm_source_kind kind);
-// Cancel outstanding reads (session teardown).
-void session_clipboard_destroy(xwm_session *sess);
+void begin_source_read(viewer_conn *v, xwm_source_kind kind, const xwm_sel_request &req);
+void cancel_source_reads(viewer_conn *v, xwm_source_kind kind);
+void cancel_viewer_transfers(viewer_conn *v);
+void receive_fetch(viewer_conn *v, xwm_sel_kind kind, const uint8_t *data, size_t size);

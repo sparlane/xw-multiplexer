@@ -5,6 +5,7 @@
 #include "picker.hpp"
 #include "../common/wire.hpp"
 #include "../xdg-shell-client.h"
+#include "../primary-selection-unstable-v1-client.h"
 
 #include <wayland-client.h>
 #include <glib-unix.h>
@@ -42,71 +43,121 @@ std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len)
     return mimes;
 }
 
-// GLib callback: reads data from a pipe opened on an incoming offer and sends
-// SEL_FETCHED back to the server.
+// The real compositor supplies a pipe for each SEL_FETCH or PSEL_FETCH.
+// Keep both GLib watches and the request ID until one terminal reply.
 struct PendingFetch {
     ViewerDisplayImpl   *impl;
-    xwm_msg_type         reply; // SEL_FETCHED or PSEL_FETCHED
-    std::string          mime;
+    xwm_msg_type         reply;
+    xwm_sel_request      req;
     std::vector<uint8_t> data;
-    int                  read_fd = -1;
+    int                  fd;
+    guint                watch = 0, timer = 0;
+    unsigned             queued = 0;
 };
 
-static gboolean on_fetch_pipe_readable(gint, GIOCondition cond, gpointer user_data)
+static void send_fetched(ViewerDisplayImpl *impl, xwm_msg_type reply, const xwm_sel_request &req,
+                         const std::vector<uint8_t> &bytes)
 {
-    auto *pf = (PendingFetch *)user_data;
+    if (!impl->conn) return;
+    xwm_sel_reply hdr{};
+    memcpy(hdr.mime, req.mime, sizeof(hdr.mime));
+    hdr.request_id              = req.request_id;
+    hdr.nbytes                  = (uint32_t)bytes.size();
+    size_t               prefix = xwm_reply_size(impl->protocol_version);
+    std::vector<uint8_t> payload(prefix + bytes.size());
+    memcpy(payload.data(), &hdr, prefix);
+    if (!bytes.empty()) memcpy(payload.data() + prefix, bytes.data(), bytes.size());
+    xwm_send(impl->conn->fd(), reply, payload.data(), (uint32_t)payload.size());
+}
 
-    bool too_big = false;
-    if (cond & G_IO_IN) {
-        uint8_t buf[4096];
-        ssize_t n;
-        while ((n = read(pf->read_fd, buf, sizeof(buf))) > 0) {
-            // The server takes at most XWM_MAX_SEL_DATA_BYTES (more would
-            // get this viewer disconnected): send nothing instead.
-            if (pf->data.size() + (size_t)n > XWM_MAX_SEL_DATA_BYTES) {
-                too_big = true;
-                break;
-            }
-            pf->data.insert(pf->data.end(), buf, buf + (size_t)n);
-        }
-        if (!too_big && !(cond & G_IO_HUP) && (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
-            return G_SOURCE_CONTINUE; // not done yet
+static void start_fetch(ViewerDisplayImpl *impl, xwm_msg_type reply, const xwm_sel_request &req,
+                        unsigned queued);
+
+static void finish_fetch(PendingFetch *pf, bool success)
+{
+    auto *impl  = pf->impl;
+    auto &reads = impl->fetches;
+    reads.erase(std::find(reads.begin(), reads.end(), pf));
+    if (pf->watch) g_source_remove(pf->watch);
+    if (pf->timer) g_source_remove(pf->timer);
+    close(pf->fd);
+    if (!success) pf->data.clear();
+    send_fetched(impl, pf->reply, pf->req, pf->data);
+    if (pf->queued) {
+        if (success)
+            start_fetch(impl, pf->reply, pf->req, pf->queued - 1);
+        else
+            for (unsigned i = 0; i < pf->queued; ++i) send_fetched(impl, pf->reply, pf->req, {});
     }
-    if (too_big) {
-        fprintf(stderr, "xw-view: clipboard data for '%s' exceeds %u bytes, not sent\n",
-                pf->mime.c_str(), XWM_MAX_SEL_DATA_BYTES);
-        std::vector<uint8_t>().swap(pf->data);
-    }
-
-    // EOF / HUP: send SEL_FETCHED to server
-    close(pf->read_fd);
-    pf->read_fd = -1;
-
-    if (pf->impl->conn) {
-        xwm_sel_data_hdr hdr{};
-        strncpy(hdr.mime, pf->mime.c_str(), sizeof(hdr.mime) - 1);
-        hdr.nbytes = (uint32_t)pf->data.size();
-        std::vector<uint8_t> payload(sizeof(hdr) + pf->data.size());
-        memcpy(payload.data(), &hdr, sizeof(hdr));
-        if (!pf->data.empty())
-            memcpy(payload.data() + sizeof(hdr), pf->data.data(), pf->data.size());
-        xwm_send(pf->impl->conn->fd(), pf->reply, payload.data(), (uint32_t)payload.size());
-    }
-
     delete pf;
+}
+
+static gboolean on_fetch_pipe_readable(int fd, GIOCondition cond, gpointer data)
+{
+    auto *pf = static_cast<PendingFetch *>(data);
+    bool  ok = !(unsigned(cond) & (unsigned(G_IO_ERR) | unsigned(G_IO_NVAL)));
+    if (ok && !xwm_source_done(fd, pf->data, pf->impl->protocol_version)) return G_SOURCE_CONTINUE;
+    pf->watch = 0;
+    finish_fetch(pf, ok);
     return G_SOURCE_REMOVE;
 }
 
-void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd,
-                      xwm_msg_type reply)
+static gboolean on_fetch_timeout(gpointer data)
 {
-    auto *pf    = new PendingFetch{};
-    pf->impl    = impl;
-    pf->reply   = reply;
-    pf->mime    = mime;
-    pf->read_fd = read_fd;
-    g_unix_fd_add(read_fd, (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_ERR), on_fetch_pipe_readable,
-                  pf);
+    auto *pf  = static_cast<PendingFetch *>(data);
+    pf->timer = 0;
+    finish_fetch(pf, false);
+    return G_SOURCE_REMOVE;
+}
+
+static void start_fetch(ViewerDisplayImpl *impl, xwm_msg_type reply, const xwm_sel_request &req,
+                        unsigned queued)
+{
+    const bool primary = reply == XWM_MSG_PSEL_FETCHED;
+    int        fds[2];
+    if ((primary ? !impl->psel_offer : !impl->incoming_offer) || impl->fetches.size() >= 16 ||
+        pipe2(fds, O_CLOEXEC) < 0) {
+        for (unsigned i = 0; i <= queued; ++i) send_fetched(impl, reply, req, {});
+        return;
+    }
+    auto *pf   = new PendingFetch{impl, reply, req, {}, fds[0]};
+    pf->queued = queued;
+    impl->fetches.push_back(pf);
+    pf->watch = g_unix_fd_add(pf->fd, G_IO_IN, on_fetch_pipe_readable, pf);
+    pf->timer = g_timeout_add(XWM_SOURCE_TIMEOUT_MS, on_fetch_timeout, pf);
+    if (!pf->watch || !pf->timer || fcntl(pf->fd, F_SETFL, O_NONBLOCK) < 0) {
+        close(fds[1]);
+        finish_fetch(pf, false);
+        return;
+    }
+    if (primary)
+        zwp_primary_selection_offer_v1_receive(impl->psel_offer, req.mime, fds[1]);
+    else
+        wl_data_offer_receive(impl->incoming_offer, req.mime, fds[1]);
+    close(fds[1]);
+    wl_display_flush(impl->display);
+}
+
+void handle_fetch(ViewerDisplayImpl *impl, xwm_msg_type reply, const std::vector<uint8_t> &payload)
+{
+    xwm_sel_request req{};
+    if (!xwm_read_request(impl->protocol_version, payload.data(), payload.size(), req)) return;
+    if (!req.request_id) {
+        for (auto *pf : impl->fetches) {
+            if (pf->reply == reply && !strcmp(pf->req.mime, req.mime)) {
+                if (++pf->queued >= 64) finish_fetch(pf, false);
+                return;
+            }
+        }
+    }
+    start_fetch(impl, reply, req, 0);
+}
+
+void cancel_fetches(ViewerDisplayImpl *impl, xwm_msg_type reply)
+{
+    auto &reads = impl->fetches;
+    for (size_t i = reads.size(); i > 0; --i)
+        if (reads[i - 1]->reply == reply) finish_fetch(reads[i - 1], false);
 }
 
 // Create our data source on the real compositor and set_selection.

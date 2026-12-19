@@ -112,9 +112,8 @@ void session_send_sel_offer(struct xwm_state *state, xwm_sel_kind kind, const ui
 // Tell the primary viewer the app's selection is gone (SEL_CLEAR / PSEL_CLEAR).
 void session_send_sel_clear(struct xwm_state *state, xwm_sel_kind kind);
 
-// Ask the primary viewer to fetch data from the real compositor's selection (XWM_MSG_SEL_FETCH).
-// Returns the id of the viewer asked, or 0 if there is no primary viewer.
-uint64_t session_send_sel_fetch(struct xwm_state *state, xwm_sel_kind kind, const char *mime);
+// Ask the primary viewer for the selection. Takes ownership of the app's pipe.
+void session_send_sel_fetch(struct xwm_state *state, xwm_sel_kind kind, const char *mime, int fd);
 
 // --- Drag-and-drop ---
 

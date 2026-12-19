@@ -3,6 +3,7 @@
 #include "wire.hpp"
 #include <chrono>
 #include <list>
+#include <vector>
 
 // The responder has 10 seconds to read its source. Allow extra time for
 // transport before the requester gives up and closes the destination.
@@ -141,3 +142,21 @@ class ClipboardRequests
         }
     }
 };
+
+// Both event loops read nonblocking source pipes. Never return partial data
+// after an error or a transfer that exceeded the negotiated message limit.
+inline bool xwm_source_done(int fd, std::vector<uint8_t> &bytes, uint32_t version)
+{
+    uint8_t buf[16384];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n == 0) return true;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+        if (n < 0 || bytes.size() + (size_t)n > xwm_sel_limit(version)) {
+            bytes.clear();
+            return true;
+        }
+        bytes.insert(bytes.end(), buf, buf + n);
+    }
+}

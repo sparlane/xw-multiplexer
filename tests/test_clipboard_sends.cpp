@@ -182,7 +182,7 @@ static void check_matching(xwm_msg_type request, xwm_msg_type reply)
         sends.deliver(reply, bytes);
         sends.deliver(reply, bytes); // a duplicate must never consume another request
         g_main_context_iteration(nullptr, true);
-        char c;
+        uint8_t c;
         g_assert_cmpint(read(pipes[i][0], &c, 1), ==, 1);
         g_assert_cmpint(c, ==, 'a' + i);
         close(pipes[i][0]);

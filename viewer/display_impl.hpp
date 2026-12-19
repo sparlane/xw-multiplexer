@@ -243,8 +243,9 @@ struct ViewerDisplayImpl {
     // The real compositor's current selection offer (for incoming clipboard)
     struct wl_data_offer *incoming_offer = nullptr;
     // MIME types from the real compositor's current selection
-    std::vector<std::string> incoming_offer_mimes;
-    ClipboardSends           sends;
+    std::vector<std::string>           incoming_offer_mimes;
+    ClipboardSends                     sends;
+    std::vector<struct PendingFetch *> fetches;
     // Primary selection (display_primary.cpp): the same, with PSEL_*
     struct zwp_primary_selection_device_manager_v1 *psel_manager = nullptr;
     struct zwp_primary_selection_device_v1         *psel_device  = nullptr;
@@ -314,11 +315,9 @@ void popup_set_stack(ViewerDisplayImpl *impl, const std::vector<uint8_t> &payloa
 // ---------------------------------------------------------------------------
 // Parse a MIME list payload (xwm_sel_offer_hdr + NUL-terminated strings).
 std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len);
-// Read the real compositor's selection data from read_fd (non-blocking) and
-// send it to the server as `reply` (SEL_FETCHED or PSEL_FETCHED) when the
-// pipe closes.
-void start_fetch_read(ViewerDisplayImpl *impl, const std::string &mime, int read_fd,
-                      xwm_msg_type reply = XWM_MSG_SEL_FETCHED);
+// Read a real selection for the server, or fail pending reads on replacement.
+void handle_fetch(ViewerDisplayImpl *impl, xwm_msg_type reply, const std::vector<uint8_t> &payload);
+void cancel_fetches(ViewerDisplayImpl *impl, xwm_msg_type reply);
 // Offer the app's selection on the real compositor.
 void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes);
 // Start a drag on the real compositor with the latest button serial.

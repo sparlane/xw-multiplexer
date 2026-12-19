@@ -147,7 +147,7 @@ static std::vector<uint8_t> mime_list(std::initializer_list<const char *> mimes)
 
 static std::string data_of(const Msg &m)
 {
-    auto h = payload<xwm_sel_data_hdr>(m);
+    auto h = payload<xwm_sel_reply>(m);
     if (m.data.size() < sizeof(h)) return "<short>";
     return std::string((const char *)m.data.data() + sizeof(h),
                        std::min((size_t)h.nbytes, m.data.size() - sizeof(h)));
@@ -278,13 +278,42 @@ int main(int argc, char **argv)
 
     // 2.
     {
-        xwm_sel_req req{};
+        xwm_sel_request req{};
+        req.request_id = 82;
         strcpy(req.mime, "TEXT");
         viewer_send(&v, XWM_MSG_PSEL_REQ, &req, sizeof(req));
         CHECK(viewer_wait_type(&v, &a, XWM_MSG_PSEL_DATA, 2000, &m), "step 2: no PSEL_DATA");
+        CHECK(payload<xwm_sel_reply>(m).request_id == req.request_id, "step 2: wrong reply ID");
         CHECK(data_of(m) == s1.data, "step 2: PSEL_DATA '%s'", data_of(m).c_str());
-        CHECK(!strcmp(payload<xwm_sel_data_hdr>(m).mime, "TEXT"), "step 2: PSEL_DATA mime");
+        CHECK(!strcmp(payload<xwm_sel_reply>(m).mime, "TEXT"), "step 2: PSEL_DATA mime");
     }
+
+    auto receive = [&](uint64_t &id) {
+        int fds[2];
+        if (!d1.offer || pipe(fds) < 0) return -1;
+        zwp_primary_selection_offer_v1_receive(d1.offer, "UTF8_STRING", fds[1]);
+        close(fds[1]);
+        wl_display_flush(a.dpy);
+        Msg fetch;
+        CHECK(viewer_wait_type(&v, &a, XWM_MSG_PSEL_FETCH, 2000, &fetch), "no PSEL_FETCH");
+        auto req = payload<xwm_sel_request>(fetch);
+        id       = req.request_id;
+        CHECK(id && !strcmp(req.mime, "UTF8_STRING"), "missing ID or wrong MIME");
+        return fds[0];
+    };
+    auto answer = [&](uint64_t id, const std::string &bytes) {
+        xwm_sel_reply        hdr{"UTF8_STRING", (uint32_t)bytes.size(), id};
+        std::vector<uint8_t> data(sizeof(hdr));
+        memcpy(data.data(), &hdr, sizeof(hdr));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+        viewer_send(&v, XWM_MSG_PSEL_FETCHED, data.data(), (uint32_t)data.size());
+    };
+    auto expect = [](int fd, const std::string &bytes) {
+        std::string got;
+        CHECK(fd >= 0 && read_all(fd, &got, 2000) && got == bytes,
+              "expected '%s' then EOF, got '%s'", bytes.c_str(), got.c_str());
+        if (fd >= 0) close(fd);
+    };
 
     // 3.
     {
@@ -295,26 +324,28 @@ int main(int argc, char **argv)
         CHECK(d1.offer && d1.mimes.size() == 2 && d1.mimes[0] == "text/plain",
               "step 3: incoming selection not offered (%zu mimes)", d1.mimes.size());
         if (d1.offer) {
-            int p[2];
-            CHECK(pipe(p) == 0, "pipe");
-            zwp_primary_selection_offer_v1_receive(d1.offer, "UTF8_STRING", p[1]);
-            close(p[1]);
-            wl_display_flush(a.dpy);
-            CHECK(viewer_wait_type(&v, &a, XWM_MSG_PSEL_FETCH, 2000, &m), "step 3: no PSEL_FETCH");
-            CHECK(!strcmp(payload<xwm_sel_req>(m).mime, "UTF8_STRING"), "step 3: PSEL_FETCH mime");
-            const std::string    outside = "primary from outside";
-            std::vector<uint8_t> f(sizeof(xwm_sel_data_hdr));
-            xwm_sel_data_hdr     h{};
-            strcpy(h.mime, "UTF8_STRING");
-            h.nbytes = (uint32_t)outside.size();
-            memcpy(f.data(), &h, sizeof(h));
-            f.insert(f.end(), outside.begin(), outside.end());
-            viewer_send(&v, XWM_MSG_PSEL_FETCHED, f.data(), (uint32_t)f.size());
-            std::string got;
-            CHECK(read_all(p[0], &got, 2000) && got == outside, "step 3: app read '%s'",
-                  got.c_str());
-            close(p[0]);
+            uint64_t first = 0, second = 0;
+            int      one = receive(first);
+            int      two = receive(second);
+            CHECK(first != second, "concurrent requests reused an ID");
+            answer(second, "second");
+            expect(two, "second");
+            answer(second, "duplicate");
+            answer(first, "first");
+            expect(one, "first");
 
+            // Replacing an offer invalidates requests even with identical MIME types.
+            one = receive(first);
+            viewer_send(&v, XWM_MSG_PSEL_INCOMING, list.data(), (uint32_t)list.size());
+            expect(one, "");
+            settle(&a);
+            two = receive(second);
+            answer(first, "stale");
+            answer(second, "replacement");
+            expect(two, "replacement");
+
+            int         p[2];
+            std::string got;
             // Not offered: EOF without asking the viewer
             CHECK(pipe(p) == 0, "pipe");
             zwp_primary_selection_offer_v1_receive(d1.offer, "image/png", p[1]);
@@ -371,7 +402,9 @@ int main(int argc, char **argv)
 
     // 7. A primary viewer at 13
     {
-        Viewer old;
+        uint64_t pending_id = 0;
+        int      pending    = receive(pending_id);
+        Viewer   old;
         old.fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
@@ -387,6 +420,20 @@ int main(int argc, char **argv)
         k.state = WL_KEYBOARD_KEY_STATE_PRESSED;
         viewer_send(&old, XWM_MSG_INPUT_KEY, &k, sizeof(k));
         settle(&a);
+        expect(pending, "");
+        // A former primary still needs a terminal response, including for drags.
+        xwm_sel_request stale{"text/plain", 123};
+        for (auto type : {XWM_MSG_PSEL_REQ, XWM_MSG_DND_DATA_REQ, XWM_MSG_SEL_REQ}) {
+            auto reply = type == XWM_MSG_PSEL_REQ       ? XWM_MSG_PSEL_DATA
+                         : type == XWM_MSG_DND_DATA_REQ ? XWM_MSG_DND_DATA
+                                                        : XWM_MSG_SEL_DATA;
+            ++stale.request_id;
+            viewer_send(&v, type, &stale, sizeof(stale));
+            CHECK(viewer_wait_type(&v, &a, reply, 2000, &m) &&
+                      payload<xwm_sel_reply>(m).request_id == stale.request_id &&
+                      payload<xwm_sel_reply>(m).nbytes == 0,
+                  "former primary did not receive a failure reply");
+        }
         CHECK(!d1.offer, "step 7: the old primary's selection still offered");
         // Its real selection is offered, but it can't be asked for the data
         auto list = mime_list({"text/plain"});
@@ -513,7 +560,10 @@ int main(int argc, char **argv)
     }
 
     // 10. With no viewer left there's no real selection
+    uint64_t last_id = 0;
+    int      last    = receive(last_id);
     viewer_close(&v);
+    expect(last, "");
     settle(&a);
     CHECK(!d1.offer, "step 10: selection still offered with no viewer");
 

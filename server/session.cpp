@@ -104,6 +104,7 @@ static void apply_primary_selections(xwm_session *sess)
     viewer_conn   *v  = primary_viewer(sess);
     const uint64_t id = v ? v->id : 0;
     if (id == sess->sel_viewer_id) return;
+    if (auto *old = viewer_by_id(sess, sess->sel_viewer_id)) cancel_viewer_transfers(old);
     sess->sel_viewer_id = id;
     xwm_state *state    = sess->state;
     for (xwm_sel_kind kind : {XWM_SEL_CLIPBOARD, XWM_SEL_PRIMARY}) {
@@ -235,7 +236,7 @@ void viewer_disconnect(viewer_conn *v)
     std::vector<uint8_t>().swap(v->inbuf);
 
     // Apps waiting on clipboard data from this viewer get EOF.
-    data_device_cancel_fetches_for_viewer(sess->state, v->id);
+    cancel_viewer_transfers(v);
 
     // If this was the primary, promote the first surviving viewer
     if (was_primary) {
@@ -966,35 +967,16 @@ static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size, xw
         fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
         return;
     }
+    v->fetches.cancel(kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCHED : XWM_MSG_SEL_FETCHED);
     v->sel_mimes[kind] = mimes;
     if (v->is_primary && v->sess->sel_viewer_id == v->id) set_incoming(v->sess->state, kind, mimes);
 }
 
-// Data from the real compositor's selection.  Only matched against
-// requests sent to this viewer (see data_device).
-static void on_sel_fetched(viewer_conn *v, const uint8_t *data, size_t size, xwm_sel_kind kind)
-{
-    xwm_sel_data_hdr dh;
-    if (!read_payload(data, size, &dh)) return;
-    dh.mime[sizeof(dh.mime) - 1] = '\0';
-    const uint8_t *data_ptr      = data + sizeof(xwm_sel_data_hdr);
-    size_t         avail         = size - sizeof(xwm_sel_data_hdr);
-    uint32_t       nbytes        = (uint32_t)std::min((size_t)dh.nbytes, avail);
-    data_device_deliver_incoming_fetch(v->sess->state, v->id, kind, dh.mime, data_ptr, nbytes);
-}
-
-// The app's clipboard, primary selection or drag data in a MIME type
-// (primary viewer only).
+// Even a former primary gets an empty reply, so its reader sees EOF.
 static void on_source_req(viewer_conn *v, const uint8_t *data, size_t size, xwm_source_kind kind)
 {
-    xwm_sel_req req;
-    if (!read_payload(data, size, &req)) return;
-    req.mime[sizeof(req.mime) - 1] = '\0';
-    xwm_state   *state             = v->sess->state;
-    wl_resource *source            = kind == XWM_SOURCE_DND       ? state->dnd_source
-                                     : kind == XWM_SOURCE_PRIMARY ? state->psel_source
-                                                                  : state->sel_source;
-    begin_source_read(v->sess, source, req.mime, v->id, kind);
+    xwm_sel_request req{};
+    if (xwm_read_request(v->version, data, size, req)) begin_source_read(v, kind, req);
 }
 
 // One complete message from a viewer.
@@ -1033,10 +1015,10 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         on_input_ptr(v, data, size);
         break;
     case XWM_MSG_SEL_FETCHED:
-        on_sel_fetched(v, data, size, XWM_SEL_CLIPBOARD);
+        receive_fetch(v, XWM_SEL_CLIPBOARD, data, size);
         break;
     case XWM_MSG_PSEL_FETCHED:
-        on_sel_fetched(v, data, size, XWM_SEL_PRIMARY);
+        receive_fetch(v, XWM_SEL_PRIMARY, data, size);
         break;
     // Every viewer's selections are remembered (the primary's are offered).
     case XWM_MSG_SEL_INCOMING:
@@ -1063,13 +1045,16 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         break;
     }
     case XWM_MSG_SEL_REQ:
-        if (primary) on_source_req(v, data, size, XWM_SOURCE_SELECTION);
+        on_source_req(v, data, size, XWM_SOURCE_SELECTION);
         break;
     case XWM_MSG_PSEL_REQ:
-        if (primary) on_source_req(v, data, size, XWM_SOURCE_PRIMARY);
+        if (v->version >= 14) on_source_req(v, data, size, XWM_SOURCE_PRIMARY);
+        break;
+    case XWM_MSG_DND_CANCEL:
+        cancel_source_reads(v, XWM_SOURCE_DND);
         break;
     case XWM_MSG_DND_DATA_REQ:
-        if (primary) on_source_req(v, data, size, XWM_SOURCE_DND);
+        on_source_req(v, data, size, XWM_SOURCE_DND);
         break;
     default: // unknown (newer) messages are skipped
         break;
@@ -1326,8 +1311,6 @@ void session_destroy(struct xwm_state *state)
         wl_event_source_remove(sess->accept_source);
         sess->accept_source = nullptr;
     }
-
-    session_clipboard_destroy(sess);
 
     // Close listening socket and remove the Unix socket file
     if (sess->listen_fd >= 0) {

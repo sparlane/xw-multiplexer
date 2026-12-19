@@ -43,6 +43,7 @@ static void device_selection(void *data, zwp_primary_selection_device_v1 *,
                              zwp_primary_selection_offer_v1 *offer)
 {
     auto *impl = (ViewerDisplayImpl *)data;
+    cancel_fetches(impl, XWM_MSG_PSEL_FETCHED);
     drop_incoming(impl);
     impl->psel_offer = offer;
 
@@ -127,29 +128,6 @@ bool primary_selection_handle(ViewerDisplayImpl *impl, uint32_t type,
     case XWM_MSG_PSEL_CLEAR:
         set_selection(impl, {});
         return true;
-    case XWM_MSG_PSEL_FETCH: {
-        // The server wants the real compositor's selection in a MIME type;
-        // the answer is always one PSEL_FETCHED.
-        if (payload.size() < sizeof(xwm_sel_req) || !impl->conn) return true;
-        xwm_sel_req req;
-        memcpy(&req, payload.data(), sizeof(req));
-        req.mime[sizeof(req.mime) - 1] = '\0';
-        int pipefd[2];
-        if (!impl->psel_offer || pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) {
-            xwm_sel_data_hdr hdr{};
-            memcpy(hdr.mime, req.mime, sizeof(hdr.mime));
-            xwm_send(impl->conn->fd(), XWM_MSG_PSEL_FETCHED, &hdr, sizeof(hdr));
-            return true;
-        }
-        // The compositor's end blocks; ours doesn't.
-        int fl = fcntl(pipefd[1], F_GETFL, 0);
-        if (fl >= 0) fcntl(pipefd[1], F_SETFL, fl & ~O_NONBLOCK);
-        zwp_primary_selection_offer_v1_receive(impl->psel_offer, req.mime, pipefd[1]);
-        close(pipefd[1]);
-        wl_display_flush(impl->display);
-        start_fetch_read(impl, req.mime, pipefd[0], XWM_MSG_PSEL_FETCHED);
-        return true;
-    }
     default:
         return false;
     }

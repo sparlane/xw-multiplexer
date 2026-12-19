@@ -74,6 +74,7 @@ static void dd_selection(void *data, struct wl_data_device *, struct wl_data_off
 {
     auto *impl = (ViewerDisplayImpl *)data;
 
+    cancel_fetches(impl, XWM_MSG_SEL_FETCHED);
     // Destroy old incoming offer
     if (impl->incoming_offer) {
         // Retrieve context (stored as user data by the offer_listener above)
