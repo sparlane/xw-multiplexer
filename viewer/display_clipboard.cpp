@@ -42,22 +42,6 @@ std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len)
     return mimes;
 }
 
-// Write all bytes from buf[0..len) to fd, then close fd.
-void write_and_close(int fd, const uint8_t *buf, uint32_t len)
-{
-    if (len > 0) {
-        const uint8_t *p    = buf;
-        uint32_t       left = len;
-        while (left > 0) {
-            ssize_t n = write(fd, p, left);
-            if (n <= 0) break;
-            p += n;
-            left -= (uint32_t)n;
-        }
-    }
-    close(fd);
-}
-
 // GLib callback: reads data from a pipe opened on an incoming offer and sends
 // SEL_FETCHED back to the server.
 struct PendingFetch {
@@ -138,6 +122,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
     if (impl->sel_source) {
         wl_data_source_destroy(impl->sel_source);
         impl->sel_source = nullptr;
+        impl->sends.cancel(XWM_MSG_SEL_DATA);
     }
     if (mimes.empty()) {
         wl_data_device_set_selection(impl->data_device, nullptr, serial);
@@ -156,14 +141,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                // Real compositor wants data in this MIME type.
-                // Store the fd and send SEL_REQ to server; when SEL_DATA arrives we write it.
-                self->sel_pending_sends.push_back({std::string(mime), fd});
-                if (self->conn) {
-                    xwm_sel_req req{};
-                    strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                    xwm_send(self->conn->fd(), XWM_MSG_SEL_REQ, &req, sizeof(req));
-                }
+                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_SEL_REQ, mime, fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
@@ -171,9 +149,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
                 if (self->sel_source == src) {
                     wl_data_source_destroy(src);
                     self->sel_source = nullptr;
-                    // Close any pending send fds
-                    for (auto &[m, f] : self->sel_pending_sends) close(f);
-                    self->sel_pending_sends.clear();
+                    self->sends.cancel(XWM_MSG_SEL_DATA);
                 }
             },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},
@@ -196,8 +172,7 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
     if (impl->dnd_source) {
         wl_data_source_destroy(impl->dnd_source);
         impl->dnd_source = nullptr;
-        for (auto &[m, f] : impl->dnd_pending_sends) close(f);
-        impl->dnd_pending_sends.clear();
+        impl->sends.cancel(XWM_MSG_DND_DATA);
     }
 
     impl->dnd_source = wl_data_device_manager_create_data_source(impl->data_device_manager);
@@ -212,12 +187,8 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                self->dnd_pending_sends.push_back({std::string(mime), fd});
-                if (self->conn) {
-                    xwm_sel_req req{};
-                    strncpy(req.mime, mime, sizeof(req.mime) - 1);
-                    xwm_send(self->conn->fd(), XWM_MSG_DND_DATA_REQ, &req, sizeof(req));
-                }
+                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_DND_DATA_REQ, mime,
+                                    fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
@@ -225,8 +196,7 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
                 if (self->dnd_source == src) {
                     wl_data_source_destroy(src);
                     self->dnd_source = nullptr;
-                    for (auto &[m, f] : self->dnd_pending_sends) close(f);
-                    self->dnd_pending_sends.clear();
+                    self->sends.cancel(XWM_MSG_DND_DATA);
                     // Notify server
                     if (self->conn) xwm_send(self->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
                 }

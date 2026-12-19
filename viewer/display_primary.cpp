@@ -73,18 +73,12 @@ void primary_selection_init(ViewerDisplayImpl *impl, struct wl_seat *seat)
     zwp_primary_selection_device_v1_add_listener(impl->psel_device, &device_listener, impl);
 }
 
-static void close_pending_sends(ViewerDisplayImpl *impl)
-{
-    for (auto &[m, fd] : impl->psel_pending_sends) close(fd);
-    impl->psel_pending_sends.clear();
-}
-
 static void drop_source(ViewerDisplayImpl *impl)
 {
     if (!impl->psel_source) return;
     zwp_primary_selection_source_v1_destroy(impl->psel_source);
     impl->psel_source = nullptr;
-    close_pending_sends(impl);
+    impl->sends.cancel(XWM_MSG_PSEL_DATA);
 }
 
 // The real compositor wants our (the app's) selection in a MIME type: ask
@@ -92,14 +86,7 @@ static void drop_source(ViewerDisplayImpl *impl)
 static void source_send(void *data, zwp_primary_selection_source_v1 *, const char *mime, int32_t fd)
 {
     auto *impl = (ViewerDisplayImpl *)data;
-    if (!impl->conn) {
-        close(fd);
-        return;
-    }
-    impl->psel_pending_sends.emplace_back(mime, fd);
-    xwm_sel_req req{};
-    strncpy(req.mime, mime, sizeof(req.mime) - 1);
-    xwm_send(impl->conn->fd(), XWM_MSG_PSEL_REQ, &req, sizeof(req));
+    impl->sends.request(impl->conn ? impl->conn->fd() : -1, XWM_MSG_PSEL_REQ, mime, fd);
 }
 
 static void source_cancelled(void *data, zwp_primary_selection_source_v1 *src)
@@ -140,22 +127,6 @@ bool primary_selection_handle(ViewerDisplayImpl *impl, uint32_t type,
     case XWM_MSG_PSEL_CLEAR:
         set_selection(impl, {});
         return true;
-    case XWM_MSG_PSEL_DATA: {
-        if (payload.size() < sizeof(xwm_sel_data_hdr)) return true;
-        xwm_sel_data_hdr hdr;
-        memcpy(&hdr, payload.data(), sizeof(hdr));
-        hdr.mime[sizeof(hdr.mime) - 1] = '\0';
-        uint32_t n       = std::min(hdr.nbytes, (uint32_t)(payload.size() - sizeof(hdr)));
-        auto    &pending = impl->psel_pending_sends;
-        for (auto it = pending.begin(); it != pending.end(); ++it) {
-            if (it->first == hdr.mime) {
-                write_and_close(it->second, payload.data() + sizeof(hdr), n);
-                pending.erase(it);
-                break;
-            }
-        }
-        return true;
-    }
     case XWM_MSG_PSEL_FETCH: {
         // The server wants the real compositor's selection in a MIME type;
         // the answer is always one PSEL_FETCHED.

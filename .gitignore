@@ -12,6 +12,7 @@ tests/test_viewer_multi
 tests/test_pointer
 tests/test_slow_viewer
 tests/test_clipboard_large
+tests/test_clipboard_sends
 tests/test_viewer_conn
 xw-server-lsan
 xw-view-lsan

@@ -100,6 +100,7 @@ VIEWER_SRCS := $(COMMON_SRCS) \
                viewer/connection.cpp \
                viewer/display.cpp \
                viewer/display_popup.cpp \
+               viewer/clipboard_sends.cpp \
                viewer/display_clipboard.cpp \
                viewer/display_primary.cpp \
                viewer/shm_buffers.cpp \
@@ -238,6 +239,9 @@ tests/test_slow_viewer: tests/test_slow_viewer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 tests/test_clipboard_large: tests/test_clipboard_large.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
+tests/test_clipboard_sends: tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/clipboard_sends.hpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/connection.cpp -o $@ $(shell pkg-config --cflags --libs glib-2.0)
+
 tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
 
@@ -325,7 +329,7 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_titled_client tests/test_viewer_lifecycle \
              tests/test_viewer_multi tests/test_input tests/test_pointer \
              tests/test_slow_viewer tests/test_clipboard_large \
-             tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
+             tests/test_viewer_conn tests/test_clipboard_sends tests/test_frame_codec tests/test_frame_damage \
              tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region \
              tests/test_positioner tests/test_hostile_client tests/test_subsurface \
              tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping \
@@ -368,6 +372,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_window_state    window state requests go to the primary viewer's real window
 #  test_decoration      xdg-decoration: server side when the primary viewer can draw it
 #  test_hostile_client  odd/abusive Wayland requests don't crash or corrupt the server
+#  test_clipboard_sends viewer clipboard writes to slow and closed pipes
 #  test_viewer_conn     viewer-side reader unit test (no server)
 #  test_frame_codec     FRAME encode/decode unit test (no server)
 #  test_positioner      xdg_positioner placement unit test (no server)
@@ -410,7 +415,7 @@ clean:
 	      tests/test_pointer \
 	      tests/test_slow_viewer \
 	      tests/test_clipboard_large \
-	      tests/test_viewer_conn tests/test_frame_codec tests/test_frame_damage \
+	      tests/test_viewer_conn tests/test_clipboard_sends tests/test_frame_codec tests/test_frame_damage \
 	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region tests/test_positioner \
 	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested tests/test_presentation tests/test_cursor_shape tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale tests/test_window_geometry tests/test_window_state tests/test_decoration \
 	      tests/*-client.o \
@@ -492,6 +497,7 @@ tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(SERVER_SRCS) -- $(call NODEPS,$(CXXFLAGS)) -I.
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
+	$(CLANG_TIDY) --quiet tests/test_clipboard_sends.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I.
 	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp tests/test_viewer_uid.cpp tests/test_ping.cpp tests/test_idle_frames.cpp tests/test_version.cpp tests/test_scroll.cpp tests/test_nested.cpp tests/test_presentation.cpp tests/test_cursor_shape.cpp tests/test_primary_selection.cpp tests/test_viewporter.cpp tests/test_fractional_scale.cpp tests/test_window_geometry.cpp tests/test_window_state.cpp tests/test_decoration.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
 

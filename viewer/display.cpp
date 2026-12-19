@@ -911,8 +911,6 @@ ViewerDisplay::~ViewerDisplay()
 
     // Clipboard cleanup
     primary_selection_cleanup(impl_);
-    for (auto &[mime, fd] : impl_->sel_pending_sends) close(fd);
-    for (auto &[mime, fd] : impl_->dnd_pending_sends) close(fd);
     if (impl_->sel_source) wl_data_source_destroy(impl_->sel_source);
     if (impl_->dnd_source) wl_data_source_destroy(impl_->dnd_source);
     if (impl_->incoming_offer) wl_data_offer_destroy(impl_->incoming_offer);
@@ -1461,30 +1459,17 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (impl->sel_source) {
             wl_data_source_destroy(impl->sel_source);
             impl->sel_source = nullptr;
-            for (auto &[m, f] : impl->sel_pending_sends) close(f);
-            impl->sel_pending_sends.clear();
+            impl->sends.cancel(XWM_MSG_SEL_DATA);
         }
         if (impl->data_device) wl_data_device_set_selection(impl->data_device, nullptr, 0);
         wl_display_flush(impl->display);
         break;
     }
-    case XWM_MSG_SEL_DATA: {
-        // Server delivered clipboard data — write to the pending pipe the real
-        // compositor gave us via wl_data_source.send.
-        if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
-        auto          *dhdr     = (const xwm_sel_data_hdr *)payload.data();
-        const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
-        uint32_t       nbytes =
-            std::min(dhdr->nbytes, (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
-        for (auto it = impl->sel_pending_sends.begin(); it != impl->sel_pending_sends.end(); ++it) {
-            if (it->first == dhdr->mime) {
-                write_and_close(it->second, data_ptr, nbytes);
-                impl->sel_pending_sends.erase(it);
-                break;
-            }
-        }
+    case XWM_MSG_SEL_DATA:
+    case XWM_MSG_PSEL_DATA:
+    case XWM_MSG_DND_DATA:
+        impl->sends.deliver((xwm_msg_type)hdr.msg_type, payload);
         break;
-    }
 
     // --- Clipboard: incoming (real compositor clipboard → app) ---
     case XWM_MSG_SEL_FETCH: {
@@ -1535,24 +1520,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (impl->dnd_source) {
             wl_data_source_destroy(impl->dnd_source);
             impl->dnd_source = nullptr;
-            for (auto &[m, f] : impl->dnd_pending_sends) close(f);
-            impl->dnd_pending_sends.clear();
-        }
-        break;
-    }
-    case XWM_MSG_DND_DATA: {
-        // Server delivered DnD data — write to the pending pipe.
-        if (payload.size() < sizeof(xwm_sel_data_hdr)) break;
-        auto          *dhdr     = (const xwm_sel_data_hdr *)payload.data();
-        const uint8_t *data_ptr = payload.data() + sizeof(xwm_sel_data_hdr);
-        uint32_t       nbytes =
-            std::min(dhdr->nbytes, (uint32_t)(payload.size() - sizeof(xwm_sel_data_hdr)));
-        for (auto it = impl->dnd_pending_sends.begin(); it != impl->dnd_pending_sends.end(); ++it) {
-            if (it->first == dhdr->mime) {
-                write_and_close(it->second, data_ptr, nbytes);
-                impl->dnd_pending_sends.erase(it);
-                break;
-            }
+            impl->sends.cancel(XWM_MSG_DND_DATA);
         }
         break;
     }

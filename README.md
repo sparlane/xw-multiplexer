@@ -106,8 +106,10 @@ docker run --rm -v "$(pwd)":/package docker-debuild
 - Apps need software rendering (`wl_shm`). GPU-only buffers won't display.
 - The session has one output. Fractional scaling requires `wp_fractional_scale_v1`.
 - Default popup placement assumes the parent window is at the screen origin.
-- Large clipboard transfers can stall or truncate. A frame over 64 MiB on the wire
-  disconnects the viewer.
+- Each viewer can send up to 64 clipboard, primary selection and drag transfers
+  at once and buffer up to 64 MiB in total. Excess transfers return no data.
+  Concurrent requests for the same MIME type can still receive mismatched replies.
+- A frame over 64 MiB on the wire disconnects the viewer.
 - Sessions live in memory. Server and viewer need a common protocol version.
 
 ## Contributing

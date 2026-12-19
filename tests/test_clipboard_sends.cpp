@@ -1,0 +1,178 @@
+// Exercise the viewer's GLib writes with real pipes and a mock server socket.
+#include "../viewer/clipboard_sends.hpp"
+#include "../viewer/connection.hpp"
+#include <glib-unix.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <csignal>
+#include <cstdio>
+
+static int               server;
+static ViewerConnection &viewer()
+{
+    static ViewerConnection conn;
+    return conn;
+}
+
+static void expect_request(xwm_msg_type type)
+{
+    xwm_msg_header h{};
+    xwm_sel_req    req{};
+    g_assert_cmpint(recv(server, &h, sizeof(h), MSG_WAITALL), ==, sizeof(h));
+    g_assert_cmpuint(h.msg_type, ==, type);
+    g_assert_cmpint(recv(server, &req, sizeof(req), MSG_WAITALL), ==, sizeof(req));
+    g_assert_cmpstr(req.mime, ==, "text/plain");
+}
+
+static std::vector<uint8_t> payload(size_t n)
+{
+    xwm_sel_data_hdr     hdr{"text/plain", (uint32_t)n};
+    std::vector<uint8_t> data(sizeof(hdr) + n);
+    memcpy(data.data(), &hdr, sizeof(hdr));
+    for (size_t i = 0; i < n; ++i) data[sizeof(hdr) + i] = (uint8_t)(i * 17 + (i >> 10u));
+    return data;
+}
+
+// While the destination is full, dispatch a frame through the viewer's
+// socket reader and send a key from an independent main-loop source.
+static void check_responsive()
+{
+    bool got_frame = false, sent_key = false;
+    g_unix_fd_add(
+        viewer().fd(), G_IO_IN,
+        [](int, GIOCondition, gpointer data) {
+            xwm_msg_header       h{};
+            std::vector<uint8_t> bytes;
+            g_assert_true(viewer().read_available(4096));
+            g_assert_cmpint(viewer().next_message(&h, &bytes, 4096), ==, 1);
+            g_assert_cmpuint(h.msg_type, ==, XWM_MSG_FRAME);
+            *static_cast<bool *>(data) = true;
+            return G_SOURCE_REMOVE;
+        },
+        &got_frame);
+    g_idle_add(
+        [](gpointer data) {
+            xwm_input_key key{};
+            key.key   = 30;
+            key.state = 1;
+            g_assert_true(xwm_send(viewer().fd(), XWM_MSG_INPUT_KEY, &key, sizeof(key)));
+            *static_cast<bool *>(data) = true;
+            return G_SOURCE_REMOVE;
+        },
+        &sent_key);
+    struct {
+        xwm_frame frame;
+        uint32_t  pixel;
+    } frame{{1, 1, 1, 0, 0, 0, 4, 1}, 0xff123456};
+    g_assert_true(xwm_send(server, XWM_MSG_FRAME, &frame, sizeof(frame)));
+    while (!got_frame || !sent_key) g_main_context_iteration(nullptr, true);
+    xwm_msg_header h{};
+    xwm_input_key  key{};
+    g_assert_cmpint(recv(server, &h, sizeof(h), MSG_WAITALL), ==, sizeof(h));
+    g_assert_cmpuint(h.msg_type, ==, XWM_MSG_INPUT_KEY);
+    g_assert_cmpint(recv(server, &key, sizeof(key), MSG_WAITALL), ==, sizeof(key));
+    g_assert_cmpuint(key.key, ==, 30);
+}
+
+static void slow_reader(xwm_msg_type request, xwm_msg_type reply, int flags)
+{
+    ClipboardSends sends;
+    int            p[2];
+    g_assert_cmpint(pipe2(p, flags), ==, 0);
+    g_assert_cmpint(fcntl(p[1], F_SETPIPE_SZ, 4096), >, 0);
+    g_assert_cmpint(fcntl(p[0], F_SETFL, O_NONBLOCK), ==, 0);
+    sends.request(viewer().fd(), request, "text/plain", p[1]);
+    expect_request(request);
+    const size_t n = 128 * 1024 + 37;
+    sends.deliver(reply, payload(n)); // the wire buffer dies before the first write
+    g_main_context_iteration(nullptr, true);
+    check_responsive();
+
+    std::vector<uint8_t> received;
+    for (;;) {
+        uint8_t buf[1021];
+        ssize_t count = read(p[0], buf, sizeof(buf));
+        if (!count) break;
+        if (count > 0)
+            received.insert(received.end(), buf, buf + count);
+        else
+            g_assert_cmpint(errno, ==, EAGAIN);
+        usleep(500);
+        g_main_context_iteration(nullptr, false);
+    }
+    auto expected = payload(n);
+    g_assert_cmpmem(received.data(), received.size(), expected.data() + sizeof(xwm_sel_data_hdr),
+                    n);
+    close(p[0]);
+}
+
+static void check_cleanup()
+{
+    int p[2];
+    for (int i = 0; i < 3; ++i) {
+        g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
+        {
+            ClipboardSends sends;
+            sends.request(viewer().fd(), XWM_MSG_SEL_REQ, "text/plain", p[1]);
+            expect_request(XWM_MSG_SEL_REQ);
+            sends.deliver(XWM_MSG_SEL_DATA, payload(size_t{256} * 1024));
+            g_main_context_iteration(nullptr, true);
+            if (i == 0) {
+                close(p[0]); // early reader close
+                g_main_context_iteration(nullptr, true);
+            } else if (i == 1) {
+                sends.cancel(XWM_MSG_PSEL_DATA);
+                g_assert_cmpint(fcntl(p[1], F_GETFD), >=, 0);
+                sends.cancel(XWM_MSG_SEL_DATA);
+            } // otherwise destroy the viewer with an active watch
+            if (i != 2) g_assert_cmpint(fcntl(p[1], F_GETFD), ==, -1);
+        }
+        if (i != 0) close(p[0]);
+        g_assert_cmpint(fcntl(p[1], F_GETFD), ==, -1);
+        g_assert_false(g_main_context_iteration(nullptr, false));
+    }
+}
+
+static void check_limits()
+{
+    ClipboardSends sends;
+    for (bool waiting : {true, false}) {
+        auto             bytes = payload(waiting ? 0 : XWM_MAX_SEL_DATA_BYTES);
+        std::vector<int> readers;
+        int              limit = waiting ? 64 : 4;
+        for (int i = 0; i <= limit; ++i) {
+            int p[2];
+            g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
+            readers.push_back(p[0]);
+            sends.request(viewer().fd(), XWM_MSG_SEL_REQ, "text/plain", p[1]);
+            if (!waiting || i < limit) expect_request(XWM_MSG_SEL_REQ);
+            if (!waiting) sends.deliver(XWM_MSG_SEL_DATA, bytes);
+            char c;
+            g_assert_cmpint(read(p[0], &c, 1), ==, i == limit ? 0 : -1);
+        }
+        sends.cancel(XWM_MSG_SEL_DATA);
+        for (int fd : readers) {
+            char c;
+            g_assert_cmpint(read(fd, &c, 1), ==, 0);
+            close(fd);
+        }
+    }
+}
+
+int main()
+{
+    alarm(15);
+    signal(SIGPIPE, SIG_IGN);
+    int sv[2];
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    server = sv[0];
+    viewer().adopt_fd(sv[1]);
+    slow_reader(XWM_MSG_SEL_REQ, XWM_MSG_SEL_DATA, 0);
+    slow_reader(XWM_MSG_PSEL_REQ, XWM_MSG_PSEL_DATA, O_NONBLOCK);
+    slow_reader(XWM_MSG_DND_DATA_REQ, XWM_MSG_DND_DATA, 0);
+    check_cleanup();
+    check_limits();
+    close(server);
+    puts("test_clipboard_sends: OK");
+}

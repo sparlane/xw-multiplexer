@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <unistd.h>
@@ -130,6 +131,9 @@ static int run_in_session(const char *server_path, char **cmd)
 
 int main(int argc, char *argv[])
 {
+    // A clipboard reader may close its pipe between poll and write.
+    signal(SIGPIPE, SIG_IGN);
+
     // Log lines appear as they happen even when stdout is a file or pipe.
     setvbuf(stdout, nullptr, _IOLBF, 0);
 

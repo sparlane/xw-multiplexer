@@ -6,6 +6,7 @@
 #include "../common/wire.hpp"
 #include "../common/frame_codec.hpp"
 #include "shm_buffers.hpp"
+#include "clipboard_sends.hpp"
 #include <glib.h>
 #include <string>
 #include <unordered_map>
@@ -243,18 +244,12 @@ struct ViewerDisplayImpl {
     struct wl_data_offer *incoming_offer = nullptr;
     // MIME types from the real compositor's current selection
     std::vector<std::string> incoming_offer_mimes;
-    // Pending send requests: real compositor asked our sel_source for data in <mime>
-    // We sent SEL_REQ to server, waiting for SEL_DATA; when it arrives, write to <fd>.
-    std::vector<std::pair<std::string, int>> sel_pending_sends; // {mime, write_fd}
+    ClipboardSends           sends;
     // Primary selection (display_primary.cpp): the same, with PSEL_*
     struct zwp_primary_selection_device_manager_v1 *psel_manager = nullptr;
     struct zwp_primary_selection_device_v1         *psel_device  = nullptr;
     struct zwp_primary_selection_source_v1         *psel_source  = nullptr; // the app's
     struct zwp_primary_selection_offer_v1          *psel_offer   = nullptr; // the compositor's
-    std::vector<std::pair<std::string, int>>        psel_pending_sends;     // {mime, write_fd}
-    // Pending DnD send requests: same pattern for DnD_DATA_REQ / DND_DATA
-    std::vector<std::pair<std::string, int>> dnd_pending_sends; // {mime, write_fd}
-
     // Toplevels whose app isn't answering pings (SURFACE_RESPONSIVE)
     std::unordered_set<uint32_t> unresponsive;
 
@@ -319,8 +314,6 @@ void popup_set_stack(ViewerDisplayImpl *impl, const std::vector<uint8_t> &payloa
 // ---------------------------------------------------------------------------
 // Parse a MIME list payload (xwm_sel_offer_hdr + NUL-terminated strings).
 std::vector<std::string> parse_mimes(const uint8_t *payload, size_t len);
-// Write all of buf to fd, then close fd.
-void write_and_close(int fd, const uint8_t *buf, uint32_t len);
 // Read the real compositor's selection data from read_fd (non-blocking) and
 // send it to the server as `reply` (SEL_FETCHED or PSEL_FETCHED) when the
 // pipe closes.
