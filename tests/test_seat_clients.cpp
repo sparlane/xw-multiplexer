@@ -30,6 +30,7 @@
  *     focus, bogus serial) is refused (cancelled); from B it is offered.
  * 15. A second viewer taking over (primary) releases keys held through the
  *     first viewer before its own key arrives.
+ * 18. Primary disconnect releases held input with and without a successor.
  *  7. (last) A destroys its focused surface: focus is dropped (no crash, no
  *     events for the dead surface); a key for B then focuses B.
  *
@@ -379,13 +380,18 @@ int main(int argc, char **argv)
     }
     alarm(30);
 
-    vfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", argv[1]);
-    if (vfd < 0 || connect(vfd, (sockaddr *)&addr, sizeof(addr)) < 0) return 1;
-    xwm_msg_header ack{XWM_MSG_ATTACH_ACK, 0};
-    write_all(vfd, &ack, sizeof(ack));
+    auto attach = [&] {
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0 || connect(fd, (sockaddr *)&addr, sizeof(addr)) < 0) return -1;
+        xwm_msg_header ack{XWM_MSG_ATTACH_ACK, 0};
+        write_all(fd, &ack, sizeof(ack));
+        return fd;
+    };
+    vfd = attach();
+    if (vfd < 0) return 1;
 
     App a, b;
     a.name = "seat-test-A";
@@ -573,9 +579,8 @@ int main(int argc, char **argv)
           "step 14: late pointer got no enter");
 
     // ---- 15. a new primary viewer: keys held through the old one are released
-    int v2 = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (v2 < 0 || connect(v2, (sockaddr *)&addr, sizeof(addr)) < 0) return 1;
-    write_all(v2, &ack, sizeof(ack));
+    int v2 = attach();
+    if (v2 < 0) return 1;
     key(b.surface_id, KEY_Q, 1); // held via viewer 1
     settle(100);
     a.clear(), b.clear();
@@ -758,7 +763,51 @@ int main(int argc, char **argv)
         }
     }
 
+    // ---- 18. Detach while typing Shift+R with an implicit grab on A.
+    for (bool promote : {true, false}) {
+        int successor = promote ? attach() : -1;
+        if (promote && successor < 0) return 1;
+        a.clear(), b.clear();
+        ptr(a.surface_id, XWM_PTR_ENTER);
+        ptr(a.surface_id, XWM_PTR_BUTTON, BTN_LEFT);
+        key(a.surface_id, KEY_LEFTSHIFT, 1);
+        mods(1);
+        key(a.surface_id, KEY_R, 1);
+        Kbd *kbd = a.kbds[0];
+        CHECK(wait_for([&] { return kbd->count("key") == 2 && a.ptr_count("button") == 1; }),
+              "step 18: A did not receive the presses");
+
+        a.clear();
+        close(vfd);
+        // Wait before reattaching: the app must stop repeating even if nobody returns.
+        CHECK(wait_for([&] { return a.ptr_count("leave") == 1; }),
+              "step 18: no pointer leave on disconnect (promotion=%d)", promote);
+        int shift = 0, repeat = 0, reset = 0, button = 0;
+        for (const auto &e : kbd->evs) {
+            shift += e.what == "key" && e.a == KEY_LEFTSHIFT && e.b == 0;
+            repeat += e.what == "key" && e.a == KEY_R && e.b == 0;
+            reset += e.what == "mods" && e.a == 0;
+        }
+        for (const auto &e : a.ptr_evs) button += e.what == "button" && e.a == BTN_LEFT && e.b == 0;
+        CHECK(shift == 1 && repeat == 1 && reset == 1 && button == 1,
+              "step 18: promotion=%d releases Shift=%d R=%d mods=%d left=%d", promote, shift,
+              repeat, reset, button);
+
+        vfd = promote ? successor : attach();
+        if (vfd < 0) return 1;
+        ptr(b.surface_id, XWM_PTR_ENTER);
+        key(b.surface_id, KEY_T, 1);
+        key(b.surface_id, KEY_T, 0);
+        CHECK(wait_for([&] { return b.ptr_count("enter") && total(b, "key") == 4; }),
+              "step 18: B did not receive fresh input");
+        for (const auto &e : b.kbds[0]->evs) {
+            if (e.what == "enter") CHECK(e.keys.empty(), "step 18: stuck keys");
+            if (e.what == "mods") CHECK(e.a == 0, "step 18: stuck modifiers");
+        }
+    }
+
     // ---- 7. focused surface destroyed (focus A first)
+    a.clear();
     key(a.surface_id, KEY_F, 1);
     key(a.surface_id, KEY_F, 0);
     CHECK(wait_for([&] { return a.kbds[0]->count("enter") >= 1; }), "step 7: A not focused");
