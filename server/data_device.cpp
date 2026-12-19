@@ -112,20 +112,7 @@ static void offer_receive(wl_client *, wl_resource *res, const char *mime_type, 
         return;
     }
 
-    data_device_request_incoming(state, XWM_SEL_CLIPBOARD, mime_type, fd);
-}
-
-void data_device_request_incoming(struct xwm_state *state, xwm_sel_kind kind, const char *mime,
-                                  int fd)
-{
-    // Ask the primary viewer for the data; the app waits on its pipe.  With
-    // no viewer to ask, close the pipe now so the app sees EOF.
-    uint64_t viewer_id = session_send_sel_fetch(state, kind, mime);
-    if (viewer_id == 0) {
-        close(fd);
-        return;
-    }
-    state->incoming_pending.push_back({fd, std::string(mime), viewer_id, kind});
+    session_send_sel_fetch(state, XWM_SEL_CLIPBOARD, mime_type, fd);
 }
 
 static void offer_finish(wl_client *, wl_resource *) {}
@@ -379,8 +366,7 @@ static int on_writer_writable(int /*fd*/, uint32_t mask, void *data)
     return 0;
 }
 
-static void start_incoming_write(struct xwm_state *state, int fd, const uint8_t *data,
-                                 uint32_t nbytes)
+void data_device_write(struct xwm_state *state, int fd, const uint8_t *data, uint32_t nbytes)
 {
     if (nbytes == 0) {
         close(fd);
@@ -434,41 +420,7 @@ static void start_incoming_write(struct xwm_state *state, int fd, const uint8_t 
     state->incoming_writers.push_back(w);
 }
 
-// ---------------------------------------------------------------------------
-// Called from session.cpp when SEL_FETCHED arrives: deliver the data to the
-// app that called wl_data_offer.receive().
-// ---------------------------------------------------------------------------
-void data_device_deliver_incoming_fetch(struct xwm_state *state, uint64_t viewer_id,
-                                        xwm_sel_kind kind, const char *mime, const uint8_t *data,
-                                        uint32_t nbytes)
-{
-    for (auto it = state->incoming_pending.begin(); it != state->incoming_pending.end(); ++it) {
-        if (it->viewer_id == viewer_id && it->kind == kind && it->mime == mime) {
-            int fd = it->fd;
-            state->incoming_pending.erase(it);
-            start_incoming_write(state, fd, data, nbytes);
-            return;
-        }
-    }
-    // No matching request from this viewer — discard
-}
-
-void data_device_cancel_fetches_for_viewer(struct xwm_state *state, uint64_t viewer_id)
-{
-    auto &v = state->incoming_pending;
-    for (auto it = v.begin(); it != v.end();) {
-        if (it->viewer_id == viewer_id) {
-            close(it->fd);
-            it = v.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
 void data_device_destroy(struct xwm_state *state)
 {
     while (!state->incoming_writers.empty()) writer_free(state->incoming_writers.back());
-    for (auto &p : state->incoming_pending) close(p.fd);
-    state->incoming_pending.clear();
 }

@@ -14,15 +14,6 @@ enum xwm_sel_kind : uint8_t {
     XWM_SEL_PRIMARY   = 1, // zwp_primary_selection_device_v1 (PSEL_* messages)
 };
 
-// Pending incoming fetch: an app called receive() on an offer of the real
-// compositor's selection and waits for the viewer's data.
-struct xwm_pending_fetch {
-    int          fd; // write end of app's pipe (close after writing)
-    std::string  mime;
-    uint64_t     viewer_id; // viewer that was sent SEL_FETCH / PSEL_FETCH for this request
-    xwm_sel_kind kind = XWM_SEL_CLIPBOARD;
-};
-
 struct xwm_incoming_writer; // data_device.cpp: async write of clipboard data to an app
 
 // A serial sent with an input event, kept so requests that must follow user
@@ -144,9 +135,7 @@ struct xwm_state {
     // (VIEWER_FEATURES); kept while there is no primary viewer
     bool                     ssd_available = false;
     std::vector<std::string> incoming_primary_mimes;
-    // Pending receive() calls (both selections): an app waits for data from the incoming selection
-    std::vector<xwm_pending_fetch> incoming_pending;
-    // Clipboard data being written (non-blocking) into apps' receive pipes
+    // Matched replies still draining into app pipes.
     std::vector<xwm_incoming_writer *> incoming_writers;
     size_t                             incoming_writer_bytes = 0;
 

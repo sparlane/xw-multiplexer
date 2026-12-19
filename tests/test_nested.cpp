@@ -633,7 +633,8 @@ int main(int argc, char **argv)
     viewer_bin    = argv[4];
     signal(SIGPIPE, SIG_IGN);
 
-    CHECK(viewer_connect(&out.v, outer_vsock), "outer viewer connect");
+    // Exercise a legacy outer peer while xw-view negotiates IDs with the inner server.
+    CHECK(viewer_connect(&out.v, outer_vsock, 25), "outer viewer connect");
     // The "real compositor" draws server-side decorations (7f)
     xwm_viewer_features ssd{XWM_VIEWER_FEATURE_SSD};
     viewer_send(&out.v, XWM_MSG_VIEWER_FEATURES, &ssd, sizeof(ssd));

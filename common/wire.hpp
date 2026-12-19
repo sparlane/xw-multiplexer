@@ -138,7 +138,8 @@ enum xwm_encoding : uint32_t {
 //      show_window_menu, passed to the real windows)
 //  25: POPUP_PLACE carries xwm_popup_place_parent and may have
 //      XWM_POPUP_PLACE_PARENT_CONFIGURE (set_parent_size/_configure)
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 25;
+//  26: SEL, PSEL and DND requests and data replies carry request IDs.
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 26;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share

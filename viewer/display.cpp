@@ -909,7 +909,10 @@ ViewerDisplay::~ViewerDisplay()
     if (impl_->cursor_fd >= 0) close(impl_->cursor_fd);
     if (impl_->cursor_surf) wl_surface_destroy(impl_->cursor_surf);
 
-    // Clipboard cleanup
+    // The server connection is going away. Drop GLib watches without sending.
+    impl_->conn = nullptr;
+    cancel_fetches(impl_, XWM_MSG_SEL_FETCHED);
+    cancel_fetches(impl_, XWM_MSG_PSEL_FETCHED);
     primary_selection_cleanup(impl_);
     if (impl_->sel_source) wl_data_source_destroy(impl_->sel_source);
     if (impl_->dnd_source) wl_data_source_destroy(impl_->dnd_source);
@@ -1473,31 +1476,12 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         break;
 
     // --- Clipboard: incoming (real compositor clipboard → app) ---
-    case XWM_MSG_SEL_FETCH: {
-        // Server wants data from the real compositor's selection.
-        if (payload.size() < sizeof(xwm_sel_req)) break;
-        auto *req = (const xwm_sel_req *)payload.data();
-        if (!impl->incoming_offer) {
-            // No offer — respond with empty data
-            xwm_sel_data_hdr dhdr{};
-            memcpy(dhdr.mime, req->mime, sizeof(dhdr.mime));
-            dhdr.mime[sizeof(dhdr.mime) - 1] = '\0';
-            dhdr.nbytes                      = 0;
-            xwm_send(impl->conn->fd(), XWM_MSG_SEL_FETCHED, &dhdr, sizeof(dhdr));
-            break;
-        }
-        int pipefd[2];
-        if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) break;
-        // Clear non-blocking on write end (compositor writes to it)
-        int fl = fcntl(pipefd[1], F_GETFL, 0);
-        if (fl >= 0) fcntl(pipefd[1], F_SETFL, fl & ~O_NONBLOCK);
-        wl_data_offer_receive(impl->incoming_offer, req->mime, pipefd[1]);
-        close(pipefd[1]);
-        wl_display_flush(impl->display);
-
-        start_fetch_read(impl, req->mime, pipefd[0]);
+    case XWM_MSG_SEL_FETCH:
+        handle_fetch(impl, XWM_MSG_SEL_FETCHED, payload);
         break;
-    }
+    case XWM_MSG_PSEL_FETCH:
+        handle_fetch(impl, XWM_MSG_PSEL_FETCHED, payload);
+        break;
 
     // --- DnD: app → real compositor ---
     case XWM_MSG_DND_START: {

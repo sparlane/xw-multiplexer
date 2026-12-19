@@ -17,150 +17,148 @@
 // Async pipe read — used for sel/DnD data from app's wl_data_source.send event
 // ---------------------------------------------------------------------------
 struct pending_read {
-    xwm_session            *sess;
-    int                     read_fd;
-    uint64_t                viewer_id; // viewer to respond to (0 = none)
-    xwm_source_kind         kind;      // which answer: SEL_DATA, PSEL_DATA or DND_DATA
-    char                    mime[128];
-    std::vector<uint8_t>    data;
-    bool                    too_big = false; // more than XWM_MAX_SEL_DATA_BYTES: send nothing
-    struct wl_event_source *source;
+    viewer_conn         *viewer; // cancelled before this viewer is reaped
+    xwm_source_kind      kind;
+    xwm_sel_request      req;
+    int                  fd;
+    wl_event_source     *source = nullptr;
+    wl_event_source     *timer  = nullptr;
+    std::vector<uint8_t> data;
+    unsigned             queued = 0; // identical legacy requests awaiting their turn
 };
 
-// Reads in progress at once (each holds a pipe and up to
-// XWM_MAX_SEL_DATA_BYTES); further requests are answered with no data.
 static constexpr size_t MAX_PENDING_READS = 16;
 
-// Answer a viewer's request for app data (empty: none available).
-static void send_source_data(xwm_session *sess, uint64_t viewer_id, xwm_source_kind kind,
-                             const char *mime, const std::vector<uint8_t> &data)
+static void send_source_data(viewer_conn *v, xwm_source_kind kind, const xwm_sel_request &req,
+                             const std::vector<uint8_t> &bytes)
 {
-    viewer_conn *v = viewer_by_id(sess, viewer_id);
-    if (!v) return;
-    xwm_sel_data_hdr hdr{};
-    strncpy(hdr.mime, mime, sizeof(hdr.mime) - 1);
-    hdr.nbytes    = (uint32_t)data.size();
-    auto msg_type = kind == XWM_SOURCE_DND       ? XWM_MSG_DND_DATA
-                    : kind == XWM_SOURCE_PRIMARY ? XWM_MSG_PSEL_DATA
-                                                 : XWM_MSG_SEL_DATA;
-    viewer_enqueue(v, build_msg2(msg_type, &hdr, sizeof(hdr), data.data(), data.size()));
+    if (v->dead) return;
+    xwm_sel_reply hdr{};
+    memcpy(hdr.mime, req.mime, sizeof(hdr.mime));
+    hdr.request_id = req.request_id;
+    hdr.nbytes     = (uint32_t)bytes.size();
+    auto type      = kind == XWM_SOURCE_DND       ? XWM_MSG_DND_DATA
+                     : kind == XWM_SOURCE_PRIMARY ? XWM_MSG_PSEL_DATA
+                                                  : XWM_MSG_SEL_DATA;
+    viewer_enqueue(v,
+                   build_msg2(type, &hdr, xwm_reply_size(v->version), bytes.data(), bytes.size()));
 }
 
-// ---------------------------------------------------------------------------
-// Async pipe-read callback (for outgoing clipboard / DnD data from the app)
-// ---------------------------------------------------------------------------
-static int on_pipe_readable(int /*fd*/, uint32_t mask, void *data)
+static void start_read(viewer_conn *v, xwm_source_kind kind, const xwm_sel_request &req,
+                       unsigned queued);
+
+static void finish_read(pending_read *pr, bool success)
 {
-    auto *pr = (pending_read *)data;
-
-    if (mask & WL_EVENT_READABLE) {
-        uint8_t buf[4096];
-        ssize_t n;
-        for (;;) {
-            n = read(pr->read_fd, buf, sizeof(buf));
-            if (n > 0) {
-                if (pr->data.size() + (size_t)n > XWM_MAX_SEL_DATA_BYTES) {
-                    // An app can write without end: stop here, send nothing.
-                    pr->too_big = true;
-                    break;
-                }
-                pr->data.insert(pr->data.end(), buf, buf + (size_t)n);
-                continue;
-            }
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-        // Not at EOF yet (EAGAIN): keep waiting for more data or the hangup.
-        if (!pr->too_big && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    // Unlink before sending. A full outbound queue can disconnect the
+    // viewer and cancel all its other reads inside viewer_enqueue.
+    auto *v     = pr->viewer;
+    auto &reads = v->sess->pending_reads;
+    reads.erase(std::find(reads.begin(), reads.end(), pr));
+    if (pr->source) wl_event_source_remove(pr->source);
+    if (pr->timer) wl_event_source_remove(pr->timer);
+    close(pr->fd);
+    if (!success) pr->data.clear();
+    send_source_data(v, pr->kind, pr->req, pr->data);
+    if (pr->queued && !v->dead) {
+        if (success)
+            start_read(v, pr->kind, pr->req, pr->queued - 1);
+        else
+            for (unsigned i = 0; i < pr->queued; ++i) send_source_data(v, pr->kind, pr->req, {});
     }
-
-    // Pipe closed by app (or error) — send whatever we read to the viewer
-    wl_event_source_remove(pr->source);
-    pr->source = nullptr;
-    close(pr->read_fd);
-    pr->read_fd = -1;
-
-    if (pr->too_big) {
-        fprintf(stderr, "session: %s data for '%s' exceeds %u bytes, not sent\n",
-                pr->kind == XWM_SOURCE_DND       ? "drag"
-                : pr->kind == XWM_SOURCE_PRIMARY ? "primary selection"
-                                                 : "clipboard",
-                pr->mime, XWM_MAX_SEL_DATA_BYTES);
-        std::vector<uint8_t>().swap(pr->data);
-    }
-    send_source_data(pr->sess, pr->viewer_id, pr->kind, pr->mime, pr->data);
-
-    // Remove from session's list
-    auto &vec = pr->sess->pending_reads;
-    vec.erase(std::remove(vec.begin(), vec.end(), pr), vec.end());
     delete pr;
+}
+
+static int on_pipe_readable(int fd, uint32_t mask, void *data)
+{
+    auto *pr = static_cast<pending_read *>(data);
+    if (mask & WL_EVENT_ERROR)
+        finish_read(pr, false);
+    else if (xwm_source_done(fd, pr->data, pr->viewer->version))
+        finish_read(pr, true);
     return 0;
 }
 
-// ---------------------------------------------------------------------------
-// Start an async pipe read: send wl_data_source.send to the app and register
-// the read end with the event loop.
-// ---------------------------------------------------------------------------
-void begin_source_read(xwm_session *sess, struct wl_resource *source_res, const char *mime,
-                       uint64_t viewer_id, xwm_source_kind kind)
+static int read_timeout(void *data)
 {
-    int pipefd[2];
-    if (!source_res) { // no selection / drag (any more): nothing to read
-        send_source_data(sess, viewer_id, kind, mime, {});
-        return;
-    }
-    if (sess->pending_reads.size() >= MAX_PENDING_READS) {
-        fprintf(stderr, "session: %zu data reads in progress, request for '%s' refused\n",
-                sess->pending_reads.size(), mime);
-        send_source_data(sess, viewer_id, kind, mime, {});
-        return;
-    }
-    if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) {
-        send_source_data(sess, viewer_id, kind, mime, {});
-        return;
-    }
-    // Only the read end needs to be non-blocking; write end is for the app
-    int flags = fcntl(pipefd[1], F_GETFL, 0);
-    if (flags >= 0) fcntl(pipefd[1], F_SETFL, flags & ~O_NONBLOCK);
-
-    if (kind == XWM_SOURCE_PRIMARY)
-        zwp_primary_selection_source_v1_send_send(source_res, mime, pipefd[1]);
-    else
-        wl_data_source_send_send(source_res, mime, pipefd[1]);
-    close(pipefd[1]);
-
-    auto *pr      = new pending_read{};
-    pr->sess      = sess;
-    pr->read_fd   = pipefd[0];
-    pr->viewer_id = viewer_id;
-    pr->kind      = kind;
-    strncpy(pr->mime, mime, sizeof(pr->mime) - 1);
-    pr->source = wl_event_loop_add_fd(wl_display_get_event_loop(sess->state->display), pipefd[0],
-                                      WL_EVENT_READABLE | WL_EVENT_HANGUP, on_pipe_readable, pr);
-    if (!pr->source) {
-        close(pipefd[0]);
-        delete pr;
-        send_source_data(sess, viewer_id, kind, mime, {});
-        return;
-    }
-    sess->pending_reads.push_back(pr);
+    finish_read(static_cast<pending_read *>(data), false);
+    return 0;
 }
 
-void session_clipboard_destroy(xwm_session *sess)
+static void start_read(viewer_conn *v, xwm_source_kind kind, const xwm_sel_request &req,
+                       unsigned queued)
 {
-    // Cancel any outstanding pipe reads
-    for (auto *pr : sess->pending_reads) {
-        if (pr->source) {
-            wl_event_source_remove(pr->source);
-            pr->source = nullptr;
-        }
-        if (pr->read_fd >= 0) {
-            close(pr->read_fd);
-            pr->read_fd = -1;
-        }
-        delete pr;
+    auto *state  = v->sess->state;
+    auto *source = kind == XWM_SOURCE_DND       ? state->dnd_source
+                   : kind == XWM_SOURCE_PRIMARY ? state->psel_source
+                                                : state->sel_source;
+    int   fds[2];
+    if (!v->is_primary || !source || v->sess->pending_reads.size() >= MAX_PENDING_READS ||
+        pipe2(fds, O_CLOEXEC) < 0) {
+        for (unsigned i = 0; i <= queued; ++i) send_source_data(v, kind, req, {});
+        return;
     }
-    sess->pending_reads.clear();
+    auto *pr   = new pending_read{};
+    pr->viewer = v;
+    pr->req    = req;
+    pr->kind   = kind;
+    pr->queued = queued;
+    pr->fd     = fds[0];
+    v->sess->pending_reads.push_back(pr);
+    auto *loop = wl_display_get_event_loop(state->display);
+    pr->source = wl_event_loop_add_fd(loop, pr->fd, WL_EVENT_READABLE, on_pipe_readable, pr);
+    pr->timer  = wl_event_loop_add_timer(loop, read_timeout, pr);
+    if (fcntl(pr->fd, F_SETFL, O_NONBLOCK) < 0 || !pr->source || !pr->timer ||
+        wl_event_source_timer_update(pr->timer, XWM_SOURCE_TIMEOUT_MS) < 0) {
+        close(fds[1]);
+        finish_read(pr, false);
+        return;
+    }
+    if (kind == XWM_SOURCE_PRIMARY)
+        zwp_primary_selection_source_v1_send_send(source, req.mime, fds[1]);
+    else
+        wl_data_source_send_send(source, req.mime, fds[1]);
+    close(fds[1]);
+}
+
+void begin_source_read(viewer_conn *v, xwm_source_kind kind, const xwm_sel_request &req)
+{
+    if (!req.request_id) {
+        for (auto *pr : v->sess->pending_reads) {
+            if (pr->viewer == v && pr->kind == kind && !strcmp(pr->req.mime, req.mime)) {
+                if (++pr->queued >= 64) finish_read(pr, false);
+                return;
+            }
+        }
+    }
+    start_read(v, kind, req, 0);
+}
+
+void cancel_source_reads(viewer_conn *v, xwm_source_kind kind)
+{
+    auto &reads = v->sess->pending_reads;
+    for (;;) {
+        auto it = std::find_if(reads.begin(), reads.end(), [&](const pending_read *pr) {
+            return pr->viewer == v && pr->kind == kind;
+        });
+        if (it == reads.end()) return;
+        finish_read(*it, false);
+    }
+}
+
+void cancel_viewer_transfers(viewer_conn *v)
+{
+    if (v->fetch_timer) {
+        wl_event_source_remove(v->fetch_timer);
+        v->fetch_timer = nullptr;
+    }
+    if (v->dead)
+        v->fetches.clear();
+    else {
+        v->fetches.cancel(XWM_MSG_SEL_FETCHED);
+        v->fetches.cancel(XWM_MSG_PSEL_FETCHED);
+    }
+    for (auto kind : {XWM_SOURCE_SELECTION, XWM_SOURCE_PRIMARY, XWM_SOURCE_DND})
+        cancel_source_reads(v, kind);
 }
 
 // ---------------------------------------------------------------------------
@@ -179,34 +177,77 @@ static viewer_conn *selection_viewer(struct xwm_state *state, xwm_sel_kind kind)
 void session_send_sel_offer(struct xwm_state *state, xwm_sel_kind kind, const uint8_t *payload,
                             uint32_t len)
 {
-    if (viewer_conn *v = selection_viewer(state, kind))
+    if (viewer_conn *v = selection_viewer(state, kind)) {
+        cancel_source_reads(v, kind == XWM_SEL_PRIMARY ? XWM_SOURCE_PRIMARY : XWM_SOURCE_SELECTION);
         viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_OFFER : XWM_MSG_SEL_OFFER, payload,
                     len);
+    }
 }
 
 void session_send_sel_clear(struct xwm_state *state, xwm_sel_kind kind)
 {
-    if (viewer_conn *v = selection_viewer(state, kind))
+    if (viewer_conn *v = selection_viewer(state, kind)) {
+        cancel_source_reads(v, kind == XWM_SEL_PRIMARY ? XWM_SOURCE_PRIMARY : XWM_SOURCE_SELECTION);
         viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_CLEAR : XWM_MSG_SEL_CLEAR, nullptr,
                     0);
+    }
 }
 
-uint64_t session_send_sel_fetch(struct xwm_state *state, xwm_sel_kind kind, const char *mime)
+static int expire_fetches(void *data)
+{
+    auto *v = static_cast<viewer_conn *>(data);
+    v->fetches.expire();
+    if (v->fetches.waiting()) wl_event_source_timer_update(v->fetch_timer, 250);
+    return 0;
+}
+
+static void send_fetch(viewer_conn *v, xwm_sel_kind kind, const xwm_sel_request &req)
+{
+    viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCH : XWM_MSG_SEL_FETCH, &req,
+                xwm_request_size(v->version));
+}
+
+void session_send_sel_fetch(xwm_state *state, xwm_sel_kind kind, const char *mime, int fd)
 {
     viewer_conn *v = selection_viewer(state, kind);
-    if (!v) return 0;
-    xwm_sel_req req{};
-    strncpy(req.mime, mime, sizeof(req.mime) - 1);
-    viewer_send(v, kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCH : XWM_MSG_SEL_FETCH, &req,
-                sizeof(req));
-    // viewer_send may have disconnected it (queue limit); then nobody will answer.
-    return v->dead ? 0 : v->id;
+    if (!v) {
+        close(fd);
+        return;
+    }
+    if (!v->fetch_timer)
+        v->fetch_timer =
+            wl_event_loop_add_timer(wl_display_get_event_loop(state->display), expire_fetches, v);
+    if (!v->fetch_timer ||
+        (!v->fetches.waiting() && wl_event_source_timer_update(v->fetch_timer, 250) < 0)) {
+        close(fd);
+        return;
+    }
+    auto            reply = kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCHED : XWM_MSG_SEL_FETCHED;
+    xwm_sel_request req{};
+    if (v->fetches.add(v->version, reply, mime, fd, req)) send_fetch(v, kind, req);
+}
+
+void receive_fetch(viewer_conn *v, xwm_sel_kind kind, const uint8_t *data, size_t size)
+{
+    xwm_sel_reply hdr{};
+    if (!xwm_read_reply(v->version, data, size, hdr)) return;
+    auto reply = kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCHED : XWM_MSG_SEL_FETCHED;
+    bool next;
+    int  fd = v->fetches.take(reply, hdr, next);
+    if (fd >= 0)
+        data_device_write(v->sess->state, fd, data + xwm_reply_size(v->version), hdr.nbytes);
+    if (next) {
+        xwm_sel_request req{};
+        memcpy(req.mime, hdr.mime, sizeof(req.mime));
+        send_fetch(v, kind, req);
+    }
 }
 
 void session_send_dnd_start(struct xwm_state *state, const std::vector<uint8_t> &payload)
 {
     auto *sess = state->session;
     if (!sess) return;
+    if (auto *v = primary_viewer(sess)) cancel_source_reads(v, XWM_SOURCE_DND);
     send_to_primary(sess, XWM_MSG_DND_START, payload.data(), (uint32_t)payload.size());
 }
 
@@ -214,5 +255,6 @@ void session_send_dnd_cancel(struct xwm_state *state)
 {
     auto *sess = state->session;
     if (!sess) return;
+    if (auto *v = primary_viewer(sess)) cancel_source_reads(v, XWM_SOURCE_DND);
     send_to_primary(sess, XWM_MSG_DND_CANCEL, nullptr, 0);
 }

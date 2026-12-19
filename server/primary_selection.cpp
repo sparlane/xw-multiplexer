@@ -1,5 +1,4 @@
 #include "primary_selection.hpp"
-#include "data_device.hpp"
 #include "seat.hpp"
 #include "session.hpp"
 #include "state.hpp"
@@ -61,7 +60,7 @@ static void offer_receive(wl_client *, wl_resource *res, const char *mime, int32
         close(fd); // not (or no longer) offered: EOF
         return;
     }
-    data_device_request_incoming(state, XWM_SEL_PRIMARY, mime, fd);
+    session_send_sel_fetch(state, XWM_SEL_PRIMARY, mime, fd);
 }
 
 static void offer_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }

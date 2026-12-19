@@ -108,7 +108,10 @@ docker run --rm -v "$(pwd)":/package docker-debuild
 - Default popup placement assumes the parent window is at the screen origin.
 - Each viewer can send up to 64 clipboard, primary selection and drag transfers
   at once and buffer up to 64 MiB in total. Excess transfers return no data.
-  Concurrent requests for the same MIME type can still receive mismatched replies.
+  Protocol 26 matches replies by request ID. With older peers, same-type requests
+  wait for the previous reply. If that reply never arrives, reconnect to retry.
+  Sources have 10 seconds to provide data. Readers waiting for a reply get EOF
+  after 15 seconds or when the selection or primary viewer changes.
 - A frame over 64 MiB on the wire disconnects the viewer.
 - Sessions live in memory. Server and viewer need a common protocol version.
 

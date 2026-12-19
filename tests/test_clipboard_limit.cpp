@@ -71,19 +71,22 @@ static const wl_data_source_listener ds_listener = {ds_target,   ds_send,       
 
 static Viewer viewer;
 
-static void request(const char *mime)
+static uint64_t request(const char *mime)
 {
-    xwm_sel_req req{};
+    static uint64_t id = 0;
+    xwm_sel_request req{};
+    req.request_id = ++id;
     snprintf(req.mime, sizeof(req.mime), "%s", mime);
     viewer_send(&viewer, XWM_MSG_SEL_REQ, &req, sizeof(req));
+    return id;
 }
 
-static bool next_sel_data(App *a, xwm_sel_data_hdr *hdr, std::vector<uint8_t> *data, int timeout)
+static bool next_sel_data(App *a, xwm_sel_reply *hdr, std::vector<uint8_t> *data, int timeout)
 {
     Msg m;
     if (!viewer_wait_type(&viewer, a, XWM_MSG_SEL_DATA, timeout, &m)) return false;
-    *hdr = payload<xwm_sel_data_hdr>(m);
-    if (data) data->assign(m.data.begin() + sizeof(xwm_sel_data_hdr), m.data.end());
+    *hdr = payload<xwm_sel_reply>(m);
+    if (data) data->assign(m.data.begin() + sizeof(xwm_sel_reply), m.data.end());
     return true;
 }
 
@@ -114,7 +117,7 @@ int main(int argc, char **argv)
     CHECK(viewer_wait_type(&viewer, &a, XWM_MSG_SEL_OFFER, 2000), "SEL_OFFER");
 
     // 1. Small transfer
-    xwm_sel_data_hdr     hdr{};
+    xwm_sel_reply        hdr{};
     std::vector<uint8_t> data;
     mode = SendMode::Small;
     request("text/plain");
@@ -130,6 +133,25 @@ int main(int argc, char **argv)
     CHECK(next_sel_data(&a, &hdr, &data, 10000), "SEL_DATA for an oversized transfer");
     CHECK(hdr.nbytes == 0 && data.empty(), "oversized transfer sent %u bytes (want 0)", hdr.nbytes);
     CHECK(wl_display_roundtrip(a.dpy) >= 0, "app roundtrip after the oversized transfer");
+
+    // Complete the second pipe first. Its bytes must carry the second ID.
+    mode           = SendMode::Hold;
+    uint64_t ids[] = {request("text/plain"), request("text/plain")};
+    CHECK(!next_sel_data(&a, &hdr, nullptr, 300) && held_fds.size() == 2,
+          "same-type requests did not start concurrently");
+    if (held_fds.size() == 2) {
+        for (int i : {1, 0}) {
+            uint8_t byte = (uint8_t)('a' + i);
+            CHECK(write(held_fds[i], &byte, 1) == 1, "write held pipe");
+            close(held_fds[i]);
+            CHECK(next_sel_data(&a, &hdr, &data, 2000) && hdr.request_id == ids[i] &&
+                      data.size() == 1 && data.front() == byte,
+                  "misidentified reply %d", i);
+        }
+    } else {
+        for (int fd : held_fds) close(fd);
+    }
+    held_fds.clear();
 
     // 3. Many requests, pipes held open
     mode = SendMode::Hold;
@@ -150,9 +172,45 @@ int main(int argc, char **argv)
     CHECK(answered == MANY, "%d of %d requests answered", answered, MANY);
     CHECK(!next_sel_data(&a, &hdr, nullptr, 300), "more answers than requests");
 
+    // An older viewer may pipeline requests without IDs. Let the first
+    // read finish before asking the app for the second, then promote back.
+    Viewer old;
+    CHECK(viewer_connect(&old, argv[1], 25), "legacy viewer");
+    xwm_input_key key{};
+    key.key   = 30;
+    key.state = WL_KEYBOARD_KEY_STATE_PRESSED;
+    viewer_send(&old, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    xwm_sel_req legacy{"text/plain"};
+    for (int i = 0; i < 2; ++i) viewer_send(&old, XWM_MSG_SEL_REQ, &legacy, sizeof(legacy));
+    for (char byte : {'a', 'b'}) {
+        Msg msg;
+        CHECK(!viewer_wait_type(&old, &a, XWM_MSG_SEL_DATA, 300) && held_fds.size() == 1,
+              "legacy reads not serialized");
+        if (held_fds.empty()) break;
+        CHECK(write(held_fds.front(), &byte, 1) == 1, "write legacy byte");
+        close(held_fds.front());
+        held_fds.erase(held_fds.begin());
+        CHECK(viewer_wait_type(&old, &a, XWM_MSG_SEL_DATA, 2000, &msg) &&
+                  msg.data.size() == sizeof(xwm_sel_data_hdr) + 1 &&
+                  msg.data.back() == (uint8_t)byte,
+              "wrong legacy reply");
+    }
+    viewer_close(&old);
+    viewer_send(&viewer, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    key.state = WL_KEYBOARD_KEY_STATE_RELEASED;
+    viewer_send(&viewer, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+
     // 4. No selection any more
+    uint64_t cancelled_id = request("text/plain");
+    CHECK(!next_sel_data(&a, &hdr, nullptr, 300) && held_fds.size() == 1, "held request");
     wl_data_device_set_selection(dd, nullptr, 0);
     wl_data_source_destroy(src);
+    CHECK(next_sel_data(&a, &hdr, nullptr, 2000) && hdr.request_id == cancelled_id && !hdr.nbytes,
+          "clearing the selection did not fail the held request");
+    for (int fd : held_fds) {
+        CHECK(write(fd, "x", 1) < 0 && errno == EPIPE, "source pipe still open after clear");
+        close(fd);
+    }
     CHECK(viewer_wait_type(&viewer, &a, XWM_MSG_SEL_CLEAR, 2000), "SEL_CLEAR");
     request("text/plain");
     CHECK(next_sel_data(&a, &hdr, nullptr, 2000) && hdr.nbytes == 0,
