@@ -23,6 +23,7 @@ scan-report/
 .scan-build/
 tests/test_frame_codec
 tests/test_frame_damage
+tests/test_frame_large
 tests/test_primary_env
 tests/test_seat_clients
 tests/test_popup

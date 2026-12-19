@@ -39,9 +39,9 @@ static constexpr size_t DEFAULT_OUTBOUND_LIMIT = (size_t)128 * 1024 * 1024; // 1
 // Frames are not encoded when a surface commits.  Each viewer accumulates the
 // damage per surface and holds at most one placeholder queue entry per
 // surface; the FRAME is encoded from the latest snapshot when that entry
-// reaches the front of the queue.  A slow viewer therefore gets one update
-// covering everything that changed since its last frame, never stale pixels
-// and never lost damage.  CURSOR messages coalesce: an unsent one is replaced
+// reaches the front of the queue. Large frames enqueue their next strip
+// at the back while the current strip is encoded or written. Accumulated
+// damage follows the last strip.  CURSOR messages coalesce: an unsent one is replaced
 // by a newer one.
 // ---------------------------------------------------------------------------
 struct xwm_session;
@@ -58,7 +58,7 @@ struct frame_job {
     std::vector<xwm_rect> rects;
     xwm_encode_options    opts;
     // Output, written by the worker before it hands the job back
-    std::shared_ptr<std::vector<uint8_t>> msg; // header + payload; null if too big
+    std::shared_ptr<std::vector<uint8_t>> msg; // header + payload; null on error
     // Main thread only
     bool                  finished = false;
     std::vector<uint64_t> waiters; // viewer ids to flush when it's done
@@ -74,9 +74,10 @@ struct out_msg {
 
 // What one viewer has of one surface.
 struct viewer_surface {
-    pixman_region32_t dirty;          // changed since the last FRAME was encoded
-    bool              full   = true;  // next FRAME must be a full frame
-    bool              queued = false; // a placeholder FRAME entry is in outq
+    pixman_region32_t dirty;            // changed since the last FRAME was encoded
+    bool              full     = true;  // next FRAME must be a full frame
+    uint32_t          next_row = 0;     // next full-width band, zero outside a transfer
+    bool              queued   = false; // a placeholder FRAME entry is in outq
     uint32_t          width = 0, height = 0, format = 0, scale = 0; // as last sent
 
     viewer_surface() { pixman_region32_init(&dirty); }
@@ -149,7 +150,8 @@ static inline bool viewer_live(const viewer_conn *v) { return !v->dead && v->att
 // away as soon as no viewer queue still holds that frame.
 struct frame_cache {
     uint64_t                                  snapshot_gen = 0;
-    bool                                      zstd         = false; // its encoding
+    bool                                      band = false; // protocol 27 band vs legacy damage
+    bool                                      zstd = false; // its encoding
     std::vector<xwm_rect>                     rects;
     std::weak_ptr<const std::vector<uint8_t>> buf;
 };
@@ -210,7 +212,7 @@ void viewer_set_want_write(viewer_conn *v, bool want);
 // Write as much of the queue as the socket accepts without blocking.
 void    viewer_flush(viewer_conn *v);
 msg_buf build_msg(xwm_msg_type type, const void *payload, uint32_t len);
-// A message whose payload is `head` followed by `tail` (null if too big).
+// A message whose payload is `head` followed by `tail` (null on error).
 msg_buf build_msg2(xwm_msg_type type, const void *head, size_t head_len, const void *tail,
                    size_t tail_len);
 // Queue a message for a viewer and try to send it right away.  An unsent

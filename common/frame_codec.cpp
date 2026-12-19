@@ -12,8 +12,8 @@ static uint64_t covered_bytes(uint32_t width, uint32_t height, const std::vector
 }
 
 // Copy the covered pixels, tightly packed, to dst.
-static void gather(uint8_t *dst, uint32_t width, uint32_t height, const uint8_t *pixels,
-                   const std::vector<xwm_rect> &rects)
+void xwm_gather_pixels(uint8_t *dst, uint32_t width, uint32_t height, const uint8_t *pixels,
+                       const std::vector<xwm_rect> &rects)
 {
     if (rects.empty()) {
         memcpy(dst, pixels, (size_t)width * height * 4);
@@ -117,7 +117,7 @@ bool xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface
         std::vector<uint8_t> packed;
         if (!opt.packed && !rects.empty()) {
             packed.resize(raw);
-            gather(packed.data(), width, height, pixels, rects);
+            xwm_gather_pixels(packed.data(), width, height, pixels, rects);
             pixels = packed.data();
         }
         size_t cap = opt.zstd ? ZSTD_compressBound(raw) : compressBound((uLong)raw);
@@ -140,7 +140,7 @@ bool xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface
         if (opt.packed)
             memcpy(out.data() + prefix + hdr_len, pixels, raw);
         else
-            gather(out.data() + prefix + hdr_len, width, height, pixels, rects);
+            xwm_gather_pixels(out.data() + prefix + hdr_len, width, height, pixels, rects);
         fr.encoding         = XWM_ENC_RAW;
         fr.pixel_data_bytes = (uint32_t)raw;
     }
