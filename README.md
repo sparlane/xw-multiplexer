@@ -104,7 +104,7 @@ docker run --rm -v "$(pwd)":/package docker-debuild
 - Apps need software rendering (`wl_shm`). GPU-only buffers won't display.
 - The session has one output. Fractional scaling requires `wp_fractional_scale_v1`.
 - Default popup placement assumes the parent window is at the screen origin.
-- Held keys or buttons can stick on disconnect. Switching viewers can interrupt typing.
+- Switching viewers can interrupt typing.
 - Large clipboard transfers can stall or truncate. A frame over 64 MiB on the wire
   disconnects the viewer.
 - Sessions live in memory. Server and viewer need a common protocol version.

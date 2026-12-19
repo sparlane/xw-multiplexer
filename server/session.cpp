@@ -227,11 +227,11 @@ void viewer_disconnect(viewer_conn *v)
 
     // If this was the primary, promote the first surviving viewer
     if (was_primary) {
+        seat_release_all(sess->state);
         for (auto *other : sess->viewers) {
             if (viewer_live(other)) {
                 other->is_primary = true;
                 XWM_LOG_INFO << "session: promoted fd=" << other->fd << " to primary\n";
-                seat_release_all(sess->state);
                 apply_primary_env(sess);
                 xdg_shell_primary_changed(sess->state);
                 break;
