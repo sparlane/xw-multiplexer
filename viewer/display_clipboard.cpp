@@ -141,7 +141,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_SEL_REQ, mime, fd);
+                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_SEL_DATA, mime, fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
@@ -187,8 +187,7 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_DND_DATA_REQ, mime,
-                                    fd);
+                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_DND_DATA, mime, fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {

@@ -86,7 +86,7 @@ static void drop_source(ViewerDisplayImpl *impl)
 static void source_send(void *data, zwp_primary_selection_source_v1 *, const char *mime, int32_t fd)
 {
     auto *impl = (ViewerDisplayImpl *)data;
-    impl->sends.request(impl->conn ? impl->conn->fd() : -1, XWM_MSG_PSEL_REQ, mime, fd);
+    impl->sends.request(impl->conn ? impl->conn->fd() : -1, XWM_MSG_PSEL_DATA, mime, fd);
 }
 
 static void source_cancelled(void *data, zwp_primary_selection_source_v1 *src)

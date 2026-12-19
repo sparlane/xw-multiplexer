@@ -17,67 +17,75 @@ ClipboardSends::Send::~Send()
     close(fd);
 }
 
-void ClipboardSends::request(int server_fd, xwm_msg_type type, const char *mime, int fd)
+ClipboardSends::~ClipboardSends()
 {
-    xwm_msg_type reply;
-    switch (type) {
-    case XWM_MSG_SEL_REQ:
-        reply = XWM_MSG_SEL_DATA;
-        break;
-    case XWM_MSG_PSEL_REQ:
-        reply = XWM_MSG_PSEL_DATA;
-        break;
-    case XWM_MSG_DND_DATA_REQ:
-        reply = XWM_MSG_DND_DATA;
-        break;
-    default:
+    if (timer) g_source_remove(timer);
+}
+
+gboolean ClipboardSends::expire(gpointer data)
+{
+    auto *self = static_cast<ClipboardSends *>(data);
+    self->requests.expire();
+    if (self->requests.waiting()) return G_SOURCE_CONTINUE;
+    self->timer = 0;
+    return G_SOURCE_REMOVE;
+}
+
+void ClipboardSends::send_request(xwm_msg_type reply, const xwm_sel_request &req)
+{
+    auto type = reply == XWM_MSG_SEL_DATA    ? XWM_MSG_SEL_REQ
+                : reply == XWM_MSG_PSEL_DATA ? XWM_MSG_PSEL_REQ
+                                             : XWM_MSG_DND_DATA_REQ;
+    if (!xwm_send(server, type, &req, xwm_request_size(version))) requests.clear();
+}
+
+void ClipboardSends::request(int server_fd, xwm_msg_type reply, const char *mime, int fd)
+{
+    if (server_fd < 0 || requests.size() + sends.size() >= MAX_SENDS) {
         close(fd);
         return;
     }
-    xwm_sel_req req{};
-    if (server_fd < 0 || sends.size() >= MAX_SENDS || strlen(mime) >= sizeof(req.mime)) {
-        close(fd);
-        return;
-    }
-    memcpy(req.mime, mime, strlen(mime) + 1);
-    if (!xwm_send(server_fd, type, &req, sizeof(req))) {
-        close(fd);
-        return;
-    }
-    sends.emplace_back(this, reply, mime, fd);
+    server = server_fd;
+    if (!timer) timer = g_timeout_add(250, expire, this);
+    xwm_sel_request req{};
+    if (requests.add(version, reply, mime, fd, req)) send_request(reply, req);
 }
 
 void ClipboardSends::cancel(xwm_msg_type reply)
 {
+    requests.cancel(reply);
     sends.remove_if([reply](const Send &s) { return s.reply == reply; });
 }
 
 void ClipboardSends::deliver(xwm_msg_type reply, const std::vector<uint8_t> &payload)
 {
-    xwm_sel_data_hdr hdr;
-    if (payload.size() < sizeof(hdr)) return;
-    memcpy(&hdr, payload.data(), sizeof(hdr));
-    hdr.mime[sizeof(hdr.mime) - 1] = '\0';
-    auto it                        = std::find_if(sends.begin(), sends.end(), [&](const Send &s) {
-        return !s.source && s.reply == reply && s.mime == hdr.mime;
-    });
-    if (it == sends.end()) return;
+    xwm_sel_reply hdr{};
+    if (!xwm_read_reply(version, payload.data(), payload.size(), hdr)) return;
+    bool next;
+    int  fd = requests.take(reply, hdr, next);
+    if (next) {
+        xwm_sel_request req{};
+        memcpy(req.mime, hdr.mime, sizeof(req.mime));
+        send_request(reply, req);
+    }
+    if (fd < 0) return;
 
     size_t buffered = 0;
     for (const auto &s : sends) buffered += s.bytes.size();
     const size_t n = hdr.nbytes;
-    if (!n || n > payload.size() - sizeof(hdr) || n > XWM_MAX_SEL_DATA_BYTES ||
-        n > MAX_BUFFERED - buffered) {
-        sends.erase(it);
+    if (!n || n > MAX_BUFFERED - buffered) {
+        close(fd);
         return;
     }
 
-    int flags = fcntl(it->fd, F_GETFL);
+    sends.emplace_back(this, reply, fd);
+    auto it    = std::prev(sends.end());
+    int  flags = fcntl(it->fd, F_GETFL);
     if (flags < 0 || fcntl(it->fd, F_SETFL, unsigned(flags) | unsigned(O_NONBLOCK)) < 0) {
         sends.erase(it);
         return;
     }
-    const auto *bytes = payload.data() + sizeof(hdr);
+    const auto *bytes = payload.data() + xwm_reply_size(version);
     it->bytes.assign(bytes, bytes + n);
     it->source = g_unix_fd_add(it->fd, G_IO_OUT, writable, &*it);
     if (!it->source) sends.erase(it);

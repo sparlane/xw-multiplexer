@@ -15,14 +15,16 @@ static ViewerConnection &viewer()
     return conn;
 }
 
-static void expect_request(xwm_msg_type type)
+static uint64_t expect_request(xwm_msg_type type, uint32_t version = 25)
 {
-    xwm_msg_header h{};
-    xwm_sel_req    req{};
+    xwm_msg_header  h{};
+    xwm_sel_request req{};
     g_assert_cmpint(recv(server, &h, sizeof(h), MSG_WAITALL), ==, sizeof(h));
     g_assert_cmpuint(h.msg_type, ==, type);
-    g_assert_cmpint(recv(server, &req, sizeof(req), MSG_WAITALL), ==, sizeof(req));
+    g_assert_cmpuint(h.payload_length, ==, xwm_request_size(version));
+    g_assert_cmpint(recv(server, &req, h.payload_length, MSG_WAITALL), ==, h.payload_length);
     g_assert_cmpstr(req.mime, ==, "text/plain");
+    return req.request_id;
 }
 
 static std::vector<uint8_t> payload(size_t n)
@@ -82,7 +84,7 @@ static void slow_reader(xwm_msg_type request, xwm_msg_type reply, int flags)
     g_assert_cmpint(pipe2(p, flags), ==, 0);
     g_assert_cmpint(fcntl(p[1], F_SETPIPE_SZ, 4096), >, 0);
     g_assert_cmpint(fcntl(p[0], F_SETFL, O_NONBLOCK), ==, 0);
-    sends.request(viewer().fd(), request, "text/plain", p[1]);
+    sends.request(viewer().fd(), reply, "text/plain", p[1]);
     expect_request(request);
     const size_t n = 128 * 1024 + 37;
     sends.deliver(reply, payload(n)); // the wire buffer dies before the first write
@@ -114,7 +116,7 @@ static void check_cleanup()
         g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
         {
             ClipboardSends sends;
-            sends.request(viewer().fd(), XWM_MSG_SEL_REQ, "text/plain", p[1]);
+            sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
             expect_request(XWM_MSG_SEL_REQ);
             sends.deliver(XWM_MSG_SEL_DATA, payload(size_t{256} * 1024));
             g_main_context_iteration(nullptr, true);
@@ -136,8 +138,8 @@ static void check_cleanup()
 
 static void check_limits()
 {
-    ClipboardSends sends;
     for (bool waiting : {true, false}) {
+        ClipboardSends   sends;
         auto             bytes = payload(waiting ? 0 : XWM_MAX_SEL_DATA_BYTES);
         std::vector<int> readers;
         int              limit = waiting ? 64 : 4;
@@ -145,8 +147,8 @@ static void check_limits()
             int p[2];
             g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
             readers.push_back(p[0]);
-            sends.request(viewer().fd(), XWM_MSG_SEL_REQ, "text/plain", p[1]);
-            if (!waiting || i < limit) expect_request(XWM_MSG_SEL_REQ);
+            sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
+            if (!waiting || i == 0) expect_request(XWM_MSG_SEL_REQ);
             if (!waiting) sends.deliver(XWM_MSG_SEL_DATA, bytes);
             char c;
             g_assert_cmpint(read(p[0], &c, 1), ==, i == limit ? 0 : -1);
@@ -160,6 +162,70 @@ static void check_limits()
     }
 }
 
+static void check_matching(xwm_msg_type request, xwm_msg_type reply)
+{
+    ClipboardSends sends;
+    sends.set_version(26);
+    int      pipes[2][2];
+    uint64_t ids[2];
+    for (int i = 0; i < 2; ++i) {
+        g_assert_cmpint(pipe(pipes[i]), ==, 0);
+        sends.request(viewer().fd(), reply, "text/plain", pipes[i][1]);
+        ids[i] = expect_request(request, 26);
+        g_assert_cmpuint(ids[i], !=, 0);
+    }
+    g_assert_cmpuint(ids[0], !=, ids[1]);
+    for (int i : {1, 0}) {
+        xwm_sel_reply        hdr{"text/plain", 1, ids[i]};
+        std::vector<uint8_t> bytes(sizeof(hdr) + 1, (uint8_t)('a' + i));
+        memcpy(bytes.data(), &hdr, sizeof(hdr));
+        sends.deliver(reply, bytes);
+        sends.deliver(reply, bytes); // a duplicate must never consume another request
+        g_main_context_iteration(nullptr, true);
+        char c;
+        g_assert_cmpint(read(pipes[i][0], &c, 1), ==, 1);
+        g_assert_cmpint(c, ==, 'a' + i);
+        close(pipes[i][0]);
+    }
+}
+
+static void check_legacy()
+{
+    ClipboardSends sends;
+    sends.set_version(25);
+    int first[2], second[2];
+    g_assert_cmpint(pipe(first), ==, 0);
+    g_assert_cmpint(pipe(second), ==, 0);
+    sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", first[1]);
+    expect_request(XWM_MSG_SEL_REQ);
+    sends.cancel(XWM_MSG_SEL_DATA);
+    char c;
+    g_assert_cmpint(read(first[0], &c, 1), ==, 0);
+    close(first[0]);
+    sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", second[1]);
+    g_assert_cmpint(recv(server, &c, 1, MSG_DONTWAIT), ==, -1);
+    g_assert_cmpint(errno, ==, EAGAIN);
+    sends.deliver(XWM_MSG_SEL_DATA, payload(2)); // discard the late reply
+    expect_request(XWM_MSG_SEL_REQ);
+    sends.deliver(XWM_MSG_SEL_DATA, payload(0));
+    g_assert_cmpint(read(second[0], &c, 1), ==, 0);
+    close(second[0]);
+}
+
+static void check_timeout()
+{
+    ClipboardRequests requests;
+    int               p[2];
+    g_assert_cmpint(pipe(p), ==, 0);
+    xwm_sel_request req{};
+    g_assert_true(requests.add(26, XWM_MSG_SEL_FETCHED, "text/plain", p[1], req));
+    requests.expire(ClipboardRequests::Clock::now() + std::chrono::seconds(16));
+    char c;
+    g_assert_cmpint(read(p[0], &c, 1), ==, 0);
+    g_assert_false(requests.waiting());
+    close(p[0]);
+}
+
 int main()
 {
     alarm(15);
@@ -171,6 +237,11 @@ int main()
     slow_reader(XWM_MSG_SEL_REQ, XWM_MSG_SEL_DATA, 0);
     slow_reader(XWM_MSG_PSEL_REQ, XWM_MSG_PSEL_DATA, O_NONBLOCK);
     slow_reader(XWM_MSG_DND_DATA_REQ, XWM_MSG_DND_DATA, 0);
+    check_matching(XWM_MSG_SEL_REQ, XWM_MSG_SEL_DATA);
+    check_matching(XWM_MSG_PSEL_REQ, XWM_MSG_PSEL_DATA);
+    check_matching(XWM_MSG_DND_DATA_REQ, XWM_MSG_DND_DATA);
+    check_legacy();
+    check_timeout();
     check_cleanup();
     check_limits();
     close(server);
