@@ -161,6 +161,8 @@ fi
 if ./xw-view --session "nosuch-$$" --run true 2>/dev/null; then check xw-view-run-dead 1; fi
 "$conn_test"
 check test_viewer_conn $?
+./tests/test_clipboard_sends
+check test_clipboard_sends $?
 ./tests/test_frame_codec
 check test_frame_codec $?
 ./tests/test_positioner
