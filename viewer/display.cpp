@@ -980,6 +980,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         }
         h.session_name[sizeof(h.session_name) - 1] = '\0';
         impl->protocol_version                     = agreed;
+        impl->sends.set_version(agreed);
         XWM_LOG_INFO << "xw-view: connected to session '" << h.session_name << "' (protocol "
                      << agreed << ")\n";
         display_report_features(impl);

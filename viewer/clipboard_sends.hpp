@@ -1,5 +1,5 @@
 #pragma once
-#include "../common/wire.hpp"
+#include "../common/clipboard_requests.hpp"
 #include <glib.h>
 #include <list>
 #include <string>
@@ -14,8 +14,11 @@ class ClipboardSends
     ClipboardSends(const ClipboardSends &)            = delete;
     ClipboardSends &operator=(const ClipboardSends &) = delete;
 
+    ~ClipboardSends();
+    void set_version(uint32_t agreed) { version = agreed; }
+
     // Takes ownership of fd even when the request cannot be sent.
-    void request(int server_fd, xwm_msg_type request, const char *mime, int fd);
+    void request(int server_fd, xwm_msg_type reply, const char *mime, int fd);
     void deliver(xwm_msg_type reply, const std::vector<uint8_t> &payload);
     void cancel(xwm_msg_type reply);
 
@@ -23,18 +26,23 @@ class ClipboardSends
     struct Send {
         ClipboardSends      *owner;
         xwm_msg_type         reply;
-        std::string          mime;
         int                  fd;
         guint                source = 0;
         std::vector<uint8_t> bytes;
         size_t               offset = 0;
 
-        Send(ClipboardSends *queue, xwm_msg_type type, const char *name, int pipe_fd)
-            : owner(queue), reply(type), mime(name), fd(pipe_fd)
+        Send(ClipboardSends *queue, xwm_msg_type type, int pipe_fd)
+            : owner(queue), reply(type), fd(pipe_fd)
         {
         }
         ~Send();
     };
-    std::list<Send> sends; // stable GLib callback addresses, FIFO for same-MIME replies
-    static gboolean writable(int fd, GIOCondition condition, gpointer data);
+    uint32_t          version = XWM_PROTOCOL_MIN_VERSION;
+    int               server  = -1;
+    guint             timer   = 0;
+    ClipboardRequests requests;
+    std::list<Send>   sends; // stable GLib callback addresses
+    void              send_request(xwm_msg_type reply, const xwm_sel_request &req);
+    static gboolean   expire(gpointer data);
+    static gboolean   writable(int fd, GIOCondition condition, gpointer data);
 };

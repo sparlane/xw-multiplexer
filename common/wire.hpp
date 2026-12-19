@@ -704,6 +704,32 @@ struct __attribute__((packed)) xwm_sel_data_hdr {
     // followed by nbytes data bytes
 };
 
+// Protocol 26 extends both headers with a nonzero request ID, unique in
+// each direction on a connection. SEL, PSEL and DND replies echo it, even
+// on failure (zero data bytes, giving the reader EOF). Data follows the
+// entire negotiated header. Older peers exchange only the original prefix.
+static constexpr uint32_t      XWM_CLIPBOARD_IDS = 26;
+struct __attribute__((packed)) xwm_sel_request {
+    char     mime[128];
+    uint64_t request_id;
+};
+struct __attribute__((packed)) xwm_sel_reply {
+    char     mime[128];
+    uint32_t nbytes;
+    uint64_t request_id;
+};
+static_assert(offsetof(xwm_sel_request, request_id) == sizeof(xwm_sel_req));
+static_assert(offsetof(xwm_sel_reply, request_id) == sizeof(xwm_sel_data_hdr));
+
+static constexpr uint32_t xwm_request_size(uint32_t version)
+{
+    return version >= XWM_CLIPBOARD_IDS ? sizeof(xwm_sel_request) : sizeof(xwm_sel_req);
+}
+static constexpr uint32_t xwm_reply_size(uint32_t version)
+{
+    return version >= XWM_CLIPBOARD_IDS ? sizeof(xwm_sel_reply) : sizeof(xwm_sel_data_hdr);
+}
+
 // Largest clipboard / DnD transfer (nbytes) either side sends; with its
 // header it is the server's largest inbound message (16 MiB).  Data that
 // doesn't fit isn't transferred: the reader gets an empty transfer.  Every
@@ -711,6 +737,11 @@ struct __attribute__((packed)) xwm_sel_data_hdr {
 // answer.
 static constexpr uint32_t XWM_MAX_SEL_DATA_BYTES =
     16 * 1024 * 1024 - (uint32_t)sizeof(xwm_sel_data_hdr);
+
+static constexpr uint32_t xwm_sel_limit(uint32_t version)
+{
+    return 16 * 1024 * 1024 - xwm_reply_size(version);
+}
 
 // ---------------------------------------------------------------------------
 // Helper: write an XWM message header + payload to a fd (best-effort)

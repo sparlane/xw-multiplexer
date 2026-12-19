@@ -239,7 +239,7 @@ tests/test_slow_viewer: tests/test_slow_viewer.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 tests/test_clipboard_large: tests/test_clipboard_large.c $(GEN_CLIENT_C) $(GEN_CLIENT_H)
 	$(CC) -O0 -g -Wall -Wshadow -I. $(CFLAGS_CLIENT) $< $(GEN_CLIENT_C) -o $@ $(LIBS_CLIENT)
 
-tests/test_clipboard_sends: tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/clipboard_sends.hpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
+tests/test_clipboard_sends: tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/clipboard_sends.hpp common/clipboard_requests.hpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/connection.cpp -o $@ $(shell pkg-config --cflags --libs glib-2.0)
 
 tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
