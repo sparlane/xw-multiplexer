@@ -302,8 +302,76 @@ static void test_rejects()
     CHECK(apply_msg(fb, alias), "XWM_ENC_DIRTY alias rejected");
 }
 
+static void test_limits()
+{
+    constexpr size_t budget = XWM_MAX_VIEWER_PAYLOAD - sizeof(xwm_frame) - 2 * sizeof(xwm_rect);
+    CHECK(xwm_frame_fits(2, budget - 1), "one byte below limit");
+    CHECK(xwm_frame_fits(2, budget), "exact payload limit");
+    CHECK(!xwm_frame_fits(2, budget + 1), "one byte above limit");
+    CHECK(!xwm_frame_fits(3, budget), "extra rectangle metadata");
+    CHECK(!xwm_frame_fits(SIZE_MAX, 0), "rectangle count overflow");
+
+    std::vector<uint8_t>  image(XWM_MAX_VIEWER_PAYLOAD, 12), msg;
+    std::vector<xwm_rect> rects{{0, 0, 4096, 4095}, {0, 4095, 4084, 1}};
+    xwm_encode_options    opt{};
+    opt.compress        = false;
+    const size_t prefix = sizeof(xwm_msg_header);
+    CHECK(xwm_encode_frame(msg, prefix, 1, 4096, 4096, 1, 1, image.data(), rects, opt) &&
+              msg.size() == prefix + XWM_MAX_VIEWER_PAYLOAD,
+          "outer message header counted against payload");
+    xwm_framebuffer fb;
+    fb.width = fb.height = 4096;
+    fb.format            = 1;
+    fb.pixels            = std::move(image);
+    CHECK(xwm_apply_frame(fb, msg.data() + prefix, XWM_MAX_VIEWER_PAYLOAD, nullptr),
+          "exact-limit packet rejected");
+    msg.push_back(0);
+    CHECK(!xwm_apply_frame(fb, msg.data() + prefix, XWM_MAX_VIEWER_PAYLOAD + 1, nullptr),
+          "oversized payload accepted");
+    ++rects.back().w;
+    CHECK(!xwm_encode_frame(msg, prefix, 1, 4096, 4096, 1, 1, fb.pixels.data(), rects, opt) &&
+              msg.empty(),
+          "oversized rect update encoded");
+    CHECK(!xwm_encode_frame(msg, prefix, 1, 4096, 4096, 1, 1, fb.pixels.data(), {}, opt),
+          "oversized full frame encoded");
+}
+
+static void test_bands()
+{
+    constexpr uint32_t   w = 128, h = 64;
+    std::vector<uint8_t> pixels((size_t)w * h * 4, 9);
+    std::vector<uint8_t> msg;
+    xwm_framebuffer      fb;
+    xwm_encode_frame(msg, 0, 3, 1, 1, 1, 1, pixels.data(), {}, {});
+    CHECK(apply_msg(fb, msg), "baseline");
+    auto band = [&](uint16_t y, bool zstd) {
+        xwm_encode_options opt{};
+        opt.band = true;
+        opt.zstd = zstd;
+        CHECK(xwm_encode_frame(msg, 0, 3, w, h, 1, 2, pixels.data(), {{0, y, w, h / 2}}, opt),
+              "encode band");
+    };
+    band(h / 2, true);
+    CHECK(!apply_msg(fb, msg), "accepted last band first");
+    band(0, false);
+    CHECK(apply_msg(fb, msg) && !fb.bands.empty() && fb.width == 1 && fb.pixels.size() == 4,
+          "first band replaced previous image");
+    band(1, true);
+    CHECK(!apply_msg(fb, msg), "overlapping band");
+    pixels[0] = 5;
+    band(0, false);
+    CHECK(apply_msg(fb, msg), "restart at row zero");
+    band(h / 2, true);
+    std::vector<xwm_rect> damage;
+    CHECK(apply_msg(fb, msg, &damage) && fb.bands.empty() && fb.pixels == pixels && fb.width == w &&
+              fb.height == h && fb.scale == 2 && damage.empty(),
+          "last band didn't present the entire replacement");
+}
+
 int main()
 {
+    test_limits();
+    test_bands();
     test_round_trips();
     test_compression_choice();
     test_rejects();

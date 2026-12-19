@@ -84,6 +84,17 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_DND_DATA     = 0x63, // server→viewer: DnD data response
 };
 
+// Payload only: the outer xwm_msg_header is not part of payload_length.
+static constexpr uint32_t XWM_MAX_VIEWER_PAYLOAD    = 64u * 1024 * 1024;
+static constexpr uint32_t XWM_MAX_SURFACE_DIMENSION = 16384;
+static constexpr uint64_t XWM_MAX_FRAME_PIXELS      = 64u * 1024 * 1024;
+
+static constexpr bool xwm_valid_frame_size(uint32_t w, uint32_t h)
+{
+    return w && h && w <= XWM_MAX_SURFACE_DIMENSION && h <= XWM_MAX_SURFACE_DIMENSION &&
+           (uint64_t)w * h <= XWM_MAX_FRAME_PIXELS;
+}
+
 // Encoding values in XWM_MSG_FRAME: how the pixel data is compressed.  Which
 // pixels are covered is given separately by num_rects (see frame_codec.hpp).
 enum xwm_encoding : uint32_t {
@@ -92,6 +103,12 @@ enum xwm_encoding : uint32_t {
     XWM_ENC_DIRTY = 2, // accepted as an alias of XWM_ENC_ZLIB; not sent
     XWM_ENC_ZSTD  = 3, // v12: one zstd frame (with its content size)
 };
+
+// Protocol 27: OR this flag into the encoding for a full image sent in
+// consecutive, full-width rectangles. Row zero starts (or restarts) the
+// image. The last row completes it. Other surfaces can be interleaved.
+static constexpr uint32_t XWM_FRAME_BANDS_VERSION = 27;
+static constexpr uint32_t XWM_FRAME_BAND          = 1u << 31u;
 
 // Protocol versions.  The server's HELLO carries the newest version it
 // speaks and the oldest; the viewer's ATTACH_ACK carries the newest it
@@ -458,11 +475,18 @@ struct __attribute__((packed)) xwm_frame {
     uint32_t width;
     uint32_t height;
     uint32_t format;           // WL_SHM_FORMAT_*
-    uint32_t encoding;         // xwm_encoding
+    uint32_t encoding;         // xwm_encoding, optionally with XWM_FRAME_BAND
     uint32_t num_rects;        // 0 = whole surface, else rects covered
     uint32_t pixel_data_bytes; // bytes of (possibly compressed) pixel data after the rects
     uint32_t buffer_scale;     // wl_surface buffer scale (>= 1): pixels per logical unit
 };
+
+// Plan for an incompressible (RAW) update, including rectangle metadata.
+static constexpr bool xwm_frame_fits(size_t rects, uint64_t bytes)
+{
+    constexpr size_t budget = XWM_MAX_VIEWER_PAYLOAD - sizeof(xwm_frame);
+    return rects <= budget / sizeof(xwm_rect) && bytes <= budget - rects * sizeof(xwm_rect);
+}
 
 // ---------------------------------------------------------------------------
 // XWM_MSG_INPUT_KEY payload

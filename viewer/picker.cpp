@@ -164,11 +164,10 @@ static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
     bool alive = impl->conn->read_available((size_t)8 * 1024 * 1024);
 
     // Reject oversized payloads before buffering — prevents OOM from malformed messages
-    static constexpr uint32_t MAX_PAYLOAD_SIZE = 64 * 1024 * 1024; // 64 MiB
-    xwm_msg_header            hdr;
-    std::vector<uint8_t>      payload;
-    int                       r;
-    while ((r = impl->conn->next_message(&hdr, &payload, MAX_PAYLOAD_SIZE)) > 0)
+    xwm_msg_header       hdr;
+    std::vector<uint8_t> payload;
+    int                  r;
+    while ((r = impl->conn->next_message(&hdr, &payload, XWM_MAX_VIEWER_PAYLOAD)) > 0)
         handle_xwm_message(impl, hdr, payload);
     if (r < 0) {
         fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n", hdr.payload_length);

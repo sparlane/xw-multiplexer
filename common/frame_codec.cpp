@@ -3,16 +3,11 @@
 #include <zlib.h>
 #include <zstd.h>
 
-// Largest surface either side will handle (matches the viewer's limit), and a
-// cap on its area so one frame can't demand more than 256 MiB of pixels.
-static constexpr uint32_t MAX_DIMENSION = 16384;
-static constexpr uint64_t MAX_PIXELS    = (uint64_t)64 * 1024 * 1024;
-
-static size_t covered_bytes(uint32_t width, uint32_t height, const std::vector<xwm_rect> &rects)
+static uint64_t covered_bytes(uint32_t width, uint32_t height, const std::vector<xwm_rect> &rects)
 {
     if (rects.empty()) return (size_t)width * height * 4;
-    size_t n = 0;
-    for (const auto &r : rects) n += (size_t)r.w * r.h * 4;
+    uint64_t n = 0;
+    for (const auto &r : rects) n += (uint64_t)r.w * r.h * 4;
     return n;
 }
 
@@ -94,12 +89,16 @@ static size_t try_zstd(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t 
     return z;
 }
 
-void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
+bool xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
                       uint32_t height, uint32_t format, uint32_t buffer_scale,
                       const uint8_t *pixels, const std::vector<xwm_rect> &rects,
                       const xwm_encode_options &opt)
 {
-    const size_t raw     = covered_bytes(width, height, rects);
+    out.clear();
+    if (!xwm_valid_frame_size(width, height)) return false;
+    const uint64_t covered = covered_bytes(width, height, rects);
+    if (!xwm_frame_fits(rects.size(), covered)) return false;
+    const size_t raw     = (size_t)covered;
     const size_t hdr_len = sizeof(xwm_frame) + rects.size() * sizeof(xwm_rect);
 
     xwm_frame fr{};
@@ -110,35 +109,47 @@ void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface
     fr.num_rects    = (uint32_t)rects.size();
     fr.buffer_scale = buffer_scale;
 
-    out.clear();
+    if (opt.band && (rects.size() != 1 || rects[0].x || rects[0].w != width || !rects[0].h ||
+                     (uint32_t)rects[0].y + rects[0].h > height))
+        return false;
+
     if (opt.compress && raw > 0 && raw <= opt.compress_max_bytes) {
-        std::vector<uint8_t> packed(raw);
-        gather(packed.data(), width, height, pixels, rects);
+        std::vector<uint8_t> packed;
+        if (!opt.packed && !rects.empty()) {
+            packed.resize(raw);
+            gather(packed.data(), width, height, pixels, rects);
+            pixels = packed.data();
+        }
         size_t cap = opt.zstd ? ZSTD_compressBound(raw) : compressBound((uLong)raw);
         out.resize(prefix + hdr_len + cap);
         uint8_t *dst = out.data() + prefix + hdr_len;
-        size_t   z   = opt.zstd ? try_zstd(dst, cap, packed.data(), raw, opt)
-                                : try_deflate(dst, cap, packed.data(), raw, opt);
+        size_t   z   = opt.zstd ? try_zstd(dst, cap, pixels, raw, opt)
+                                : try_deflate(dst, cap, pixels, raw, opt);
         if (z > 0) {
             out.resize(prefix + hdr_len + z);
             fr.encoding         = opt.zstd ? XWM_ENC_ZSTD : XWM_ENC_ZLIB;
             fr.pixel_data_bytes = (uint32_t)z;
         } else {
             out.resize(prefix + hdr_len + raw);
-            memcpy(out.data() + prefix + hdr_len, packed.data(), raw);
+            memcpy(out.data() + prefix + hdr_len, pixels, raw);
             fr.encoding         = XWM_ENC_RAW;
             fr.pixel_data_bytes = (uint32_t)raw;
         }
     } else {
         out.resize(prefix + hdr_len + raw);
-        gather(out.data() + prefix + hdr_len, width, height, pixels, rects);
+        if (opt.packed)
+            memcpy(out.data() + prefix + hdr_len, pixels, raw);
+        else
+            gather(out.data() + prefix + hdr_len, width, height, pixels, rects);
         fr.encoding         = XWM_ENC_RAW;
         fr.pixel_data_bytes = (uint32_t)raw;
     }
+    if (opt.band) fr.encoding |= XWM_FRAME_BAND;
     memset(out.data(), 0, prefix);
     memcpy(out.data() + prefix, &fr, sizeof(fr));
     if (!rects.empty())
         memcpy(out.data() + prefix + sizeof(fr), rects.data(), rects.size() * sizeof(xwm_rect));
+    return true;
 }
 
 static bool fail(const char **error, const char *msg)
@@ -150,12 +161,14 @@ static bool fail(const char **error, const char *msg)
 bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
                      std::vector<xwm_rect> *rects_out, const char **error)
 {
+    if (len > XWM_MAX_VIEWER_PAYLOAD) return fail(error, "frame exceeds payload limit");
     if (len < sizeof(xwm_frame)) return fail(error, "payload shorter than frame header");
     xwm_frame fr;
     memcpy(&fr, payload, sizeof(fr));
-    if (fr.width == 0 || fr.height == 0 || fr.width > MAX_DIMENSION || fr.height > MAX_DIMENSION)
-        return fail(error, "bad frame dimensions");
-    if ((uint64_t)fr.width * fr.height > MAX_PIXELS) return fail(error, "frame too large");
+    if (!xwm_valid_frame_size(fr.width, fr.height)) return fail(error, "bad frame dimensions");
+    const bool band = fr.encoding & XWM_FRAME_BAND;
+    fr.encoding &= ~XWM_FRAME_BAND;
+    if (band && fr.num_rects != 1) return fail(error, "expected one band rectangle");
     if (fr.buffer_scale < 1 || fr.buffer_scale > XWM_MAX_BUFFER_SCALE)
         return fail(error, "bad buffer scale");
     if (fr.num_rects > fr.width * (size_t)fr.height) return fail(error, "too many rects");
@@ -171,15 +184,26 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     }
 
     const bool partial = !rects.empty();
-    if (partial &&
-        (fb.width != fr.width || fb.height != fr.height || fb.format != fr.format ||
-         fb.scale != fr.buffer_scale || fb.pixels.size() != (size_t)fr.width * fr.height * 4))
+    if (band) {
+        const auto &r    = rects.front();
+        const auto &prev = fb.assembling;
+        if (r.x || r.w != fr.width) return fail(error, "band must span the surface");
+        if (r.y &&
+            (prev.surface_id != fr.surface_id || prev.width != fr.width ||
+             prev.height != fr.height || prev.format != fr.format ||
+             prev.buffer_scale != fr.buffer_scale || fb.bands.size() != (size_t)r.y * fr.width * 4))
+            return fail(error, "nonconsecutive frame bands");
+    } else if (partial && (!fb.bands.empty() || fb.width != fr.width || fb.height != fr.height ||
+                           fb.format != fr.format || fb.scale != fr.buffer_scale ||
+                           fb.pixels.size() != (size_t)fr.width * fr.height * 4))
         return fail(error, "rect update does not match current framebuffer");
 
     const uint8_t *data     = payload + sizeof(fr) + rects_len;
     const size_t   data_len = len - sizeof(fr) - rects_len;
-    const size_t   expected = covered_bytes(fr.width, fr.height, rects);
-    if (data_len < fr.pixel_data_bytes) return fail(error, "payload shorter than pixel data");
+    const uint64_t covered  = covered_bytes(fr.width, fr.height, rects);
+    if (covered > XWM_MAX_FRAME_PIXELS * 4) return fail(error, "too many covered pixels");
+    const size_t expected = (size_t)covered;
+    if (data_len != fr.pixel_data_bytes) return fail(error, "pixel payload length mismatch");
 
     std::vector<uint8_t> inflated;
     const uint8_t       *src = data;
@@ -218,7 +242,24 @@ bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
     }
 
     // Validated: apply.
-    if (!partial) {
+    if (band) {
+        if (!rects.front().y) {
+            fb.assembling = fr;
+            fb.bands.clear();
+            fb.bands.reserve((size_t)fr.width * fr.height * 4);
+        }
+        fb.bands.insert(fb.bands.end(), src, src + expected);
+        if (fb.bands.size() == (size_t)fr.width * fr.height * 4) {
+            fb.pixels = std::move(fb.bands);
+            fb.bands.clear();
+            fb.width  = fr.width;
+            fb.height = fr.height;
+            fb.format = fr.format;
+            fb.scale  = fr.buffer_scale;
+        }
+        rects.clear();
+    } else if (!partial) {
+        std::vector<uint8_t>().swap(fb.bands);
         fb.width  = fr.width;
         fb.height = fr.height;
         fb.format = fr.format;

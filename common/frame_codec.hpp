@@ -31,6 +31,10 @@ struct xwm_framebuffer {
     uint32_t             format = 0;
     uint32_t             scale  = 1; // buffer scale: pixels per logical unit
     std::vector<uint8_t> pixels;     // width*height*4, tightly packed
+
+    // The last complete image stays available for redraw during a transfer.
+    xwm_frame            assembling{};
+    std::vector<uint8_t> bands; // nonempty until the last row arrives
 };
 
 struct xwm_encode_options {
@@ -41,20 +45,25 @@ struct xwm_encode_options {
     double min_sample_ratio   = 1.5;       // ...and send raw if it shrinks less
     bool   zstd               = false;     // XWM_ENC_ZSTD rather than ZLIB (viewers at 12+)
     int    zstd_level         = 1;
+    bool   packed             = false; // input already contains just the covered pixels
+    bool   band               = false; // one full-width strip of a replacement image
 };
 
 // Encode a FRAME payload into out (which is cleared), leaving `prefix` zero
 // bytes at the front for the caller's message header.  `pixels` is the whole
 // surface, tightly packed.  Empty `rects` sends the full surface; rects must
-// lie within the surface.
-void xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
+// lie within the surface. Returns false with empty output when the worst
+// case (RAW) would exceed the wire limit. With opt.packed, pixels points
+// to the concatenated rectangle rows instead of a whole surface.
+bool xwm_encode_frame(std::vector<uint8_t> &out, size_t prefix, uint32_t surface_id, uint32_t width,
                       uint32_t height, uint32_t format, uint32_t buffer_scale,
                       const uint8_t *pixels, const std::vector<xwm_rect> &rects,
                       const xwm_encode_options &opt);
 
 // Apply a FRAME payload to fb.  A full frame (re)initialises fb; a rect update
 // requires fb to already match the frame's size, format and buffer scale.  On success,
-// fills *rects (if non-null) with the updated rects (empty = whole surface).
+// a band leaves fb.bands nonempty until the full image can be presented.
+// Fills *rects (if non-null) with the updated rects (empty = whole surface).
 // Returns false, leaving fb unchanged, if the payload is malformed or
 // doesn't apply; *error (if non-null) then says why.
 bool xwm_apply_frame(xwm_framebuffer &fb, const uint8_t *payload, size_t len,
