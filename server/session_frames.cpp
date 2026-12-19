@@ -175,12 +175,12 @@ encode_frame_for_viewer(viewer_conn *v, uint32_t surface_id, std::shared_ptr<fra
     auto msg = std::make_shared<std::vector<uint8_t>>();
     xwm_encode_frame(*msg, sizeof(xwm_msg_header), surface_id, w, h, fmt, sc, surf->snapshot.data(),
                      rects, opts);
-    const size_t payload = msg->size() - sizeof(xwm_msg_header);
-    if (payload > UINT32_MAX) {
-        fprintf(stderr, "session: FRAME of %zu bytes exceeds wire limit, dropped\n", payload);
+    if (msg->empty()) {
+        fprintf(stderr, "session: FRAME for surface %u exceeds wire limit, dropped\n", surface_id);
         vs.full = true;
         return nullptr;
     }
+    const size_t   payload = msg->size() - sizeof(xwm_msg_header);
     xwm_msg_header hdr{(uint32_t)XWM_MSG_FRAME, (uint32_t)payload};
     memcpy(msg->data(), &hdr, sizeof(hdr));
 
@@ -208,8 +208,8 @@ static void frame_worker_run(frame_worker *w)
         auto msg = std::make_shared<std::vector<uint8_t>>();
         xwm_encode_frame(*msg, sizeof(xwm_msg_header), j->surface_id, j->w, j->h, j->fmt, j->scale,
                          j->pixels.data(), j->rects, j->opts);
-        const size_t payload = msg->size() - sizeof(xwm_msg_header);
-        if (payload <= UINT32_MAX) {
+        if (!msg->empty()) {
+            const size_t   payload = msg->size() - sizeof(xwm_msg_header);
             xwm_msg_header hdr{(uint32_t)XWM_MSG_FRAME, (uint32_t)payload};
             memcpy(msg->data(), &hdr, sizeof(hdr));
             j->msg = std::move(msg);

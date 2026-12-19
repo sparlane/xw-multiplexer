@@ -1303,6 +1303,8 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         if (payload.size() < sizeof(xwm_frame)) break;
         xwm_frame fhdr;
         memcpy(&fhdr, payload.data(), sizeof(fhdr));
+        if ((fhdr.encoding & XWM_FRAME_BAND) && impl->protocol_version < XWM_FRAME_BANDS_VERSION)
+            break;
         if (fhdr.width > MAX_SURFACE_DIMENSION || fhdr.height > MAX_SURFACE_DIMENSION) {
             fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit, discarding\n",
                     fhdr.width, fhdr.height);
@@ -1328,6 +1330,7 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             if (fb.pixels.empty()) impl->framebuffers.erase(fhdr.surface_id);
             break;
         }
+        if (!fb.bands.empty()) break; // wait for the rest of the image
         xwm_frame full_hdr        = fhdr;
         full_hdr.encoding         = XWM_ENC_RAW;
         full_hdr.num_rects        = 0;

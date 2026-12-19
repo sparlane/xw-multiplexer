@@ -17,7 +17,7 @@
 
 // Maximum allowed surface dimension per axis; guards against integer overflow
 // in width*height*4 and OOM from malformed/malicious XWM messages.
-static constexpr uint32_t MAX_SURFACE_DIMENSION = 16384;
+static constexpr uint32_t MAX_SURFACE_DIMENSION = XWM_MAX_SURFACE_DIMENSION;
 
 class ViewerConnection;
 struct ViewerDisplayImpl;
