@@ -219,6 +219,8 @@ while [ ! -S "$vsock2" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 sleep 0.1
 WAYLAND_DISPLAY=$sock2 ./tests/test_frame_damage "$vsock2"
 check worker/test_frame_damage $?
+WAYLAND_DISPLAY=$sock2 ./tests/test_frame_large "$vsock2"
+check worker/test_frame_large $?
 WAYLAND_DISPLAY=$sock2 ./tests/test_slow_viewer "$vsock2"
 check worker/test_slow_viewer $?
 if ./xw-view --session "$sock2" --run true 2>/dev/null; then check no-run 1; fi
@@ -231,7 +233,7 @@ wait $spid2; check worker/xw-server $?
 # not look like an unresponsive app or a slow wake-up.
 sock3=xwm-$label-ping-$$
 vsock3=$XDG_RUNTIME_DIR/xwm-$sock3.viewer.sock
-XWM_PING_INTERVAL_MS=300 XWM_IDLE_FRAME_INTERVAL_MS=500 "$server" --socket "$sock3" &
+XWM_FRAME_WORKER=0 XWM_PING_INTERVAL_MS=300 XWM_IDLE_FRAME_INTERVAL_MS=500 "$server" --socket "$sock3" &
 spid3=$!
 i=0
 while [ ! -S "$vsock3" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -240,6 +242,8 @@ WAYLAND_DISPLAY=$sock3 ./tests/test_ping "$vsock3"
 check test_ping $?
 WAYLAND_DISPLAY=$sock3 ./tests/test_idle_frames "$vsock3"
 check test_idle_frames $?
+WAYLAND_DISPLAY=$sock3 ./tests/test_frame_large "$vsock3"
+check synchronous/test_frame_large $?
 kill -TERM $spid3 2>/dev/null
 wait $spid3; check ping/xw-server $?
 

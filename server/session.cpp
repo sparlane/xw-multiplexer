@@ -302,20 +302,18 @@ void viewer_flush(viewer_conn *v)
                 std::shared_ptr<const std::vector<uint8_t>> done = m.job->msg;
                 m.job.reset();
                 if (!done) {
-                    // Too big for the wire: dropped.  Its damage was taken
-                    // from the viewer's dirty region, so the next frame for
-                    // this surface must be a full one.
-                    auto vs = v->surfaces.find(m.frame_surface);
-                    if (vs != v->surfaces.end()) vs->second.full = true;
-                    v->outq.pop_front();
+                    // Discard any dependent strips. The next commit must
+                    // restart with a complete image, including a legacy base.
+                    viewer_forget_surface(v, m.frame_surface);
                     continue;
                 }
                 m.buf = std::move(done);
             }
             v->out_bytes += m.buf->size();
             // Same rule as viewer_enqueue: one message may exceed the limit,
-            // a backlog behind it may not.
-            if (v->out_bytes > v->sess->outbound_limit && v->outq.size() > 1) {
+            // a backlog behind it may not. A queued continuation
+            // has no bytes until its turn at the front.
+            if (v->out_bytes > v->sess->outbound_limit && v->out_bytes > m.buf->size()) {
                 fprintf(stderr,
                         "session: viewer fd=%d backlog %zu bytes exceeds limit %zu, "
                         "disconnecting\n",

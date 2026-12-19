@@ -13,6 +13,10 @@
  * zlib-deflated, with XWM_ENC_ZSTD it is one zstd frame recording its
  * content size (protocol 12), and with XWM_ENC_RAW it is sent as is.
  *
+ * Protocol 27 can set XWM_FRAME_BAND on a single full-width rectangle.
+ * These rectangles replace the full image in row order, starting at y=0.
+ * The viewer stages them separately until the last row arrives.
+ *
  * A rect update is only valid against a framebuffer of the same width,
  * height, format and buffer scale; the server sends a full frame first and
  * whenever any of those change.  buffer_scale must be 1..XWM_MAX_BUFFER_SCALE.
@@ -48,6 +52,10 @@ struct xwm_encode_options {
     bool   packed             = false; // input already contains just the covered pixels
     bool   band               = false; // one full-width strip of a replacement image
 };
+
+// Copy the covered rows into a tightly packed worker buffer.
+void xwm_gather_pixels(uint8_t *dst, uint32_t width, uint32_t height, const uint8_t *pixels,
+                       const std::vector<xwm_rect> &rects);
 
 // Encode a FRAME payload into out (which is cleared), leaving `prefix` zero
 // bytes at the front for the caller's message header.  `pixels` is the whole

@@ -87,7 +87,7 @@ enum xwm_msg_type : uint32_t {
 // Payload only: the outer xwm_msg_header is not part of payload_length.
 static constexpr uint32_t XWM_MAX_VIEWER_PAYLOAD    = 64u * 1024 * 1024;
 static constexpr uint32_t XWM_MAX_SURFACE_DIMENSION = 16384;
-static constexpr uint64_t XWM_MAX_FRAME_PIXELS      = 64u * 1024 * 1024;
+static constexpr uint64_t XWM_MAX_FRAME_PIXELS      = 64ULL * 1024 * 1024;
 
 static constexpr bool xwm_valid_frame_size(uint32_t w, uint32_t h)
 {
@@ -156,7 +156,8 @@ static constexpr uint32_t XWM_FRAME_BAND          = 1u << 31u;
 //  25: POPUP_PLACE carries xwm_popup_place_parent and may have
 //      XWM_POPUP_PLACE_PARENT_CONFIGURE (set_parent_size/_configure)
 //  26: SEL, PSEL and DND requests and data replies carry request IDs.
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 26;
+//  27: FRAME can replace a surface in consecutive full-width bands.
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 27;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share

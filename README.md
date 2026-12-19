@@ -112,7 +112,11 @@ docker run --rm -v "$(pwd)":/package docker-debuild
   wait for the previous reply. If that reply never arrives, reconnect to retry.
   Sources have 10 seconds to provide data. Readers waiting for a reply get EOF
   after 15 seconds or when the selection or primary viewer changes.
-- A frame over 64 MiB on the wire disconnects the viewer.
+- Surfaces can be up to 16,384 pixels per side and 67,108,864 pixels in total.
+  The server splits updates that would exceed the 64 MiB message payload limit
+  into horizontal strips. Protocol 27 viewers display the image once all strips
+  arrive. Older viewers fill in the image progressively, starting from a blank
+  frame on attachment or resize.
 - Sessions live in memory. Server and viewer need a common protocol version.
 
 ## Contributing
