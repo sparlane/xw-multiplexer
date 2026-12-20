@@ -446,10 +446,18 @@ int main(int argc, char **argv)
         p.button_state = WL_POINTER_BUTTON_STATE_RELEASED;
         viewer_send(&v, XWM_MSG_INPUT_PTR, &p, sizeof(p));
         pump(&a, &v, 50);
+        // Destroy only the local proxy. Detaching the viewer will send
+        // leave/frame to it, which libwayland discards without a callback.
         wl_pointer_destroy(ptr);
     }
 
     viewer_close(&v);
+
+    // Make the app fd readable before reconnecting. The viewer wait must
+    // still service its socket even if no live Wayland object gets an event.
+    pollfd app_fd{wl_display_get_fd(a.dpy), POLLIN, 0};
+    CHECK(poll(&app_fd, 1, 2000) > 0 && (app_fd.revents & POLLIN),
+          "8: no pointer events on detach");
 
     // 6. A primary viewer at 20: fullscreen isn't granted, minimize ignored
     Viewer old;
