@@ -323,6 +323,9 @@ tests/test_window_state: tests/test_window_state.cpp tests/harness.hpp common/wi
 tests/test_decoration: tests/test_decoration.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o tests/xdg-decoration-unstable-v1-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_decoration.cpp tests/xdg-shell-client.o tests/xdg-decoration-unstable-v1-client.o -o $@ $(LIBS_CLIENT)
 
+tests/test_configure: tests/test_configure.cpp $(filter-out viewer/main.o,$(VIEWER_OBJS))
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags $(PC_FILES_VIEWER)) $^ -o $@ $(LIBS_VIEWER)
+
 tests/test_nested: tests/test_nested.cpp tests/harness.hpp common/wire.hpp common/frame_codec.cpp common/frame_codec.hpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o tests/xdg-decoration-unstable-v1-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o tests/xdg-decoration-unstable-v1-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
 
@@ -337,7 +340,7 @@ TEST_BINS := tests/test_client tests/test_viewer_connect \
              tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region \
              tests/test_positioner tests/test_hostile_client tests/test_subsurface \
              tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping \
-             tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested \
+             tests/test_idle_frames tests/test_version tests/test_scroll tests/test_configure tests/test_nested \
              tests/test_presentation tests/test_cursor_shape \
              tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale \
              tests/test_window_geometry tests/test_window_state tests/test_decoration
@@ -367,6 +370,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_idle_frames     frame callbacks slow down with no viewer attached (ping's server)
 #  test_version         protocol version negotiation; unknown messages are skipped
 #  test_scroll          scroll frames reach the app as its wl_pointer version allows
+#  test_configure       delayed toplevel configure inside a second xw-server
 #  test_nested          xw-view end to end, inside a second xw-server
 #  test_presentation    wp_presentation feedback: presented at the tick, or discarded
 #  test_cursor_shape    wp_cursor_shape_v1 shapes reach viewers as CURSOR_SHAPE
@@ -422,7 +426,7 @@ clean:
 	      tests/test_clipboard_large \
 	      tests/test_viewer_conn tests/test_clipboard_sends tests/test_frame_codec tests/test_frame_damage tests/test_frame_large \
 	      tests/test_primary_env tests/test_seat_clients tests/test_popup tests/test_input_region tests/test_positioner \
-	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping tests/test_idle_frames tests/test_version tests/test_scroll tests/test_nested tests/test_presentation tests/test_cursor_shape tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale tests/test_window_geometry tests/test_window_state tests/test_decoration \
+	      tests/test_hostile_client tests/test_subsurface tests/test_clipboard_limit tests/test_viewer_uid tests/test_ping tests/test_idle_frames tests/test_version tests/test_scroll tests/test_configure tests/test_nested tests/test_presentation tests/test_cursor_shape tests/test_primary_selection tests/test_viewporter tests/test_fractional_scale tests/test_window_geometry tests/test_window_state tests/test_decoration \
 	      tests/*-client.o \
 	      $(GEN_C) $(GEN_H) \
 	      *.d server/*.d viewer/*.d common/*.d common/*.o
@@ -500,7 +504,7 @@ NODEPS        = $(filter-out -MMD -MP,$(1))
 
 tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(SERVER_SRCS) -- $(call NODEPS,$(CXXFLAGS)) -I.
-	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
+	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) tests/test_configure.cpp -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_clipboard_sends.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)

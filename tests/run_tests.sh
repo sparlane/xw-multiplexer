@@ -131,6 +131,8 @@ i=0
 while [ ! -S "$ovsock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 WAYLAND_DISPLAY=$sock ./tests/test_nested "$vsock" "$osock" "$ovsock" ./xw-view
 check test_nested $?
+GSK_RENDERER=cairo GTK_A11Y=none WAYLAND_DISPLAY=$osock ./tests/test_configure
+check test_configure $?
 kill -TERM $opid 2>/dev/null
 wait $opid; check outer/xw-server $?
 # xw-view --run: the server starts the program, in its own environment

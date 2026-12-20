@@ -55,11 +55,16 @@ static uint32_t configure_state_for(const ViewerDisplayImpl *impl, uint32_t bits
     return 0;
 }
 
+static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_framebuffer &fb,
+                            const std::vector<xwm_rect> &rects);
+
 static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t serial)
 {
-    auto *vs       = (ViewerSurface *)data;
-    vs->configured = true;
-    if (vs->has_pending_config && vs->impl && vs->impl->conn && !vs->hidden) {
+    auto *vs = (ViewerSurface *)data;
+    if (vs->hidden || surf != vs->xdg_surf) return;
+    xdg_surface_ack_configure(surf, serial);
+    vs->configure_serial = serial;
+    if (vs->has_pending_config && vs->impl->conn) {
         xwm_surface_configure cfg{};
         cfg.surface_id = vs->id;
         cfg.width      = vs->pending_config_width;
@@ -68,14 +73,14 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
         vs->impl->conn->enqueue(XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
         vs->has_pending_config = false;
     }
-    vs->configure_serial = serial;
-    xdg_surface_ack_configure(surf, serial);
 
-    // After vs_show() re-creates the xdg_toplevel, reattach the last frame
-    if (vs->needs_reattach) {
-        vs->needs_reattach = false;
-        if (vs->impl) display_redraw_surface(vs->impl, vs->id);
-    }
+    // A role's first configure unlocks the latest complete image. Later
+    // configures only forward state, leaving repainting to incoming frames.
+    if (vs->configured) return;
+    vs->configured = true;
+    auto fb        = vs->impl->framebuffers.find(vs->id);
+    if (fb != vs->impl->framebuffers.end() && !fb->second.pixels.empty())
+        vs_render_frame(vs->impl, vs, fb->second, {});
 }
 static const struct xdg_surface_listener xdg_surf_listener = {
     .configure = xdg_surf_configure,
@@ -376,13 +381,6 @@ static bool pending_should_show(ViewerDisplayImpl *impl, const PendingSurface &p
 }
 
 // ---------------------------------------------------------------------------
-// Create a viewer window for a new surface
-// ---------------------------------------------------------------------------
-static void vs_destroy(ViewerSurface *vs);
-
-// The app's window geometry and size limits on our real window, if it set
-// any (applied by the next commit).
-// ---------------------------------------------------------------------------
 // Decorations (xdg-decoration): the real compositor draws a window's title
 // bar when its app was told server_side
 // ---------------------------------------------------------------------------
@@ -469,16 +467,18 @@ static void vs_apply_geometry(ViewerDisplayImpl *impl, ViewerSurface *vs)
 
 static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn)
 {
-    auto *vs               = new ViewerSurface{};
-    vs->id                 = sn.surface_id;
-    vs->format             = sn.format;
-    vs->bufs.impl          = impl;
-    vs->bufs.id            = sn.surface_id;
-    vs->width              = sn.width;
-    vs->height             = sn.height;
-    vs->configured         = false;
-    vs->impl               = impl;
-    vs->has_pending_config = false;
+    if (sn.width > MAX_SURFACE_DIMENSION || sn.height > MAX_SURFACE_DIMENSION) {
+        fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", sn.width, sn.height);
+        return nullptr;
+    }
+    auto *vs      = new ViewerSurface{};
+    vs->id        = sn.surface_id;
+    vs->format    = sn.format;
+    vs->bufs.impl = impl;
+    vs->bufs.id   = sn.surface_id;
+    vs->width     = sn.width;
+    vs->height    = sn.height;
+    vs->impl      = impl;
 
     vs->wl_surf = wl_compositor_create_surface(impl->compositor);
     wl_surface_add_listener(vs->wl_surf, &vs_surface_listener, vs);
@@ -488,25 +488,7 @@ static ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &
         wp_fractional_scale_v1_add_listener(vs->fractional_scale, &vs_fractional_listener, vs);
     }
     apply_input_region(impl, vs->id, vs->wl_surf, false);
-    vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
-    xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
-
-    vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
-    xdg_toplevel_add_listener(vs->toplevel, &toplevel_listener, vs);
-    xdg_toplevel_set_title(vs->toplevel, "xw-view");
-    vs_apply_geometry(impl, vs);
-    vs_apply_parents(impl, vs); // (its own parent once SURFACE_PARENT comes)
-
-    wl_surface_commit(vs->wl_surf);
-    wl_display_roundtrip(impl->display); // wait for configure
-
-    if (sn.width > MAX_SURFACE_DIMENSION || sn.height > MAX_SURFACE_DIMENSION) {
-        fprintf(stderr, "xw-view: surface %ux%u exceeds dimension limit\n", sn.width, sn.height);
-        vs_destroy(vs);
-        return nullptr;
-    }
-
-    impl->wl_to_xwm_id[vs->wl_surf] = vs->id;
+    vs_show(impl, vs);
     return vs;
 }
 
@@ -580,28 +562,22 @@ bool apply_surface_scale(ViewerDisplayImpl *impl, uint32_t id, wl_surface *surf,
     return changed;
 }
 
-// pixels: the whole surface.  rects: the parts that changed (nullptr or
-// empty = everything); only those are copied and damaged when possible.
-static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_frame &fr,
-                            const uint8_t *pixels, const std::vector<xwm_rect> *rects = nullptr)
+// Empty rects mean the whole image changed, including the first draw.
+static void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_framebuffer &fb,
+                            const std::vector<xwm_rect> &rects)
 {
-    if (fr.width > MAX_SURFACE_DIMENSION || fr.height > MAX_SURFACE_DIMENSION) {
-        fprintf(stderr, "xw-view: frame %ux%u exceeds dimension limit\n", fr.width, fr.height);
-        return;
-    }
-    static const std::vector<xwm_rect> everything;
-    vs->width  = fr.width;
-    vs->height = fr.height;
-    shm_note_damage(vs->bufs, fr.width, fr.height, rects ? *rects : everything);
-    if (vs->hidden) return; // vs_show draws it from the framebuffer
-
-    // Show scale-N content at its logical size (or its viewport)
-    if (apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, fr.width,
-                            fr.height, fr.buffer_scale))
-        shm_note_damage(vs->bufs, fr.width, fr.height, everything); // logical size changed
-    if (vs->needs_reattach) return; // waiting for the configure after vs_show
+    // xwm_apply_frame keeps accumulating damage even without a mapped window.
+    if (!vs->configured) return;
+    vs->width    = fb.width;
+    vs->height   = fb.height;
+    bool changed = apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale,
+                                       fb.width, fb.height, fb.scale);
+    if (changed)
+        shm_note_damage(vs->bufs, fb.width, fb.height, {});
+    else
+        shm_note_damage(vs->bufs, fb.width, fb.height, rects);
     // No free buffer: drawn from the framebuffer when one is released.
-    if (shm_draw(vs->bufs, vs->wl_surf, pixels)) wl_surface_commit(vs->wl_surf);
+    if (shm_draw(vs->bufs, vs->wl_surf, fb.pixels.data())) wl_surface_commit(vs->wl_surf);
     wl_display_flush(impl->display);
 }
 
@@ -612,7 +588,7 @@ void display_redraw_surface(ViewerDisplayImpl *impl, uint32_t id)
     const xwm_framebuffer &f = fb->second;
     if (auto it = impl->surfaces.find(id); it != impl->surfaces.end()) {
         ViewerSurface *vs = it->second;
-        if (vs->hidden || vs->needs_reattach) return;
+        if (!vs->configured) return;
         if (vs->bufs.width != f.width || vs->bufs.height != f.height) return;
         if (shm_draw(vs->bufs, vs->wl_surf, f.pixels.data())) wl_surface_commit(vs->wl_surf);
     } else if (auto pit = impl->popups.find(id); pit != impl->popups.end()) {
@@ -629,7 +605,7 @@ void vs_apply_title(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (!vs->toplevel) return;
     const bool  stuck = impl->unresponsive.count(vs->id) != 0;
     std::string title = vs->title;
-    if (title.empty() && !stuck) return;
+    if (title.empty() && !stuck) title = "xw-view";
     if (stuck) title += title.empty() ? "(not responding)" : " (not responding)";
     xdg_toplevel_set_title(vs->toplevel, title.c_str());
 }
@@ -646,19 +622,6 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
     vs_apply_title(impl, vs);
     if (!ps.app_id.empty()) xdg_toplevel_set_app_id(vs->toplevel, ps.app_id.c_str());
 
-    auto fb_it = impl->framebuffers.find(ps.info.surface_id);
-    if (fb_it != impl->framebuffers.end() && !fb_it->second.pixels.empty()) {
-        const xwm_framebuffer &fb = fb_it->second;
-        xwm_frame              fr{};
-        fr.surface_id       = ps.info.surface_id;
-        fr.width            = fb.width;
-        fr.height           = fb.height;
-        fr.format           = fb.format;
-        fr.buffer_scale     = fb.scale;
-        fr.pixel_data_bytes = (uint32_t)fb.pixels.size();
-        vs_render_frame(impl, vs, fr, fb.pixels.data());
-    }
-
     wl_display_flush(impl->display);
 }
 
@@ -668,7 +631,10 @@ void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps)
 void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs)
 {
     if (vs->hidden) return;
-    vs->hidden = true;
+    vs->hidden             = true;
+    vs->configured         = false;
+    vs->configure_serial   = 0;
+    vs->has_pending_config = false;
     vs->on_outputs.clear();
     reselect_output(impl);
     impl->wl_to_xwm_id.erase(vs->wl_surf);
@@ -694,18 +660,8 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     if (!vs->hidden) return;
     vs->hidden = false;
 
-    // The configure after the new role draws the surface's current pixels
-    // (display_redraw_surface), with their buffer scale, which may have
-    // changed while hidden.
-    auto fb_it = impl->framebuffers.find(vs->id);
-    if (fb_it != impl->framebuffers.end()) {
-        const auto &fb = fb_it->second;
-        shm_note_damage(vs->bufs, fb.width, fb.height, {});
-        apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, fb.width,
-                            fb.height, fb.scale);
-    }
-
-    // Recreate the xdg role on the existing wl_surface
+    // Both initial creation and re-show start with an empty commit. A
+    // display round trip need not deliver the new role's first configure.
     vs->xdg_surf = xdg_wm_base_get_xdg_surface(impl->wm_base, vs->wl_surf);
     xdg_surface_add_listener(vs->xdg_surf, &xdg_surf_listener, vs);
     vs->toplevel = xdg_surface_get_toplevel(vs->xdg_surf);
@@ -716,8 +672,6 @@ void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs)
     vs_apply_decoration(impl, vs);
     vs_apply_parents(impl, vs);
 
-    vs->configured     = false;
-    vs->needs_reattach = true; // configure callback will reattach the buffer
     wl_surface_commit(vs->wl_surf);
     impl->wl_to_xwm_id[vs->wl_surf] = vs->id;
     wl_display_flush(impl->display);
@@ -1164,7 +1118,7 @@ void display_apply_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         const auto &f = fb->second;
         if (auto tl = impl->surfaces.find(v.surface_id); tl != impl->surfaces.end()) {
             ViewerSurface *vs = tl->second;
-            if (vs->hidden || vs->needs_reattach || !vs->configured) break;
+            if (!vs->configured) break;
             apply_surface_scale(impl, vs->id, vs->wl_surf, vs->viewport, vs->buffer_scale, f.width,
                                 f.height, f.scale);
             wl_surface_commit(vs->wl_surf);
@@ -1309,37 +1263,19 @@ void display_apply_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
             break;
         }
         if (!fb.bands.empty()) break; // wait for the rest of the image
-        xwm_frame full_hdr        = fhdr;
-        full_hdr.encoding         = XWM_ENC_RAW;
-        full_hdr.num_rects        = 0;
-        full_hdr.pixel_data_bytes = (uint32_t)fb.pixels.size();
-        const xwm_frame *fr       = &full_hdr;
-        const uint8_t   *pixels   = fb.pixels.data();
-
-        auto pop_it = impl->popups.find(fr->surface_id);
-        if (pop_it != impl->popups.end()) {
-            popup_render_frame(impl, pop_it->second, fr->width, fr->height, fr->buffer_scale,
-                               pixels, &rects);
-            break;
-        }
-
-        auto pend_it = impl->pending_surfaces.find(fr->surface_id);
-        if (pend_it != impl->pending_surfaces.end()) {
-            // Not shown yet: the framebuffer keeps its pixels for promotion.
-            break;
-        }
-
-        auto it = impl->surfaces.find(fr->surface_id);
-        if (it == impl->surfaces.end()) {
-            xwm_surface_new sn{fr->surface_id, fr->width, fr->height, fr->format};
-            auto           *vs = vs_create(impl, sn);
-            if (vs) {
-                impl->surfaces[fr->surface_id] = vs;
-                popup_show_children(impl, fr->surface_id);
-                vs_render_frame(impl, vs, *fr, pixels);
+        const uint32_t id = fhdr.surface_id;
+        if (auto it = impl->popups.find(id); it != impl->popups.end()) {
+            popup_render_frame(impl, it->second, fb.width, fb.height, fb.scale, fb.pixels.data(),
+                               &rects);
+        } else if (auto tl = impl->surfaces.find(id); tl != impl->surfaces.end()) {
+            vs_render_frame(impl, tl->second, fb, rects);
+        } else if (!impl->pending_surfaces.count(id)) {
+            // FRAME before SURFACE_NEW: the configure will draw this image.
+            xwm_surface_new sn{id, fb.width, fb.height, fb.format};
+            if (auto *vs = vs_create(impl, sn)) {
+                impl->surfaces[id] = vs;
+                popup_show_children(impl, id);
             }
-        } else {
-            vs_render_frame(impl, it->second, *fr, pixels, &rects);
         }
         break;
     }
