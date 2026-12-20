@@ -66,7 +66,8 @@ server/
   xdg_shell.cpp/.hpp  — xdg_wm_base + xdg_surface + xdg_toplevel + xdg_popup: configure handshake
   positioner.cpp/.hpp — xdg_positioner placement (anchor, gravity, flip/slide/resize), no Wayland deps
   runner.cpp/.hpp     — posix_spawn of programs a viewer asked for (RUN): server env + session display
-  session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, inbound dispatch (input, RUN, reports), primary-viewer tracking
+  session.cpp/.hpp    — viewer Unix socket, non-blocking per-viewer queues, inbound dispatch (input, RUN, reports)
+  session_primary.cpp — primary viewer transitions and session environment
   session_frames.cpp  — per-viewer damage, lazy FRAME encoding, frame cache, compression worker thread
   session_clipboard.cpp — app clipboard/DnD data read from pipes and sent to viewers; SEL/DND senders
   session_impl.hpp    — internal to session*.cpp: viewer_conn, out_msg, frame_job, xwm_session

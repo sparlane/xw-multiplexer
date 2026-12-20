@@ -5,10 +5,6 @@
 #include "compositor.hpp"
 #include "seat.hpp"
 #include "xdg_shell.hpp"
-#include "decoration.hpp"
-#include "data_device.hpp"
-#include "primary_selection.hpp"
-#include "output.hpp"
 #include "runner.hpp"
 #include "../common/wire.hpp"
 #include "../common/frame_codec.hpp"
@@ -65,13 +61,6 @@ static int on_viewer_event(int fd, uint32_t mask, void *data);
 // ---------------------------------------------------------------------------
 // Viewer lookup helpers
 // ---------------------------------------------------------------------------
-viewer_conn *primary_viewer(xwm_session *sess)
-{
-    for (auto *v : sess->viewers)
-        if (!v->dead && v->is_primary) return v;
-    return nullptr;
-}
-
 viewer_conn *viewer_by_id(xwm_session *sess, uint64_t id)
 {
     for (auto *v : sess->viewers)
@@ -82,66 +71,6 @@ viewer_conn *viewer_by_id(xwm_session *sess, uint64_t id)
 xwm_surface_data *find_surface(xwm_state *state, uint32_t id)
 {
     return compositor_surface(state, id);
-}
-
-// ---------------------------------------------------------------------------
-// The session's output and keymap follow the primary viewer.  Called whenever
-// the primary viewer changes or reports something new.  A primary viewer that
-// hasn't reported anything leaves the current settings alone.
-// ---------------------------------------------------------------------------
-// Apps are offered the primary viewer's real selections: when it changes,
-// the new one's (or none, with no viewer left).
-static void set_incoming(xwm_state *state, xwm_sel_kind kind, const std::vector<std::string> &mimes)
-{
-    if (kind == XWM_SEL_PRIMARY)
-        primary_selection_set_incoming(state, mimes);
-    else
-        data_device_set_incoming_selection(state, mimes);
-}
-
-static void apply_primary_selections(xwm_session *sess)
-{
-    viewer_conn   *v  = primary_viewer(sess);
-    const uint64_t id = v ? v->id : 0;
-    if (id == sess->sel_viewer_id) return;
-    if (auto *old = viewer_by_id(sess, sess->sel_viewer_id)) cancel_viewer_transfers(old);
-    sess->sel_viewer_id = id;
-    xwm_state *state    = sess->state;
-    for (xwm_sel_kind kind : {XWM_SEL_CLIPBOARD, XWM_SEL_PRIMARY}) {
-        static const std::vector<std::string> none;
-        const auto                           &mimes = v ? v->sel_mimes[kind] : none;
-        const auto                           &now =
-            kind == XWM_SEL_PRIMARY ? state->incoming_primary_mimes : state->incoming_mimes;
-        if (mimes != now) set_incoming(state, kind, mimes);
-    }
-}
-
-static void apply_primary_env(xwm_session *sess)
-{
-    apply_primary_selections(sess);
-    viewer_conn *v = primary_viewer(sess);
-    if (!v) return;
-    if (v->has_output && output_update(sess->state, v->output))
-        xdg_shell_output_changed(sess->state);
-    if (v->has_keymap) seat_set_keymap(sess->state, v->keymap, v->repeat_rate, v->repeat_delay);
-    const bool ssd = v->version >= 22 && (v->features & XWM_VIEWER_FEATURE_SSD);
-    if (ssd != sess->state->ssd_available) {
-        XWM_LOG_INFO << "session: server-side decorations " << (ssd ? "available" : "unavailable")
-                     << std::endl;
-        sess->state->ssd_available = ssd;
-        decoration_update(sess->state);
-    }
-}
-
-// Restore the incoming viewer's modifiers under its own keymap. For a
-// keyboard takeover, send them with the target's enter before the first key.
-static void restore_modifiers(viewer_conn *v, uint32_t surface_id = 0)
-{
-    xwm_state *state = v->sess->state;
-    if (state->mods_depressed != v->mods_depressed || state->mods_latched != v->mods_latched ||
-        state->mods_locked != v->mods_locked || state->mods_group != v->mods_group)
-        seat_send_modifiers(state, surface_id, v->mods_depressed, v->mods_latched, v->mods_locked,
-                            v->mods_group);
 }
 
 static long monotonic_ms()
@@ -238,21 +167,7 @@ void viewer_disconnect(viewer_conn *v)
     // Apps waiting on clipboard data from this viewer get EOF.
     cancel_viewer_transfers(v);
 
-    // If this was the primary, promote the first surviving viewer
-    if (was_primary) {
-        seat_release_all(sess->state);
-        for (auto *other : sess->viewers) {
-            if (viewer_live(other)) {
-                other->is_primary = true;
-                XWM_LOG_INFO << "session: promoted fd=" << other->fd << " to primary\n";
-                apply_primary_env(sess);
-                restore_modifiers(other);
-                xdg_shell_primary_changed(sess->state);
-                break;
-            }
-        }
-        apply_primary_selections(sess); // none left: no selections
-    }
+    if (was_primary) promote_after_disconnect(sess);
 }
 
 void reap_dead_viewers(xwm_session *sess)
@@ -712,21 +627,6 @@ template <typename T> static bool read_payload(const uint8_t *data, size_t size,
     return true;
 }
 
-// Only activity that signals intent (a key press, pointer enter, click or scroll)
-// takes control. Releases and focus cleanup can arrive after a handoff.
-static void claim_primary(viewer_conn *v, uint32_t keyboard_surface = 0)
-{
-    if (v->is_primary) return;
-    xwm_session *sess = v->sess;
-    XWM_LOG_INFO << "session: fd=" << v->fd << " claimed primary\n";
-    for (auto *other : sess->viewers) other->is_primary = false;
-    v->is_primary = true;
-    seat_release_all(sess->state);
-    apply_primary_env(sess);
-    restore_modifiers(v, keyboard_surface);
-    xdg_shell_primary_changed(sess->state);
-}
-
 static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
 {
     const int      fd = v->fd;
@@ -746,11 +646,7 @@ static void on_attach_ack(viewer_conn *v, const uint8_t *data, size_t size)
     XWM_LOG_DEBUG << "session: viewer ack fd=" << fd << " protocol " << agreed << std::endl;
 
     xwm_session *sess = v->sess;
-    if (!primary_viewer(sess)) {
-        v->is_primary = true;
-        apply_primary_selections(sess);
-        restore_modifiers(v);
-    }
+    primary_on_attach(v);
     compositor_viewer_attached(sess->state);
 
     // Current state of all surfaces: announced windows and the cursor
@@ -965,9 +861,7 @@ static void on_sel_incoming(viewer_conn *v, const uint8_t *data, size_t size, xw
         fprintf(stderr, "session: malformed SEL_INCOMING rejected\n");
         return;
     }
-    v->fetches.cancel(kind == XWM_SEL_PRIMARY ? XWM_MSG_PSEL_FETCHED : XWM_MSG_SEL_FETCHED);
-    v->sel_mimes[kind] = mimes;
-    if (v->is_primary && v->sess->sel_viewer_id == v->id) set_incoming(v->sess->state, kind, mimes);
+    viewer_update_selection(v, kind, std::move(mimes));
 }
 
 // Even a former primary gets an empty reply, so its reader sees EOF.
