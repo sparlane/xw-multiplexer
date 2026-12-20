@@ -219,7 +219,14 @@ static inline bool viewer_next(Viewer *v, App *a, Msg *m, int timeout_ms)
         if (left <= 0) return false;
         pollfd pfd[2] = {{v->fd, POLLIN, 0}, {a ? wl_display_get_fd(a->dpy) : -1, POLLIN, 0}};
         if (poll(pfd, a ? 2 : 1, (int)std::min(left, 50L)) < 0) return false;
-        if (a && (pfd[1].revents & POLLIN) && wl_display_dispatch(a->dpy) < 0) a = nullptr;
+        if (a && (pfd[1].revents & POLLIN)) {
+            // A readable socket can contain only events for destroyed
+            // proxies. wl_display_dispatch would then wait for another
+            // event, ignoring both the viewer socket and our deadline.
+            if (wl_display_prepare_read(a->dpy) == 0 && wl_display_read_events(a->dpy) < 0)
+                a = nullptr;
+            if (a && wl_display_dispatch_pending(a->dpy) < 0) a = nullptr;
+        }
         if (pfd[0].revents & (POLLIN | POLLHUP)) break;
     }
     xwm_msg_header h;
