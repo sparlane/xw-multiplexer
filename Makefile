@@ -243,11 +243,11 @@ tests/test_clipboard_sends: tests/test_clipboard_sends.cpp viewer/clipboard_send
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_clipboard_sends.cpp viewer/clipboard_sends.cpp viewer/connection.cpp -o $@ $(shell pkg-config --cflags --libs glib-2.0)
 
 tests/test_viewer_conn: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@ $(shell pkg-config --cflags --libs glib-2.0)
 
 # Same unit test with viewer/connection.cpp under ASan + UBSan
 tests/test_viewer_conn-asan: tests/test_viewer_conn.cpp viewer/connection.cpp viewer/connection.hpp common/wire.hpp
-	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 $(ASAN_EXTRA) -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@
+	$(CXX) -O1 -g -Wall -Wshadow -std=c++17 $(ASAN_EXTRA) -I. tests/test_viewer_conn.cpp viewer/connection.cpp -o $@ $(shell pkg-config --cflags --libs glib-2.0)
 
 # xdg-shell client glue for C++ tests (plain C object, no sanitizers)
 tests/%-client.o: %-client.c %-client.h
@@ -377,7 +377,7 @@ RUNTIME_DIR = $${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set to run the tests}
 #  test_decoration      xdg-decoration: server side when the primary viewer can draw it
 #  test_hostile_client  odd/abusive Wayland requests don't crash or corrupt the server
 #  test_clipboard_sends viewer clipboard writes to slow and closed pipes
-#  test_viewer_conn     viewer-side reader unit test (no server)
+#  test_viewer_conn     viewer socket I/O unit test (no server)
 #  test_frame_codec     FRAME encode/decode unit test (no server)
 #  test_positioner      xdg_positioner placement unit test (no server)
 # The server must also exit 0 on SIGTERM.  `check` tests the release binary
@@ -502,7 +502,7 @@ tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_clipboard_sends.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
-	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I.
+	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
 	$(CLANG_TIDY) --quiet tests/test_frame_damage.cpp tests/test_frame_large.cpp tests/test_primary_env.cpp tests/test_seat_clients.cpp tests/test_popup.cpp tests/test_input_region.cpp tests/test_hostile_client.cpp tests/test_subsurface.cpp tests/test_clipboard_limit.cpp tests/test_viewer_uid.cpp tests/test_ping.cpp tests/test_idle_frames.cpp tests/test_version.cpp tests/test_scroll.cpp tests/test_nested.cpp tests/test_presentation.cpp tests/test_cursor_shape.cpp tests/test_primary_selection.cpp tests/test_viewporter.cpp tests/test_fractional_scale.cpp tests/test_window_geometry.cpp tests/test_window_state.cpp tests/test_decoration.cpp -- -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) $(shell pkg-config --cflags xkbcommon)
 
 SCAN_DIR := .scan-build
