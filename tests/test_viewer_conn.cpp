@@ -1,5 +1,5 @@
 /*
- * test_viewer_conn: unit test for the viewer's non-blocking message reader
+ * test_viewer_conn: unit test for the viewer's non-blocking socket I/O
  * (viewer/connection.cpp).  No compositor needed.
  *
  * A writer process dribbles messages over a socketpair: headers split across
@@ -37,9 +37,101 @@ static void dribble(int fd, const std::vector<uint8_t> &m, size_t chunk)
     }
 }
 
+// Force partial writes with a tiny send buffer and leave the peer paused
+// until an independent GLib callback has queued the key release.
+static void test_writer()
+{
+    int sv[2], size = 4096;
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    g_assert_cmpint(setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)), ==, 0);
+    ViewerConnection conn;
+    conn.adopt_fd(sv[0]);
+    std::vector<uint8_t> expected;
+    auto                 append = [&](xwm_msg_type type, const void *data, uint32_t len) {
+        xwm_msg_header h{uint32_t(type), len};
+        auto           start = expected.size();
+        expected.resize(start + sizeof(h) + len);
+        memcpy(expected.data() + start, &h, sizeof(h));
+        memcpy(expected.data() + start + sizeof(h), data, len);
+    };
+    xwm_input_key key{};
+    key.key   = 30;
+    key.state = 1;
+    g_assert_true(conn.enqueue(XWM_MSG_INPUT_KEY, &key, sizeof(key)));
+    append(XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    auto clip = make_msg(XWM_MSG_SEL_FETCHED, size_t{3} * 1024 * 1024, 7);
+    g_assert_true(conn.enqueue(XWM_MSG_SEL_FETCHED, clip.data() + sizeof(xwm_msg_header),
+                               clip.size() - sizeof(xwm_msg_header)));
+    expected.insert(expected.end(), clip.begin(), clip.end());
+    g_main_context_iteration(nullptr, true);
+    g_assert_true(conn.pending());
+    xwm_input_ptr ptr{};
+    ptr.event_type = XWM_PTR_MOTION;
+    for (int i = 0; i < 5000; ++i) {
+        ptr.x = i;
+        g_assert_true(conn.enqueue(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr)));
+    }
+    append(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr));
+    ptr.surface_id = 2;
+    g_assert_true(conn.enqueue(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr)));
+    append(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr));
+    key.state = 0;
+    append(XWM_MSG_INPUT_KEY, &key, sizeof(key));
+    g_idle_add(
+        [](gpointer data) {
+            xwm_input_key release{};
+            release.key = 30;
+            g_assert_true(static_cast<ViewerConnection *>(data)->enqueue(
+                XWM_MSG_INPUT_KEY, &release, sizeof(release)));
+            return G_SOURCE_REMOVE;
+        },
+        &conn);
+    while (g_main_context_iteration(nullptr, false)) {}
+    g_assert_true(conn.pending());
+    ++ptr.x;
+    g_assert_true(conn.enqueue(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr)));
+    append(XWM_MSG_INPUT_PTR, &ptr, sizeof(ptr));
+
+    std::vector<uint8_t> received(expected.size());
+    size_t               off = 0;
+    while (off < received.size()) {
+        g_main_context_iteration(nullptr, false);
+        auto n = recv(sv[1], received.data() + off, received.size() - off, MSG_DONTWAIT);
+        if (n < 0 && errno == EAGAIN) continue;
+        g_assert_cmpint(n, >, 0);
+        off += size_t(n);
+    }
+    g_assert_false(conn.pending());
+    g_assert_cmpmem(received.data(), received.size(), expected.data(), expected.size());
+
+    g_assert_true(conn.enqueue(XWM_MSG_SEL_FETCHED, clip.data(), clip.size()));
+    g_main_context_iteration(nullptr, true);
+    g_assert_true(conn.pending());
+    close(sv[1]);
+    g_main_context_iteration(nullptr, true);
+    g_assert_false(conn.pending());
+    g_assert_false(conn.enqueue(XWM_MSG_DND_CANCEL, nullptr, 0));
+}
+
+static void test_overflow()
+{
+    int sv[2];
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    ViewerConnection conn;
+    conn.adopt_fd(sv[0]);
+    for (int i = 0; i < 4096; ++i) g_assert_true(conn.enqueue(XWM_MSG_DND_CANCEL, nullptr, 0));
+    g_assert_false(conn.enqueue(XWM_MSG_DND_CANCEL, nullptr, 0));
+    g_assert_false(conn.pending());
+    char c;
+    g_assert_cmpint(recv(sv[1], &c, 1, MSG_DONTWAIT), ==, 0);
+    close(sv[1]);
+}
+
 int main()
 {
     alarm(20);
+    test_writer();
+    test_overflow();
     struct Spec {
         uint32_t type;
         size_t   len;
