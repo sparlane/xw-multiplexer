@@ -323,8 +323,11 @@ tests/test_window_state: tests/test_window_state.cpp tests/harness.hpp common/wi
 tests/test_decoration: tests/test_decoration.cpp tests/harness.hpp common/wire.hpp tests/xdg-shell-client.o tests/xdg-decoration-unstable-v1-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_decoration.cpp tests/xdg-shell-client.o tests/xdg-decoration-unstable-v1-client.o -o $@ $(LIBS_CLIENT)
 
+# GLib expands assertions differently under optimization. Analyze the test
+# with its own build flags even though it links the optimized viewer objects.
+CONFIGURE_TEST_FLAGS := -O0 -g -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags $(PC_FILES_VIEWER))
 tests/test_configure: tests/test_configure.cpp $(filter-out viewer/main.o,$(VIEWER_OBJS))
-	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags $(PC_FILES_VIEWER)) $^ -o $@ $(LIBS_VIEWER)
+	$(CXX) $(CONFIGURE_TEST_FLAGS) $^ -o $@ $(LIBS_VIEWER)
 
 tests/test_nested: tests/test_nested.cpp tests/harness.hpp common/wire.hpp common/frame_codec.cpp common/frame_codec.hpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o tests/xdg-decoration-unstable-v1-client.o
 	$(CXX) -O0 -g -Wall -Wshadow -std=c++17 -I. $(CFLAGS_CLIENT) tests/test_nested.cpp common/frame_codec.cpp tests/xdg-shell-client.o tests/cursor-shape-v1-client.o tests/tablet-unstable-v2-client.o tests/primary-selection-unstable-v1-client.o tests/viewporter-client.o tests/fractional-scale-v1-client.o tests/xdg-decoration-unstable-v1-client.o -o $@ $(LIBS_CLIENT) -lz -lzstd
@@ -504,7 +507,8 @@ NODEPS        = $(filter-out -MMD -MP,$(1))
 
 tidy: $(GEN_H)
 	$(CLANG_TIDY) --quiet $(SERVER_SRCS) -- $(call NODEPS,$(CXXFLAGS)) -I.
-	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) tests/test_configure.cpp -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
+	$(CLANG_TIDY) --quiet $(VIEWER_SRCS) -- $(call NODEPS,$(CXXFLAGS_VIEWER)) -I.
+	$(CLANG_TIDY) --quiet tests/test_configure.cpp -- $(CONFIGURE_TEST_FLAGS)
 	$(CLANG_TIDY) --quiet $(TIDY_C_SRCS) -- -Wall -Wshadow -I. $(CFLAGS_CLIENT)
 	$(CLANG_TIDY) --quiet tests/test_clipboard_sends.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
 	$(CLANG_TIDY) --quiet tests/test_viewer_conn.cpp tests/test_frame_codec.cpp tests/test_positioner.cpp -- -Wall -Wshadow -std=c++17 -I. $(shell pkg-config --cflags glib-2.0)
