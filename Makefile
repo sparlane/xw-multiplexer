@@ -98,6 +98,7 @@ SERVER_SRCS := $(COMMON_SRCS) \
 VIEWER_SRCS := $(COMMON_SRCS) \
                viewer/main.cpp \
                viewer/connection.cpp \
+               viewer/dispatch.cpp \
                viewer/display.cpp \
                viewer/display_popup.cpp \
                viewer/clipboard_sends.cpp \

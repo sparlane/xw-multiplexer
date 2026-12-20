@@ -388,7 +388,7 @@ static void vs_destroy(ViewerSurface *vs);
 // ---------------------------------------------------------------------------
 // Tell the server what the real compositor can do (protocol 22), if it
 // changed.
-static void display_report_features(ViewerDisplayImpl *impl)
+void display_report_features(ViewerDisplayImpl *impl)
 {
     if (!impl->conn || impl->protocol_version < 22) return;
     xwm_viewer_features f{};
@@ -961,34 +961,12 @@ bool ViewerDisplay::init()
 }
 
 // ---------------------------------------------------------------------------
-// XWM message dispatcher — called from picker.cpp's GLib fd source
+// Apply window, cursor and selection changes from the server
 // ---------------------------------------------------------------------------
-void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
-                        std::vector<uint8_t> &payload)
+void display_apply_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
+                           std::vector<uint8_t> &payload)
 {
     switch ((xwm_msg_type)hdr.msg_type) {
-    case XWM_MSG_HELLO: {
-        xwm_hello h{};
-        memcpy(&h, payload.data(), std::min(payload.size(), sizeof(h)));
-        uint32_t agreed = xwm_agree_version(XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION,
-                                            h.min_version, h.version);
-        if (payload.size() < sizeof(xwm_hello) || !agreed) {
-            fprintf(stderr, "xw-view: the server speaks protocol %u..%u, we speak %u..%u\n",
-                    h.min_version, h.version, XWM_PROTOCOL_MIN_VERSION, XWM_PROTOCOL_VERSION);
-            if (impl->main_loop)
-                g_main_loop_quit(impl->main_loop);
-            else
-                impl->running = false;
-            break;
-        }
-        h.session_name[sizeof(h.session_name) - 1] = '\0';
-        impl->protocol_version                     = agreed;
-        impl->sends.set_version(agreed);
-        XWM_LOG_INFO << "xw-view: connected to session '" << h.session_name << "' (protocol "
-                     << agreed << ")\n";
-        display_report_features(impl);
-        break;
-    }
     case XWM_MSG_SURFACE_NEW: {
         if (payload.size() < sizeof(xwm_surface_new)) break;
         auto *sn = (const xwm_surface_new *)payload.data();
@@ -1472,20 +1450,6 @@ void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
         wl_display_flush(impl->display);
         break;
     }
-    case XWM_MSG_SEL_DATA:
-    case XWM_MSG_PSEL_DATA:
-    case XWM_MSG_DND_DATA:
-        impl->sends.deliver((xwm_msg_type)hdr.msg_type, payload);
-        break;
-
-    // --- Clipboard: incoming (real compositor clipboard → app) ---
-    case XWM_MSG_SEL_FETCH:
-        handle_fetch(impl, XWM_MSG_SEL_FETCHED, payload);
-        break;
-    case XWM_MSG_PSEL_FETCH:
-        handle_fetch(impl, XWM_MSG_PSEL_FETCHED, payload);
-        break;
-
     // --- DnD: app → real compositor ---
     case XWM_MSG_DND_START: {
         if (payload.size() < sizeof(xwm_dnd_start_hdr)) break;

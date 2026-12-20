@@ -272,9 +272,12 @@ void vs_apply_title(ViewerDisplayImpl *impl, ViewerSurface *vs);
 // Send XWM_MSG_VIEWER_OUTPUT for the output our windows are on, if it changed.
 void display_report_output(ViewerDisplayImpl *impl);
 
-// XWM message dispatcher — defined in display.cpp, called by picker.cpp's GLib source
-void handle_xwm_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
-                        std::vector<uint8_t> &payload);
+// The picker owns the server watch. Dispatch handles protocol and transfer
+// messages before forwarding display changes to the Wayland implementation.
+gboolean on_server_fd(gint fd, GIOCondition condition, gpointer data);
+void     display_report_features(ViewerDisplayImpl *impl);
+void     display_apply_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
+                               std::vector<uint8_t> &payload);
 
 // ---------------------------------------------------------------------------
 // Popups — display_popup.cpp

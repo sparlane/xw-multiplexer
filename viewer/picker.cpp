@@ -153,36 +153,6 @@ void picker_refresh(Picker *p)
 // GLib fd sources
 // ---------------------------------------------------------------------------
 
-// Fires when data arrives from the xw-server socket
-static gboolean on_server_fd(gint, GIOCondition, gpointer user_data)
-{
-    auto *impl = static_cast<ViewerDisplayImpl *>(user_data);
-
-    // Read what is available without blocking (bounded per wakeup so a large
-    // frame arriving slowly doesn't freeze the UI), then dispatch every
-    // complete message.  Partial messages stay buffered for the next wakeup.
-    bool alive = impl->conn->read_available((size_t)8 * 1024 * 1024);
-
-    // Reject oversized payloads before buffering — prevents OOM from malformed messages
-    xwm_msg_header       hdr;
-    std::vector<uint8_t> payload;
-    int                  r;
-    while ((r = impl->conn->next_message(&hdr, &payload, XWM_MAX_VIEWER_PAYLOAD)) > 0)
-        handle_xwm_message(impl, hdr, payload);
-    if (r < 0) {
-        fprintf(stderr, "xw-view: payload %u exceeds limit, disconnecting\n", hdr.payload_length);
-        g_main_loop_quit(impl->main_loop);
-        return G_SOURCE_REMOVE;
-    }
-
-    if (!alive) {
-        fprintf(stderr, "xw-view: server disconnected\n");
-        g_main_loop_quit(impl->main_loop);
-        return G_SOURCE_REMOVE;
-    }
-    return G_SOURCE_CONTINUE;
-}
-
 // Fires when the real-compositor wl_display fd is readable
 static gboolean on_wl_fd(gint, GIOCondition, gpointer user_data)
 {
@@ -226,8 +196,8 @@ void picker_run(Picker *p, ViewerConnection *conn)
     p->loop         = g_main_loop_new(nullptr, FALSE);
     impl->main_loop = p->loop;
 
-    g_unix_fd_add(conn->fd(), G_IO_IN, on_server_fd, impl);
-    g_unix_fd_add(wl_display_get_fd(impl->display), G_IO_IN, on_wl_fd, impl);
+    guint server_watch  = g_unix_fd_add(conn->fd(), G_IO_IN, on_server_fd, impl);
+    guint display_watch = g_unix_fd_add(wl_display_get_fd(impl->display), G_IO_IN, on_wl_fd, impl);
 
     wl_display_flush(impl->display);
 
@@ -237,6 +207,8 @@ void picker_run(Picker *p, ViewerConnection *conn)
     g_main_loop_run(p->loop);
     running_loop = nullptr;
 
+    g_source_remove(server_watch);
+    g_source_remove(display_watch);
     g_main_loop_unref(p->loop);
     p->loop         = nullptr;
     impl->main_loop = nullptr;
