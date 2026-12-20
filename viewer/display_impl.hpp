@@ -75,8 +75,7 @@ struct ViewerSurface {
     uint32_t configure_serial   = 0; // the latest xdg_surface.configure (set_parent_configure)
     bool     needs_resize       = false;
     bool     has_pending_config = false;
-    bool     hidden             = false; // true → xdg_toplevel destroyed, window invisible
-    bool     needs_reattach     = false; // set by vs_show; cleared after configure ack
+    bool     hidden             = true; // no xdg role until vs_show
 
     uint32_t pending_config_width  = 0;
     uint32_t pending_config_height = 0;
