@@ -200,8 +200,16 @@ using msg_buf = std::shared_ptr<const std::vector<uint8_t>>;
 // CURSOR messages coalesce under this key.
 static constexpr uint64_t CURSOR_KEY = (uint64_t)XWM_MSG_CURSOR << 32;
 
+// --- session_primary.cpp: primary viewer and its environment ---
+viewer_conn *primary_viewer(xwm_session *sess);
+void         primary_on_attach(viewer_conn *v);
+void         claim_primary(viewer_conn *v, uint32_t keyboard_surface = 0);
+// Called after the old primary is marked dead and its transfers are cancelled.
+void promote_after_disconnect(xwm_session *sess);
+void apply_primary_env(xwm_session *sess);
+void viewer_update_selection(viewer_conn *v, xwm_sel_kind kind, std::vector<std::string> mimes);
+
 // --- session.cpp: viewers and their outbound queues ---
-viewer_conn      *primary_viewer(xwm_session *sess);
 viewer_conn      *viewer_by_id(xwm_session *sess, uint64_t id);
 xwm_surface_data *find_surface(xwm_state *state, uint32_t id);
 // Closes the socket; the object is freed later by reap_dead_viewers().
