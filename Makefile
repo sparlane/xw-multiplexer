@@ -90,6 +90,7 @@ SERVER_SRCS := $(COMMON_SRCS) \
                server/positioner.cpp \
                server/session.cpp \
                server/session_primary.cpp \
+               server/session_queue.cpp \
                server/session_frames.cpp \
                server/session_clipboard.cpp \
                server/runner.cpp \

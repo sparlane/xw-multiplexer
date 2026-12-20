@@ -209,14 +209,16 @@ void promote_after_disconnect(xwm_session *sess);
 void apply_primary_env(xwm_session *sess);
 void viewer_update_selection(viewer_conn *v, xwm_sel_kind kind, std::vector<std::string> mimes);
 
-// --- session.cpp: viewers and their outbound queues ---
+// --- session.cpp: viewer lifetime and surface state ---
 viewer_conn      *viewer_by_id(xwm_session *sess, uint64_t id);
 xwm_surface_data *find_surface(xwm_state *state, uint32_t id);
 // Closes the socket; the object is freed later by reap_dead_viewers().
 void viewer_disconnect(viewer_conn *v);
 // Frees disconnected viewers: only where no viewer callback is on the stack.
-void reap_dead_viewers(xwm_session *sess);
-void viewer_set_want_write(viewer_conn *v, bool want);
+void                 reap_dead_viewers(xwm_session *sess);
+std::vector<uint8_t> input_region_payload(const xwm_surface_data *surf);
+
+// --- session_queue.cpp: nonblocking outbound messages ---
 // Write as much of the queue as the socket accepts without blocking.
 void    viewer_flush(viewer_conn *v);
 msg_buf build_msg(xwm_msg_type type, const void *payload, uint32_t len);
@@ -229,7 +231,6 @@ void viewer_enqueue(viewer_conn *v, msg_buf buf, uint64_t coalesce_key = 0);
 void viewer_send(viewer_conn *v, xwm_msg_type type, const void *payload, uint32_t len);
 void viewers_broadcast(xwm_session *sess, const msg_buf &buf, uint64_t coalesce_key = 0);
 void send_to_primary(xwm_session *sess, xwm_msg_type type, const void *payload, uint32_t len);
-std::vector<uint8_t> input_region_payload(const xwm_surface_data *surf);
 
 // --- session_frames.cpp: per-viewer damage, FRAME encoding, worker ---
 // Record damage to `surface_id` for viewer v (nullptr = whole surface) and
