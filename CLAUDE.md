@@ -81,7 +81,7 @@ server/
   decoration.cpp/.hpp — zxdg_decoration_manager_v1: server-side decorations when the primary viewer's real compositor draws them
 viewer/
   main.cpp            — arg parsing, connect to xw-server viewer socket, run event loops; `--run` sends RUN and waits for RUN_RESULT
-  connection.cpp/.hpp — XWM socket: non-blocking buffered reader (read_available/next_message), blocking writes
+  connection.cpp/.hpp — XWM socket: non-blocking buffered reads and bounded GLib write queue for interactive messages
   display.cpp/.hpp    — wayland-client window: SHM buffer rendering, xdg_toplevel presentation
   display_popup.cpp   — popups: subsurfaces of their parent, or real xdg_popups (--real-popups)
   display_clipboard.cpp — clipboard and drag-and-drop between the server and the real compositor
@@ -176,7 +176,7 @@ tests/
 17. **Hostile clients** (`test_hostile_client`) — unusual or abusive Wayland requests, each on its own connection, followed by a check that the server still answers: several frame callbacks per commit (and across quick commits) all fire, callbacks pending at disconnect, requests on a `wl_subsurface` whose surface or parent was destroyed (it is inert). Memory errors that don't crash show up under `asan-check`.
 18. **Protocol version** (`test_version`) — `HELLO` carries the newest and oldest versions; a viewer older than the oldest is closed after `ATTACH_ACK`, a newer one is accepted; an unknown message type is skipped; `xwm_agree_version`; before its `ATTACH_ACK` a viewer gets nothing but `HELLO` and its input is ignored, and the session's state follows the ACK; FRAMEs are zstd for a viewer at 12 and zlib for one at 11. `SURFACE_CONFIGURE` from a viewer at 18 is a set of states (`xwm_configure_state_bit`), each passed on if the app's `xdg_toplevel` version has it; from an older viewer a single state.
 19. **Scroll** (`test_scroll`) — an `XWM_PTR_SCROLL` frame reaches wl_pointers of versions 9, 5 and 4 with what each can carry (source, relative direction, value120 or discrete, axis, stop, frame); a legacy `XWM_PTR_AXIS` still gets axis + frame; a wheel-tilt source isn't sent before v6; a truncated SCROLL is ignored.
-20. **Viewer reader** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
+20. **Viewer socket I/O** (`test_viewer_conn`) — unit test of `viewer/connection.cpp` over a socketpair.
 21. **Frame codec** (`test_frame_codec`) — encode/apply round trips (RAW, zlib, zstd) and rejection of malformed FRAMEs (corrupt data, a zstd frame of the wrong content size, compressed data too short for its frame).
 22. **Positioner** (`test_positioner`) — anchors, gravities, offset, flip/slide/resize per the xdg-shell rules (a flip inverts the offset), constraint areas off the origin, extreme values without overflow (built with UBSan).
 23. **Ping** (`test_ping`, own server with `XWM_PING_INTERVAL_MS=300`) — an app ignoring `xdg_wm_base.ping` gets `SURFACE_RESPONSIVE(0)` for its toplevel (a late viewer right after `SURFACE_NEW`), one answering never does; a pong with a serial never sent changes nothing; answering the outstanding ping sends `SURFACE_RESPONSIVE(1)`; the app is never disconnected.

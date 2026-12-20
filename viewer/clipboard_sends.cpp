@@ -36,16 +36,16 @@ void ClipboardSends::send_request(xwm_msg_type reply, const xwm_sel_request &req
     auto type = reply == XWM_MSG_SEL_DATA    ? XWM_MSG_SEL_REQ
                 : reply == XWM_MSG_PSEL_DATA ? XWM_MSG_PSEL_REQ
                                              : XWM_MSG_DND_DATA_REQ;
-    if (!xwm_send(server, type, &req, xwm_request_size(version))) requests.clear();
+    if (!server->enqueue(type, &req, xwm_request_size(version))) requests.clear();
 }
 
-void ClipboardSends::request(int server_fd, xwm_msg_type reply, const char *mime, int fd)
+void ClipboardSends::request(ViewerConnection *conn, xwm_msg_type reply, const char *mime, int fd)
 {
-    if (server_fd < 0 || requests.size() + sends.size() >= MAX_SENDS) {
+    if (!conn || requests.size() + sends.size() >= MAX_SENDS) {
         close(fd);
         return;
     }
-    server = server_fd;
+    server = conn;
     if (!timer) timer = g_timeout_add(250, expire, this);
     xwm_sel_request req{};
     if (requests.add(version, reply, mime, fd, req)) send_request(reply, req);

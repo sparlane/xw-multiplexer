@@ -17,6 +17,7 @@ static ViewerConnection &viewer()
 
 static uint64_t expect_request(xwm_msg_type type, uint32_t version = 25)
 {
+    while (viewer().pending()) g_main_context_iteration(nullptr, true);
     xwm_msg_header  h{};
     xwm_sel_request req{};
     g_assert_cmpint(recv(server, &h, sizeof(h), MSG_WAITALL), ==, sizeof(h));
@@ -58,7 +59,7 @@ static void check_responsive()
             xwm_input_key key{};
             key.key   = 30;
             key.state = 1;
-            g_assert_true(xwm_send(viewer().fd(), XWM_MSG_INPUT_KEY, &key, sizeof(key)));
+            g_assert_true(viewer().enqueue(XWM_MSG_INPUT_KEY, &key, sizeof(key)));
             *static_cast<bool *>(data) = true;
             return G_SOURCE_REMOVE;
         },
@@ -68,7 +69,7 @@ static void check_responsive()
         uint32_t  pixel;
     } frame{{1, 1, 1, 0, 0, 0, 4, 1}, 0xff123456};
     g_assert_true(xwm_send(server, XWM_MSG_FRAME, &frame, sizeof(frame)));
-    while (!got_frame || !sent_key) g_main_context_iteration(nullptr, true);
+    while (!got_frame || !sent_key || viewer().pending()) g_main_context_iteration(nullptr, true);
     xwm_msg_header h{};
     xwm_input_key  key{};
     g_assert_cmpint(recv(server, &h, sizeof(h), MSG_WAITALL), ==, sizeof(h));
@@ -84,7 +85,7 @@ static void slow_reader(xwm_msg_type request, xwm_msg_type reply, int flags)
     g_assert_cmpint(pipe2(p, flags), ==, 0);
     g_assert_cmpint(fcntl(p[1], F_SETPIPE_SZ, 4096), >, 0);
     g_assert_cmpint(fcntl(p[0], F_SETFL, O_NONBLOCK), ==, 0);
-    sends.request(viewer().fd(), reply, "text/plain", p[1]);
+    sends.request(&viewer(), reply, "text/plain", p[1]);
     expect_request(request);
     const size_t n = 128 * 1024 + 37;
     sends.deliver(reply, payload(n)); // the wire buffer dies before the first write
@@ -116,7 +117,7 @@ static void check_cleanup()
         g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
         {
             ClipboardSends sends;
-            sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
+            sends.request(&viewer(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
             expect_request(XWM_MSG_SEL_REQ);
             sends.deliver(XWM_MSG_SEL_DATA, payload(size_t{256} * 1024));
             g_main_context_iteration(nullptr, true);
@@ -147,7 +148,7 @@ static void check_limits()
             int p[2];
             g_assert_cmpint(pipe2(p, O_NONBLOCK), ==, 0);
             readers.push_back(p[0]);
-            sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
+            sends.request(&viewer(), XWM_MSG_SEL_DATA, "text/plain", p[1]);
             if (!waiting || i == 0) expect_request(XWM_MSG_SEL_REQ);
             if (!waiting) sends.deliver(XWM_MSG_SEL_DATA, bytes);
             char c;
@@ -155,8 +156,14 @@ static void check_limits()
         }
         sends.cancel(XWM_MSG_SEL_DATA);
         for (int fd : readers) {
-            char c;
-            g_assert_cmpint(read(fd, &c, 1), ==, 0);
+            // Dispatching later requests can already have filled earlier pipes.
+            // Cancellation closes the writer but leaves those bytes readable.
+            char    buf[4096];
+            ssize_t n;
+            do {
+                n = read(fd, buf, sizeof(buf));
+            } while (n > 0);
+            g_assert_cmpint(n, ==, 0);
             close(fd);
         }
     }
@@ -170,7 +177,7 @@ static void check_matching(xwm_msg_type request, xwm_msg_type reply)
     uint64_t ids[2];
     for (int i = 0; i < 2; ++i) {
         g_assert_cmpint(pipe(pipes[i]), ==, 0);
-        sends.request(viewer().fd(), reply, "text/plain", pipes[i][1]);
+        sends.request(&viewer(), reply, "text/plain", pipes[i][1]);
         ids[i] = expect_request(request, 26);
         g_assert_cmpuint(ids[i], !=, 0);
     }
@@ -196,13 +203,14 @@ static void check_legacy()
     int first[2], second[2];
     g_assert_cmpint(pipe(first), ==, 0);
     g_assert_cmpint(pipe(second), ==, 0);
-    sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", first[1]);
+    sends.request(&viewer(), XWM_MSG_SEL_DATA, "text/plain", first[1]);
     expect_request(XWM_MSG_SEL_REQ);
     sends.cancel(XWM_MSG_SEL_DATA);
     char c;
     g_assert_cmpint(read(first[0], &c, 1), ==, 0);
     close(first[0]);
-    sends.request(viewer().fd(), XWM_MSG_SEL_DATA, "text/plain", second[1]);
+    sends.request(&viewer(), XWM_MSG_SEL_DATA, "text/plain", second[1]);
+    g_assert_false(viewer().pending());
     g_assert_cmpint(recv(server, &c, 1, MSG_DONTWAIT), ==, -1);
     g_assert_cmpint(errno, ==, EAGAIN);
     sends.deliver(XWM_MSG_SEL_DATA, payload(2)); // discard the late reply

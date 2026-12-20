@@ -1,4 +1,5 @@
 #pragma once
+#include "connection.hpp"
 #include "../common/clipboard_requests.hpp"
 #include <glib.h>
 #include <list>
@@ -18,7 +19,7 @@ class ClipboardSends
     void set_version(uint32_t agreed) { version = agreed; }
 
     // Takes ownership of fd even when the request cannot be sent.
-    void request(int server_fd, xwm_msg_type reply, const char *mime, int fd);
+    void request(ViewerConnection *conn, xwm_msg_type reply, const char *mime, int fd);
     void deliver(xwm_msg_type reply, const std::vector<uint8_t> &payload);
     void cancel(xwm_msg_type reply);
 
@@ -38,7 +39,7 @@ class ClipboardSends
         ~Send();
     };
     uint32_t          version = XWM_PROTOCOL_MIN_VERSION;
-    int               server  = -1;
+    ViewerConnection *server  = nullptr;
     guint             timer   = 0;
     ClipboardRequests requests;
     std::list<Send>   sends; // stable GLib callback addresses

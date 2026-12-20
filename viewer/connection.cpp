@@ -22,7 +22,8 @@ bool ViewerConnection::connect_unix(const char *path)
         return false;
     }
 
-    struct sockaddr_un addr{};
+    struct sockaddr_un addr {
+    };
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 

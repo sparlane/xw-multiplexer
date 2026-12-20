@@ -60,7 +60,7 @@ static void device_selection(void *data, zwp_primary_selection_device_v1 *,
         memcpy(payload.data(), &count, sizeof(count));
     }
     if (impl->conn)
-        xwm_send(impl->conn->fd(), XWM_MSG_PSEL_INCOMING, payload.data(), (uint32_t)payload.size());
+        impl->conn->enqueue(XWM_MSG_PSEL_INCOMING, payload.data(), (uint32_t)payload.size());
 }
 
 static const zwp_primary_selection_device_v1_listener device_listener = {device_data_offer,
@@ -87,7 +87,7 @@ static void drop_source(ViewerDisplayImpl *impl)
 static void source_send(void *data, zwp_primary_selection_source_v1 *, const char *mime, int32_t fd)
 {
     auto *impl = (ViewerDisplayImpl *)data;
-    impl->sends.request(impl->conn ? impl->conn->fd() : -1, XWM_MSG_PSEL_DATA, mime, fd);
+    impl->sends.request(impl->conn, XWM_MSG_PSEL_DATA, mime, fd);
 }
 
 static void source_cancelled(void *data, zwp_primary_selection_source_v1 *src)

@@ -249,7 +249,7 @@ int main(int argc, char *argv[])
     // Send ATTACH_ACK.  Our real output is reported once the event loop
     // starts (picker_run), when the display state is given the connection.
     xwm_attach_ack ack{XWM_PROTOCOL_VERSION};
-    xwm_send(conn.fd(), XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
+    conn.enqueue(XWM_MSG_ATTACH_ACK, &ack, sizeof(ack));
 
     // Attach input capture (non-fatal if no seat available)
     input_init(disp.impl_, &conn);

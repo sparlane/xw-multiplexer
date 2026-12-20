@@ -117,6 +117,10 @@ docker run --rm -v "$(pwd)":/package docker-debuild
   into horizontal strips. Protocol 27 viewers display the image once all strips
   arrive. Older viewers fill in the image progressively, starting from a blank
   frame on attachment or resize.
+- If the connection stalls, the viewer queues up to 4,096 outgoing messages
+  or 64 MiB, whichever comes first. It combines consecutive unsent pointer
+  motions on the same surface. If another message won't fit, the viewer
+  disconnects so the server can release held keys and buttons.
 - Sessions live in memory. Server and viewer need a common protocol version.
 
 ## Contributing

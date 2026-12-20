@@ -65,7 +65,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *surf, uint32_t se
         cfg.width      = vs->pending_config_width;
         cfg.height     = vs->pending_config_height;
         cfg.state      = configure_state_for(vs->impl, vs->pending_config_state);
-        xwm_send(vs->impl->conn->fd(), XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
+        vs->impl->conn->enqueue(XWM_MSG_SURFACE_CONFIGURE, &cfg, sizeof(cfg));
         vs->has_pending_config = false;
     }
     vs->configure_serial = serial;
@@ -153,7 +153,7 @@ void display_report_output(ViewerDisplayImpl *impl)
     uint8_t buf[sizeof(msg) + sizeof(frac)];
     memcpy(buf, &msg, sizeof(msg));
     memcpy(buf + sizeof(msg), &frac, sizeof(frac));
-    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_OUTPUT, buf, sizeof(buf));
+    impl->conn->enqueue(XWM_MSG_VIEWER_OUTPUT, buf, sizeof(buf));
     XWM_LOG_INFO << "xw-view: reporting output " << msg.width << "x" << msg.height << " scale "
                  << msg.scale << " (" << frac.scale120 << "/120)\n";
 }
@@ -395,7 +395,7 @@ static void display_report_features(ViewerDisplayImpl *impl)
     if (impl->decoration_mgr && !impl->ssd_refused) f.flags |= XWM_VIEWER_FEATURE_SSD;
     if (f.flags == impl->features_sent) return;
     impl->features_sent = f.flags;
-    xwm_send(impl->conn->fd(), XWM_MSG_VIEWER_FEATURES, &f, sizeof(f));
+    impl->conn->enqueue(XWM_MSG_VIEWER_FEATURES, &f, sizeof(f));
 }
 
 static void decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *, uint32_t mode)
