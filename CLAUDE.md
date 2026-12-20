@@ -82,6 +82,7 @@ server/
 viewer/
   main.cpp            — arg parsing, connect to xw-server viewer socket, run event loops; `--run` sends RUN and waits for RUN_RESULT
   connection.cpp/.hpp — XWM socket: non-blocking buffered reads and bounded GLib write queue for interactive messages
+  dispatch.cpp        — server socket watch, negotiation and message dispatch
   display.cpp/.hpp    — wayland-client window: SHM buffer rendering, xdg_toplevel presentation
   display_popup.cpp   — popups: subsurfaces of their parent, or real xdg_popups (--real-popups)
   display_clipboard.cpp — clipboard and drag-and-drop between the server and the real compositor
