@@ -67,7 +67,7 @@ static void send_fetched(ViewerDisplayImpl *impl, xwm_msg_type reply, const xwm_
     std::vector<uint8_t> payload(prefix + bytes.size());
     memcpy(payload.data(), &hdr, prefix);
     if (!bytes.empty()) memcpy(payload.data() + prefix, bytes.data(), bytes.size());
-    xwm_send(impl->conn->fd(), reply, payload.data(), (uint32_t)payload.size());
+    impl->conn->enqueue(reply, payload.data(), (uint32_t)payload.size());
 }
 
 static void start_fetch(ViewerDisplayImpl *impl, xwm_msg_type reply, const xwm_sel_request &req,
@@ -192,7 +192,7 @@ void vs_set_selection(ViewerDisplayImpl *impl, const std::vector<std::string> &m
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_SEL_DATA, mime, fd);
+                self->sends.request(self->conn, XWM_MSG_SEL_DATA, mime, fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
@@ -238,7 +238,7 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
         .send =
             [](void *data, struct wl_data_source *, const char *mime, int32_t fd) {
                 auto *self = (ViewerDisplayImpl *)data;
-                self->sends.request(self->conn ? self->conn->fd() : -1, XWM_MSG_DND_DATA, mime, fd);
+                self->sends.request(self->conn, XWM_MSG_DND_DATA, mime, fd);
             },
         .cancelled =
             [](void *data, struct wl_data_source *src) {
@@ -248,7 +248,7 @@ void vs_start_dnd(ViewerDisplayImpl *impl, const std::vector<std::string> &mimes
                     self->dnd_source = nullptr;
                     self->sends.cancel(XWM_MSG_DND_DATA);
                     // Notify server
-                    if (self->conn) xwm_send(self->conn->fd(), XWM_MSG_DND_CANCEL, nullptr, 0);
+                    if (self->conn) self->conn->enqueue(XWM_MSG_DND_CANCEL, nullptr, 0);
                 }
             },
         .dnd_drop_performed = [](void *, struct wl_data_source *) {},

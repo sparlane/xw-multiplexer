@@ -236,7 +236,7 @@ static void popup_placed_reply(ViewerDisplayImpl *impl, uint32_t id, uint32_t to
 {
     if (!impl->conn) return;
     xwm_popup_placed m{id, token, ok ? XWM_POPUP_PLACED_OK : XWM_POPUP_PLACED_DECLINED, x, y, w, h};
-    xwm_send(impl->conn->fd(), XWM_MSG_POPUP_PLACED, &m, sizeof(m));
+    impl->conn->enqueue(XWM_MSG_POPUP_PLACED, &m, sizeof(m));
 }
 
 static ViewerPopup *real_popup_from(void *data)
@@ -261,7 +261,7 @@ static void real_popup_done(void *data, xdg_popup *)
     auto *ref = (ViewerDisplayImpl::RealPopupRef *)data;
     if (!ref->impl->conn) return;
     xwm_popup_done m{ref->id};
-    xwm_send(ref->impl->conn->fd(), XWM_MSG_POPUP_DONE, &m, sizeof(m));
+    ref->impl->conn->enqueue(XWM_MSG_POPUP_DONE, &m, sizeof(m));
 }
 // A reposition's configure follows its repositioned event: tag it with that
 // request's token (an older reposition's configure keeps its own, and the

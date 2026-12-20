@@ -91,7 +91,7 @@ static void dd_selection(void *data, struct wl_data_device *, struct wl_data_off
         impl->incoming_offer_mimes.clear();
         if (impl->conn) {
             xwm_sel_offer_hdr hdr{0};
-            xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING, &hdr, sizeof(hdr));
+            impl->conn->enqueue(XWM_MSG_SEL_INCOMING, &hdr, sizeof(hdr));
         }
         return;
     }
@@ -113,7 +113,7 @@ static void dd_selection(void *data, struct wl_data_device *, struct wl_data_off
                            (const uint8_t *)m.data() + m.size());
             payload.push_back(0);
         }
-        xwm_send(impl->conn->fd(), XWM_MSG_SEL_INCOMING, payload.data(), (uint32_t)payload.size());
+        impl->conn->enqueue(XWM_MSG_SEL_INCOMING, payload.data(), (uint32_t)payload.size());
     }
 
     // Keep ctx alive (we'll free it when the offer is replaced/destroyed)
@@ -136,7 +136,7 @@ static void send_keymap(InputState *in)
     std::vector<uint8_t> payload(sizeof(hdr) + hdr.keymap_size);
     memcpy(payload.data(), &hdr, sizeof(hdr));
     memcpy(payload.data() + sizeof(hdr), in->keymap.c_str(), hdr.keymap_size);
-    xwm_send(in->conn->fd(), XWM_MSG_VIEWER_KEYMAP, payload.data(), (uint32_t)payload.size());
+    in->conn->enqueue(XWM_MSG_VIEWER_KEYMAP, payload.data(), (uint32_t)payload.size());
 }
 
 static void kbd_keymap(void *data, struct wl_keyboard *, uint32_t format, int32_t fd, uint32_t size)
@@ -150,7 +150,7 @@ static void kbd_keymap(void *data, struct wl_keyboard *, uint32_t format, int32_
             hdr.format       = WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP;
             hdr.repeat_rate  = in->repeat_rate;
             hdr.repeat_delay = in->repeat_delay;
-            xwm_send(in->conn->fd(), XWM_MSG_VIEWER_KEYMAP, &hdr, sizeof(hdr));
+            in->conn->enqueue(XWM_MSG_VIEWER_KEYMAP, &hdr, sizeof(hdr));
         }
         close(fd);
         return;
@@ -188,12 +188,12 @@ static void kbd_leave(void *data, struct wl_keyboard *, uint32_t, struct wl_surf
             msg.surface_id = in->focused_surface_id;
             msg.key        = key;
             msg.state      = WL_KEYBOARD_KEY_STATE_RELEASED;
-            xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
+            in->conn->enqueue(XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
         }
         xwm_input_key mods{};
         mods.surface_id = in->focused_surface_id;
         mods.key        = XWM_KEY_MODIFIERS_ONLY;
-        xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &mods, sizeof(mods));
+        in->conn->enqueue(XWM_MSG_INPUT_KEY, &mods, sizeof(mods));
     }
     in->keys_down.clear();
     in->focused_surface_id = 0;
@@ -214,7 +214,7 @@ static void kbd_key(void *data, struct wl_keyboard *, uint32_t serial, uint32_t 
     msg.time_ms    = time;
     msg.key        = key;
     msg.state      = state;
-    xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
+    in->conn->enqueue(XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
 }
 
 static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t depressed,
@@ -229,7 +229,7 @@ static void kbd_modifiers(void *data, struct wl_keyboard *, uint32_t, uint32_t d
     msg.mods_latched   = latched;
     msg.mods_locked    = locked;
     msg.group          = group;
-    xwm_send(in->conn->fd(), XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
+    in->conn->enqueue(XWM_MSG_INPUT_KEY, &msg, sizeof(msg));
 }
 
 static void kbd_repeat_info(void *data, struct wl_keyboard *, int32_t rate, int32_t delay)
@@ -276,7 +276,7 @@ static void ptr_enter(void *data, struct wl_pointer *, uint32_t serial, struct w
     msg.event_type = XWM_PTR_ENTER;
     msg.x          = x;
     msg.y          = y;
-    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+    ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
 static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surface *)
@@ -285,7 +285,7 @@ static void ptr_leave(void *data, struct wl_pointer *, uint32_t, struct wl_surfa
     xwm_input_ptr msg{};
     msg.surface_id = ps->focused_surface_id;
     msg.event_type = XWM_PTR_LEAVE;
-    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+    ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
     ps->focused_surface_id = 0;
 }
 
@@ -298,7 +298,7 @@ static void ptr_motion(void *data, struct wl_pointer *, uint32_t time, wl_fixed_
     msg.time_ms    = time;
     msg.x          = x;
     msg.y          = y;
-    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+    ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
 static void ptr_button(void *data, struct wl_pointer *, uint32_t serial, uint32_t time,
@@ -315,7 +315,7 @@ static void ptr_button(void *data, struct wl_pointer *, uint32_t serial, uint32_
     msg.time_ms      = time;
     msg.button       = button;
     msg.button_state = state;
-    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+    ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
 // A single axis event (XWM_PTR_AXIS), for a server older than protocol 11
@@ -328,7 +328,7 @@ static void send_axis(PointerState *ps, uint32_t time, uint32_t axis, wl_fixed_t
     msg.time_ms    = time;
     msg.button     = axis;
     msg.x          = value;
-    xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
+    ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, &msg, sizeof(msg));
 }
 
 // Scroll events are gathered until wl_pointer.frame and sent as one
@@ -360,7 +360,7 @@ static void ptr_frame(void *data, struct wl_pointer *)
         msg.time_ms    = ps->scroll_time;
         memcpy(buf, &msg, sizeof(msg));
         memcpy(buf + sizeof(msg), &s, sizeof(s));
-        xwm_send(ps->in->conn->fd(), XWM_MSG_INPUT_PTR, buf, sizeof(buf));
+        ps->in->conn->enqueue(XWM_MSG_INPUT_PTR, buf, sizeof(buf));
     } else {
         for (uint32_t axis = 0; axis < 2; ++axis)
             if (s.flags & (XWM_SCROLL_VALUE << axis))
