@@ -1,5 +1,5 @@
 #pragma once
-// Internal header shared between display.cpp, input.cpp, and picker.cpp.
+// Internal header shared by the viewer display, dispatch, input and picker modules.
 // Not part of the public API — include only from viewer/ translation units.
 #include <wayland-client.h>
 #include "../xdg-shell-client.h"
@@ -260,8 +260,17 @@ struct ViewerDisplayImpl {
 };
 
 // ---------------------------------------------------------------------------
-// Surface visibility — defined in display.cpp
+// Surface and cursor operations — display.cpp
 // ---------------------------------------------------------------------------
+ViewerSurface *vs_create(ViewerDisplayImpl *impl, const xwm_surface_new &sn);
+void           vs_destroy(ViewerSurface *vs);
+void           vs_apply_geometry(ViewerDisplayImpl *impl, ViewerSurface *vs);
+void           vs_apply_decoration(ViewerDisplayImpl *impl, ViewerSurface *vs);
+void           vs_apply_parents(ViewerDisplayImpl *impl, ViewerSurface *vs);
+void vs_render_frame(ViewerDisplayImpl *impl, ViewerSurface *vs, const xwm_framebuffer &fb,
+                     const std::vector<xwm_rect> &rects);
+void vs_update_cursor(ViewerDisplayImpl *impl, const xwm_cursor &hdr, const uint8_t *pixels);
+void vs_set_cursor_shape(ViewerDisplayImpl *impl, uint32_t shape);
 void vs_hide(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_show(ViewerDisplayImpl *impl, ViewerSurface *vs);
 void vs_promote_pending(ViewerDisplayImpl *impl, PendingSurface &ps);
@@ -271,10 +280,11 @@ void vs_apply_title(ViewerDisplayImpl *impl, ViewerSurface *vs);
 // Send XWM_MSG_VIEWER_OUTPUT for the output our windows are on, if it changed.
 void display_report_output(ViewerDisplayImpl *impl);
 
-// The picker owns the server watch. Dispatch handles protocol and transfer
-// messages before forwarding display changes to the Wayland implementation.
+void display_report_features(ViewerDisplayImpl *impl);
+
+// dispatch.cpp borrows the connection and display for each callback.
+// The picker removes the socket watch before either object is destroyed.
 gboolean on_server_fd(gint fd, GIOCondition condition, gpointer data);
-void     display_report_features(ViewerDisplayImpl *impl);
 void     display_apply_message(ViewerDisplayImpl *impl, const xwm_msg_header &hdr,
                                std::vector<uint8_t> &payload);
 

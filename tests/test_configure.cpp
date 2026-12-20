@@ -18,7 +18,15 @@ int main()
     alarm(15);
     ViewerDisplay viewer;
     g_assert_true(viewer.init());
-    auto *impl  = viewer.impl_;
+    auto *impl = viewer.impl_;
+    // Exercise negotiation and window updates through the same dispatch path.
+    xwm_hello hello{XWM_PROTOCOL_VERSION, "configure", XWM_PROTOCOL_MIN_VERSION};
+    deliver(impl, XWM_MSG_HELLO, &hello, sizeof(hello));
+    g_assert_cmpuint(impl->protocol_version, ==, XWM_PROTOCOL_VERSION);
+    xwm_surface_new truncated{};
+    deliver(impl, XWM_MSG_SURFACE_NEW, &truncated, sizeof(truncated) - 1);
+    g_assert_true(impl->surfaces.empty());
+
     auto *queue = wl_display_create_queue(impl->display);
     auto *wm    = reinterpret_cast<wl_proxy *>(impl->wm_base);
     wl_proxy_set_queue(wm, queue);
