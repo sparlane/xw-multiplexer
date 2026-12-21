@@ -34,6 +34,10 @@ void xdg_shell_popup_parent_moved(struct xwm_state *state, struct xwm_surface_da
 // The primary viewer's real compositor dismissed a popup.
 void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id);
 
+// A detached toplevel needs a fresh configure and acknowledgement.
+void xdg_shell_surface_unmapped(struct xwm_surface_data *surf);
+bool xdg_shell_buffer_allowed(struct wl_resource *xdg_surface_res);
+
 // surf was just announced to viewers (SURFACE_NEW): pass on window state
 // requests the app made before.
 void xdg_shell_surface_announced(struct xwm_surface_data *surf);

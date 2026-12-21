@@ -556,12 +556,18 @@ static void on_viewer_keymap(viewer_conn *v, const uint8_t *data, size_t size)
                           kh.repeat_delay);
 }
 
+static bool input_target_visible(xwm_state *state, uint32_t id)
+{
+    auto *surf = compositor_surface(state, id);
+    return surf && surf->announced;
+}
+
 static void on_input_key(viewer_conn *v, const uint8_t *data, size_t size)
 {
     xwm_input_key k;
     if (!read_payload(data, size, &k)) return;
     xwm_state *state = v->sess->state;
-    if (k.surface_id && !compositor_surface(state, k.surface_id)) return;
+    if (k.surface_id && !input_target_visible(state, k.surface_id)) return;
 
     // A keyboard leave sends releases followed by a modifier reset. Remember
     // the reset even when another viewer has already taken over.
@@ -606,7 +612,7 @@ static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
     const bool release =
         type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_RELEASED;
     if (!p.surface_id && (!v->is_primary || type == XWM_PTR_ENTER)) return;
-    if (p.surface_id && !release && !compositor_surface(state, p.surface_id)) return;
+    if (p.surface_id && !release && !input_target_visible(state, p.surface_id)) return;
 
     // Remember where this viewer's pointer is, primary or not.
     if (type == XWM_PTR_ENTER || type == XWM_PTR_MOTION) {
@@ -1065,8 +1071,11 @@ void session_surface_removed(struct xwm_state *state, uint32_t surface_id)
     auto *sess = state->session;
     if (!sess) return;
 
-    for (auto *v : sess->viewers)
-        if (!v->dead) viewer_forget_surface(v, surface_id);
+    for (auto *v : sess->viewers) {
+        if (v->dead) continue;
+        if (v->ptr_surface == surface_id) v->ptr_inside = false;
+        viewer_forget_surface(v, surface_id);
+    }
     sess->frame_cache_by_surface.erase(surface_id);
 
     xwm_surface_del sd{surface_id};

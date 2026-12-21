@@ -62,9 +62,12 @@ void viewer_forget_surface(viewer_conn *v, uint32_t surface_id)
     // A worker job and its continuation can both be queued. A message
     // already being written must finish to preserve stream framing.
     auto &q = v->outq;
-    q.erase(std::remove_if(
-                q.begin(), q.end(),
-                [surface_id](const out_msg &m) { return !m.buf && m.frame_surface == surface_id; }),
+    q.erase(std::remove_if(q.begin(), q.end(),
+                           [v, surface_id](const out_msg &m) {
+                               if (m.frame_surface != surface_id || m.off) return false;
+                               if (m.buf) v->out_bytes -= m.buf->size();
+                               return true;
+                           }),
             q.end());
     v->surfaces.erase(surface_id);
 }
@@ -327,7 +330,8 @@ static int on_frame_worker_done(int fd, uint32_t, void *data)
         jf.erase(std::remove(jf.begin(), jf.end(), j), jf.end());
         if (!j->msg) {
             fprintf(stderr, "session: could not encode FRAME for surface %u\n", j->surface_id);
-        } else if (find_surface(sess->state, j->surface_id)) {
+        } else if (auto *surf = find_surface(sess->state, j->surface_id);
+                   surf && surf->announced && surf->snapshot_gen == j->snapshot_gen) {
             // Later viewers needing this update can reuse it (unless the
             // surface went meanwhile: its cache entry is gone for good).
             frame_cache &cache = sess->frame_cache_by_surface[j->surface_id];
@@ -399,6 +403,10 @@ void session_broadcast_frame(struct xwm_state *state, struct xwm_surface_data *s
 {
     auto *sess = state->session;
     if (!sess || surf->snapshot.empty()) return;
+    if (surf->popup_parent) {
+        auto *parent = find_surface(state, surf->popup_parent);
+        if (!parent || !parent->announced) return;
+    }
     surf->snapshot_gen++;
 
     // Don't broadcast surfaces that have no role — this covers wl_surfaces whose

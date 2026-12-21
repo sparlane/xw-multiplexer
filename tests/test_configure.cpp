@@ -62,10 +62,10 @@ int main()
                                            reinterpret_cast<const uint8_t *>(pixels), rects, {}));
         deliver(impl, XWM_MSG_FRAME, payload.data(), payload.size());
     };
-    auto expect_image = [&](ViewerSurface *vs, size_t buffers = 1) {
+    auto expect_image = [&](ViewerSurface *vs) {
         g_assert_true(vs->configured);
         g_assert_cmpuint(vs->buffer_scale, ==, 2);
-        g_assert_cmpuint(vs->bufs.bufs.size(), ==, buffers);
+        g_assert_cmpuint(vs->bufs.bufs.size(), ==, 1);
         const auto &buf = vs->bufs.bufs.back();
         g_assert_true(buf->busy); // outer compositor holds the attached buffer
         g_assert_cmpmem(buf->data, buf->size, pixels, sizeof(pixels));
@@ -84,6 +84,7 @@ int main()
     // even if the server sends no more frames after the window is shown.
     vs_hide(impl, vs);
     sync_display();
+    g_assert_false(vs->bufs.bufs.front()->busy); // null commit released the hidden image
     frame(0xffabcdef);
     vs_show(impl, vs);
     sync_display();
@@ -91,8 +92,7 @@ int main()
     display_redraw_surface(impl, vs->id);
     g_assert_cmpuint(vs->bufs.bufs.size(), ==, 1);
     configure();
-    expect_image(vs, 2); // outer server held the first buffer until now
-    g_assert_false(vs->bufs.bufs.front()->busy);
+    expect_image(vs); // reused the released buffer after configure
     destroy();
 
     // Discard the old role's queued configure. The replacement must wait
