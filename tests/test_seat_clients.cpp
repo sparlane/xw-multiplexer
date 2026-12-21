@@ -80,6 +80,7 @@ struct Ev {
     uint32_t              b = 0; // key / button state
     std::vector<uint32_t> keys;  // enter: keys reported as held
     uint32_t              serial = 0;
+    wl_fixed_t            x = 0, y = 0; // pointer enter, in surface coordinates
 };
 
 struct Kbd {
@@ -156,9 +157,12 @@ static void                       kb_repeat(void *, wl_keyboard *, int32_t, int3
 static const wl_keyboard_listener kb_listener = {kb_keymap, kb_enter, kb_leave,
                                                  kb_key,    kb_mods,  kb_repeat};
 
-static void p_enter(void *d, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t)
+static void p_enter(void *d, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y)
 {
-    ((App *)d)->ptr_evs.push_back({"enter"});
+    Ev e{"enter"};
+    e.x = x;
+    e.y = y;
+    ((App *)d)->ptr_evs.push_back(e);
 }
 static void p_leave(void *d, wl_pointer *, uint32_t, wl_surface *)
 {
@@ -174,7 +178,10 @@ static void p_button(void *d, wl_pointer *, uint32_t serial, uint32_t, uint32_t 
     e.serial = serial;
     ((App *)d)->ptr_evs.push_back(e);
 }
-static void                      p_axis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+static void p_axis(void *d, wl_pointer *, uint32_t, uint32_t, wl_fixed_t)
+{
+    ((App *)d)->ptr_evs.push_back({"axis"});
+}
 static void                      p_frame(void *, wl_pointer *) {}
 static void                      p_axis_source(void *, wl_pointer *, uint32_t) {}
 static void                      p_axis_stop(void *, wl_pointer *, uint32_t, uint32_t) {}
@@ -280,7 +287,7 @@ static bool app_start(App &app, int keyboards)
     return true;
 }
 
-static void app_map(App &app)
+static void app_map(App &app, int x = 0, int y = 0)
 {
     app.surf = wl_compositor_create_surface(app.compositor);
     app.xs   = xdg_wm_base_get_xdg_surface(app.wm_base, app.surf);
@@ -299,6 +306,7 @@ static void app_map(App &app)
     app.buf           = wl_shm_pool_create_buffer(pool, 0, W, H, W * 4, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
+    if (x || y) xdg_surface_set_window_geometry(app.xs, x, y, W - x, H - y);
     wl_surface_attach(app.surf, app.buf, 0, 0);
     wl_surface_damage_buffer(app.surf, 0, 0, W, H);
     wl_surface_commit(app.surf);
@@ -354,15 +362,17 @@ static void mods(uint32_t depressed, uint32_t surface_id = 0)
     xwm_send(vfd, XWM_MSG_INPUT_KEY, &k, sizeof(k));
 }
 static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0,
-                uint32_t button_state = WL_POINTER_BUTTON_STATE_PRESSED)
+                uint32_t button_state = WL_POINTER_BUTTON_STATE_PRESSED, int fd = -1, int x = 5,
+                int y = 5)
 {
     xwm_input_ptr p{};
     p.surface_id   = surface_id;
     p.event_type   = type;
-    p.x            = wl_fixed_from_int(5);
-    p.y            = wl_fixed_from_int(5);
+    p.x            = wl_fixed_from_int(x);
+    p.y            = wl_fixed_from_int(y);
     p.button       = button;
     p.button_state = button_state;
+    if (fd < 0) fd = vfd;
     if (type == XWM_PTR_SCROLL) {
         struct {
             xwm_input_ptr  header;
@@ -370,9 +380,9 @@ static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0,
         } frame{p, {}};
         frame.scroll.flags    = XWM_SCROLL_VALUE;
         frame.scroll.value[0] = wl_fixed_from_int(1);
-        xwm_send(vfd, XWM_MSG_INPUT_PTR, &frame, sizeof(frame));
+        xwm_send(fd, XWM_MSG_INPUT_PTR, &frame, sizeof(frame));
     } else {
-        xwm_send(vfd, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+        xwm_send(fd, XWM_MSG_INPUT_PTR, &p, sizeof(p));
     }
 }
 
@@ -414,7 +424,7 @@ int main(int argc, char **argv)
     }
 
     // ---- 1. creating toplevels moves keyboard focus to the newest
-    app_map(a);
+    app_map(a, 3, 7);
     CHECK(wait_for([&] { return total(a, "enter") == 1; }), "step 1: A not focused on map");
     a.clear();
     app_map(b);
@@ -673,9 +683,21 @@ int main(int argc, char **argv)
     CHECK(wait_for([&] { return a.ptr_count("enter") == 1; }),
           "step 15: valid pointer enter did not reclaim control");
 
-    key(b.surface_id, KEY_W, 1, v2); // restore viewer 2 for step 16
+    // Viewer 2 moves over A while secondary, takes control by typing on B,
+    // then clicks without moving again. A's image starts at (3, 7).
+    a.clear();
+    ptr(a.surface_id, XWM_PTR_MOTION, 0, 0, v2, 17, 11);
+    key(b.surface_id, KEY_W, 1, v2);
     key(b.surface_id, KEY_W, 0, v2);
-    settle(100);
+    CHECK(wait_for([&] { return a.ptr_count("leave") == 1; }), "step 15: no leave on takeover");
+    a.clear();
+    ptr(a.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED, v2);
+    ptr(a.surface_id, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED, v2);
+    CHECK(wait_for([&] { return a.ptr_count("button") == 2; }), "step 15: click lost");
+    CHECK(a.ptr_evs.size() == 3 && a.ptr_evs[0].what == "enter" &&
+              a.ptr_evs[0].x == wl_fixed_from_int(20) && a.ptr_evs[0].y == wl_fixed_from_int(18) &&
+              a.ptr_evs[1].what == "button" && a.ptr_evs[1].b == WL_POINTER_BUTTON_STATE_PRESSED,
+          "step 15: expected enter at (20, 18) before the first press");
 
     // ---- 16. the old viewer takes primary back with a click: its motion
     // alone isn't forwarded (and doesn't claim); a button press claims
@@ -697,7 +719,9 @@ int main(int argc, char **argv)
             if (b.ptr_evs[i].what == "enter" && enter < 0) enter = i;
             if (b.ptr_evs[i].what == "button" && b.ptr_evs[i].b == 1 && press < 0) press = i;
         }
-        CHECK(enter >= 0 && press > enter, "step 16: no enter before the reclaiming press");
+        CHECK(enter >= 0 && press > enter && b.ptr_evs[enter].x == wl_fixed_from_int(5) &&
+                  b.ptr_evs[enter].y == wl_fixed_from_int(5),
+              "step 16: expected enter at (5, 5) before the reclaiming press");
     }
     // The server handles a viewer's messages in order, so the motion sent
     // before the click has been processed by now: it must not have been
@@ -706,13 +730,7 @@ int main(int argc, char **argv)
           b.ptr_count("motion"));
     // ... and viewer 2's pointer motion no longer reaches the apps.
     b.clear();
-    {
-        xwm_input_ptr m{};
-        m.surface_id = b.surface_id;
-        m.event_type = XWM_PTR_MOTION;
-        m.x = m.y = wl_fixed_from_int(9);
-        xwm_send(v2, XWM_MSG_INPUT_PTR, &m, sizeof(m));
-    }
+    ptr(b.surface_id, XWM_PTR_MOTION, 0, 0, v2, 9, 9);
     settle(150);
     CHECK(b.ptr_count("motion") == 0, "step 16: old primary's motion still delivered");
     close(v2);
@@ -854,6 +872,10 @@ int main(int argc, char **argv)
         CHECK(wait_for([&] { return kbd->count("key") == 2 && a.ptr_count("button") == 1; }),
               "step 18: A did not receive the presses");
 
+        if (promote) {
+            ptr(a.surface_id, XWM_PTR_MOTION, 0, 0, successor, 13, 19);
+            settle(100);
+        }
         a.clear();
         close(vfd);
         // Wait before reattaching: the app must stop repeating even if nobody returns.
@@ -872,6 +894,15 @@ int main(int argc, char **argv)
 
         vfd = promote ? successor : attach();
         if (vfd < 0) return 1;
+        if (promote) {
+            a.clear();
+            ptr(a.surface_id, XWM_PTR_SCROLL);
+            CHECK(wait_for([&] { return a.ptr_count("axis") == 1; }), "step 18: scroll lost");
+            CHECK(a.ptr_evs.size() == 2 && a.ptr_evs[0].what == "enter" &&
+                      a.ptr_evs[0].x == wl_fixed_from_int(16) &&
+                      a.ptr_evs[0].y == wl_fixed_from_int(26) && a.ptr_evs[1].what == "axis",
+                  "step 18: expected enter at (16, 26) before the first scroll");
+        }
         ptr(b.surface_id, XWM_PTR_ENTER);
         key(b.surface_id, KEY_T, 1);
         key(b.surface_id, KEY_T, 0);
