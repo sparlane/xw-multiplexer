@@ -627,11 +627,11 @@ static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
     const bool press = type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_PRESSED;
     if (type == XWM_PTR_ENTER) {
         claim_primary(v);
-    } else if ((press || type == XWM_PTR_AXIS || type == XWM_PTR_SCROLL) && !v->is_primary) {
+    } else if (press || type == XWM_PTR_AXIS || type == XWM_PTR_SCROLL) {
         claim_primary(v);
-        // The switch dropped pointer focus: enter where this viewer's
-        // pointer is before the button/scroll goes there.
-        if (v->ptr_inside && v->ptr_surface == p.surface_id) {
+        // A key press or disconnect may already have switched primary and
+        // dropped pointer focus. Restore it before the first click or scroll.
+        if (!state->pointer_focus && v->ptr_inside && v->ptr_surface == p.surface_id) {
             wl_fixed_t x = v->ptr_x, y = v->ptr_y;
             to_surface(v, v->ptr_surface, &x, &y);
             seat_send_pointer_enter(state, v->ptr_surface, x, y);

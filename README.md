@@ -38,8 +38,11 @@ answers frame requests once a second by default (`XWM_IDLE_FRAME_INTERVAL_MS`).
 The first viewer is primary. Typing, clicking, scrolling or moving the pointer into
 a window can transfer control. The server releases held keys and buttons on each
 switch. Late key releases, modifier updates and pointer events for closed windows
-can't take control back. The session follows the primary viewer's screen size,
-scale and keyboard layout, and shares the clipboard and primary selection with it.
+can't take control back. After a switch, the first click or scroll uses the new
+primary viewer's last known pointer position for that window.
+
+The session follows the primary viewer's screen size, scale and keyboard layout,
+and shares the clipboard and primary selection with it.
 
 Read [How it works](HOW_IT_WORKS.md) for a walkthrough of app launches, reconnection
 and remote viewing over SSH.
