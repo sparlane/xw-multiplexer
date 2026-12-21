@@ -363,7 +363,17 @@ static void ptr(uint32_t surface_id, uint32_t type, uint32_t button = 0,
     p.y            = wl_fixed_from_int(5);
     p.button       = button;
     p.button_state = button_state;
-    xwm_send(vfd, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+    if (type == XWM_PTR_SCROLL) {
+        struct {
+            xwm_input_ptr  header;
+            xwm_ptr_scroll scroll;
+        } frame{p, {}};
+        frame.scroll.flags    = XWM_SCROLL_VALUE;
+        frame.scroll.value[0] = wl_fixed_from_int(1);
+        xwm_send(vfd, XWM_MSG_INPUT_PTR, &frame, sizeof(frame));
+    } else {
+        xwm_send(vfd, XWM_MSG_INPUT_PTR, &p, sizeof(p));
+    }
 }
 
 static int total(const App &app, const char *what)
@@ -556,6 +566,13 @@ int main(int argc, char **argv)
     CHECK(a.ptr_count("motion") == 0 && a.ptr_count("button") == 0,
           "step 11: A got grabbed events");
 
+    // A release still belongs to the grab even if its target has disappeared.
+    a.clear();
+    ptr(a.surface_id, XWM_PTR_BUTTON, BTN_LEFT);
+    ptr(999999, XWM_PTR_BUTTON, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    CHECK(wait_for([&] { return a.ptr_count("button") == 2; }),
+          "step 11: lost release for a stale target");
+
     // ---- 12. motion naming another surface retargets focus
     a.clear(), b.clear();
     ptr(b.surface_id, XWM_PTR_MOTION);
@@ -630,6 +647,32 @@ int main(int argc, char **argv)
     mods(0, a.surface_id);
     CHECK(wait_for([&] { return total(a, "mods") >= 4; }), "step 15: Shift not cleared");
     key(b.surface_id, KEY_W, 0, v2); // stale release
+    // Stale pointer events from viewer 1 must leave viewer 2 in control.
+    a.clear(), b.clear();
+    key(b.surface_id, KEY_W, 1, v2);
+    CHECK(wait_for([&] { return total(b, "key") == 2; }), "step 15: W not held");
+    b.clear();
+    ptr(999999, XWM_PTR_ENTER);
+    ptr(999999, XWM_PTR_MOTION);
+    ptr(999999, XWM_PTR_BUTTON, BTN_LEFT);
+    ptr(999999, XWM_PTR_AXIS);
+    ptr(999999, XWM_PTR_SCROLL);
+    ptr(0, XWM_PTR_ENTER);
+    ptr(0, XWM_PTR_BUTTON, BTN_LEFT);
+    settle(100);
+    CHECK(total(b, "key") == 0 && total(b, "leave") == 0,
+          "step 15: stale pointer event interrupted viewer 2");
+    key(b.surface_id, KEY_W, 0, v2);
+    CHECK(wait_for([&] { return total(b, "key") == 2; }), "step 15: W release lost");
+    for (auto *kbd : b.kbds) {
+        auto &e = kbd->evs;
+        CHECK(e.size() == 1 && e[0].what == "key" && e[0].a == KEY_W && e[0].b == 0,
+              "step 15: expected only viewer 2's W release");
+    }
+    ptr(a.surface_id, XWM_PTR_ENTER);
+    CHECK(wait_for([&] { return a.ptr_count("enter") == 1; }),
+          "step 15: valid pointer enter did not reclaim control");
+
     key(b.surface_id, KEY_W, 1, v2); // restore viewer 2 for step 16
     key(b.surface_id, KEY_W, 0, v2);
     settle(100);

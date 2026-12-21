@@ -601,6 +601,13 @@ static void on_input_ptr(viewer_conn *v, const uint8_t *data, size_t size)
     if (type == XWM_PTR_SCROLL && size < sizeof(xwm_input_ptr) + sizeof(xwm_ptr_scroll)) return;
     xwm_state *state = v->sess->state;
 
+    // A release belongs to the implicit grab even if its named surface is gone.
+    // Surface 0 means current focus, which only the primary can use.
+    const bool release =
+        type == XWM_PTR_BUTTON && p.button_state == WL_POINTER_BUTTON_STATE_RELEASED;
+    if (!p.surface_id && (!v->is_primary || type == XWM_PTR_ENTER)) return;
+    if (p.surface_id && !release && !compositor_surface(state, p.surface_id)) return;
+
     // Remember where this viewer's pointer is, primary or not.
     if (type == XWM_PTR_ENTER || type == XWM_PTR_MOTION) {
         v->ptr_inside  = true;
