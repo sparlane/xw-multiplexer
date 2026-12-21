@@ -689,6 +689,21 @@ void seat_send_pointer_button(struct xwm_state *state, uint32_t surface_id, uint
     }
 }
 
+void seat_surface_unmapped(xwm_state *state, wl_resource *surface, uint32_t id)
+{
+    if (state->keyboard_focus == surface) {
+        state->keys_down.clear();
+        seat_set_keyboard_focus(state, nullptr);
+    }
+    if (state->grab_pending_surface == id) state->grab_pending_surface = 0;
+    if (state->pointer_focus != surface) return;
+    state->grab_pending_surface = 0;
+    while (!state->buttons_down.empty())
+        seat_send_pointer_button(state, 0, now_ms(), state->buttons_down.back(),
+                                 WL_POINTER_BUTTON_STATE_RELEASED);
+    pointer_leave_focus(state);
+}
+
 void seat_release_all(struct xwm_state *state)
 {
     const uint32_t t = now_ms();

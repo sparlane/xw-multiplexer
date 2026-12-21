@@ -3,6 +3,7 @@
 #include "../common/log.hpp"
 #include "state.hpp"
 #include "session.hpp"
+#include "seat.hpp"
 #include "output.hpp"
 #include "xdg_shell.hpp"
 #include "viewporter.hpp"
@@ -11,6 +12,7 @@
 #include <wayland-server.h>
 #include <wayland-server-protocol.h>
 #include <algorithm>
+#include <unordered_map>
 #include <cmath>
 #include <string.h>
 #include <iostream>
@@ -102,7 +104,8 @@ static void buffer_ref_destroyed(wl_listener *l, void *)
     xwm_surface_pending *p = wl_container_of(l, p, buffer_destroy);
     wl_list_remove(&p->buffer_destroy.link);
     wl_list_init(&p->buffer_destroy.link);
-    p->buffer = nullptr;
+    p->buffer     = nullptr;
+    p->has_buffer = false; // a destroyed buffer isn't an explicit attach(NULL)
 }
 
 static void set_buffer(xwm_surface_pending &p, wl_resource *buffer)
@@ -491,11 +494,54 @@ static void children_follow(xwm_surface_data *d)
     }
 }
 
+// Withdraw descendants first. Sub-surfaces keep their own committed content
+// while an ancestor is hidden. Only the surface detaching its buffer loses it.
+static void surface_unmap(xwm_surface_data *root)
+{
+    auto *state = root->state;
+    if (root->announced) {
+        std::unordered_multimap<uint32_t, xwm_surface_data *> children;
+        xwm_surface_data                                     *s;
+        wl_list_for_each(s, &state->surfaces, link)
+        {
+            if (s->announced && s->popup_parent) children.emplace(s->popup_parent, s);
+        }
+        std::vector<xwm_surface_data *> tree{root};
+        root->announced = false;
+        for (size_t i = 0; i < tree.size(); ++i) {
+            auto range = children.equal_range(tree[i]->id);
+            for (auto it = range.first; it != range.second; ++it) {
+                auto *child = it->second;
+                if (!child->announced) continue;
+                child->announced = false;
+                tree.push_back(child);
+            }
+        }
+        for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+            auto *surf = *it;
+            if (surf != root && surf->xdg_surface_res) xdg_shell_popup_done(state, surf->id);
+            if (surf->entered) output_set_entered(state, surf->self, false);
+            surf->entered = false;
+            seat_surface_unmapped(state, surf->self, surf->id);
+            session_surface_removed(state, surf->id);
+        }
+    }
+    release_held_buffer(root);
+    std::vector<uint8_t>().swap(root->snapshot);
+    root->snapshot_width = root->snapshot_height = 0;
+    root->snapshot_crop_x = root->snapshot_crop_y = 0;
+    set_snapshot_viewport(root, nullptr);
+    if (state && state->cursor_surface == root->self) session_send_cursor(state, nullptr, 0, 0);
+    if (root->xdg_surface_res) xdg_shell_surface_unmapped(root);
+}
+
 // Make `st` (the pending state, or a synchronized sub-surface's cache) the
 // surface's current state, and show it.
 static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
 {
-    wl_resource *res = d->self;
+    wl_resource *res    = d->self;
+    const bool   detach = st.has_buffer && !st.buffer;
+    if (st.buffer && d->xdg_surface_res && !xdg_shell_buffer_allowed(d->xdg_surface_res)) return;
 
     // Feedback for content this commit replaces before it was shown is
     // discarded; this commit's waits for the next tick.
@@ -537,6 +583,8 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
 
     // The window geometry and size limits set since the last commit.
     if (d->xdg_surface_res) xdg_shell_apply_pending(d->xdg_surface_res);
+
+    if (detach && !d->snapshot.empty()) surface_unmap(d);
 
     // This commit's frame callbacks join any not yet fired by the tick.
     wl_list_insert_list(d->current.frame_callbacks.prev, &st.frame_callbacks);
@@ -723,12 +771,6 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
         if (d->state) session_surface_stack(d->state, d);
     }
 
-    // First content: the surface is now on the (single) output.
-    if (new_content && !d->entered && d->state) {
-        d->entered = true;
-        output_send_enter(d->state, res);
-    }
-
     // The input region (in image coordinates) may have changed with the
     // region itself, the crop, the scale or the size.  Sent before the
     // frame, so the viewer never shows new content with an old region.  (A
@@ -750,8 +792,8 @@ static void surface_apply(xwm_surface_data *d, xwm_surface_pending &st)
             session_broadcast_frame(d->state, d, &damage);
     }
     pixman_region32_fini(&damage);
-    // A popup's initial configure follows its initial commit.
-    if (d->xdg_surface_res) xdg_shell_surface_committed(d->xdg_surface_res);
+    // A remapping toplevel gets its configure on the next empty commit.
+    if (!detach && d->xdg_surface_res) xdg_shell_surface_committed(d->xdg_surface_res);
 
     // The 60Hz timer fires the callbacks; without it (early startup), now.
     if (!(d->state && d->state->frame_timer)) {
@@ -823,15 +865,29 @@ static void surface_apply_tree(xwm_surface_data *root, xwm_surface_pending &src)
     while (!todo.empty()) {
         auto [d, state] = todo.back();
         todo.pop_back();
-        surface_apply(d, *state);
+        const bool was_visible = d->announced;
+        if (state) surface_apply(d, *state);
+        // A newly visible parent also maps children with retained content.
+        // Apply any synchronized commit first, especially a cached detach.
+        if (d->subsurface && !d->announced && !d->snapshot.empty())
+            session_broadcast_frame(d->state, d, nullptr);
+        const bool mapped = !was_visible && d->announced;
+        if (mapped && !d->entered) {
+            d->entered = true;
+            output_set_entered(d->state, d->self, true);
+        }
         // Reversed, so siblings are applied in creation order
         auto &kids = d->child_subsurfaces;
         for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
             auto *sub   = *it;
             auto *child = sub->surface_res ? surface_data_from_resource(sub->surface_res) : nullptr;
-            if (!child || !child->has_cache) continue;
-            child->has_cache = false;
-            todo.emplace_back(child, &child->cached);
+            if (!child) continue;
+            if (state && child->has_cache) {
+                child->has_cache = false;
+                todo.emplace_back(child, &child->cached);
+            } else if (mapped) {
+                todo.emplace_back(child, nullptr);
+            }
         }
     }
 }

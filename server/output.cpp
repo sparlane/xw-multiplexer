@@ -69,12 +69,16 @@ bool output_update(struct xwm_state *state, const xwm_output_info &info)
     return true;
 }
 
-void output_send_enter(struct xwm_state *state, wl_resource *surface_res)
+void output_set_entered(xwm_state *state, wl_resource *surface_res, bool entered)
 {
     wl_client   *client = wl_resource_get_client(surface_res);
     wl_resource *res;
     wl_resource_for_each(res, &state->output_resources)
     {
-        if (wl_resource_get_client(res) == client) wl_surface_send_enter(surface_res, res);
+        if (wl_resource_get_client(res) != client) continue;
+        if (entered)
+            wl_surface_send_enter(surface_res, res);
+        else
+            wl_surface_send_leave(surface_res, res);
     }
 }

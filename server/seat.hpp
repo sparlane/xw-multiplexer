@@ -67,3 +67,5 @@ std::string seat_normalize_keymap(const char *text);
 // unchanged).  `keymap` must come from seat_normalize_keymap.
 void seat_set_keymap(struct xwm_state *state, const std::string &keymap, int32_t repeat_rate,
                      int32_t repeat_delay);
+
+void seat_surface_unmapped(struct xwm_state *state, struct wl_resource *surface, uint32_t id);

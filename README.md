@@ -35,6 +35,9 @@ Wayland apps ──▶ xw-server ── Unix socket ──▶ xw-view ──▶ 
 rectangles to viewers, using zstd compression when worthwhile. With no viewers it
 answers frame requests once a second by default (`XWM_IDLE_FRAME_INTERVAL_MS`).
 
+When an app unmaps a window, it disappears from all viewers, including viewers
+that connect later. Remapping the window shows its new content on each viewer.
+
 The first viewer is primary. Typing, clicking, scrolling or moving the pointer into
 a window can transfer control. The server releases held keys and buttons on each
 switch. Late key releases, modifier updates and pointer events for closed windows

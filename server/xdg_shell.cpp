@@ -122,6 +122,8 @@ struct xdg_surface_data {
     wl_resource *popup_res;    // if role is popup
     xwm_state   *state;
     bool         configured;
+    bool         remapping;
+    uint32_t     remap_serial;
     // set_window_geometry, applied by the next commit
     bool    geometry_pending = false;
     int32_t pending_gx = 0, pending_gy = 0, pending_gw = 0, pending_gh = 0;
@@ -185,7 +187,12 @@ static void toplevel_send_full_configure(xwm_state *state, xdg_toplevel_data *d,
     d->cfg_width     = width;
     d->cfg_height    = height;
     d->cfg_states    = states;
-    if (d->xdg_surface_res) xdg_surface_send_configure(d->xdg_surface_res, xwm_next_serial(state));
+    if (d->xdg_surface_res) {
+        const auto serial = xwm_next_serial(state);
+        auto      *sd     = (xdg_surface_data *)wl_resource_get_user_data(d->xdg_surface_res);
+        if (sd->remapping && !sd->remap_serial) sd->remap_serial = serial;
+        xdg_surface_send_configure(d->xdg_surface_res, serial);
+    }
 }
 
 static void toplevel_destroy(wl_client *, wl_resource *res) { wl_resource_destroy(res); }
@@ -350,7 +357,7 @@ void xdg_shell_handle_surface_configure(struct xwm_state *state, uint32_t surfac
     wl_resource *surface_res = find_surface_resource_by_id(state, surface_id);
     if (!surface_res) return;
     auto *surf_d = surface_data_from_resource(surface_res);
-    if (!surf_d || !surf_d->xdg_surface_res) return;
+    if (!surf_d || !surf_d->announced || !surf_d->xdg_surface_res) return;
     auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf_d->xdg_surface_res);
     if (!xdg_d || !xdg_d->toplevel_res) return;
     auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(xdg_d->toplevel_res);
@@ -742,6 +749,7 @@ static void xdg_surface_get_toplevel(wl_client *client, wl_resource *res, uint32
     tl_data->toplevel_res    = tl_res;
     tl_data->xdg_surface_res = res;
     d->toplevel_res          = tl_res;
+    d->remapping             = false;
 
     // Mark the underlying wl_surface as a toplevel
     if (d->surface_res) {
@@ -1039,10 +1047,46 @@ void xdg_shell_popup_done(struct xwm_state *state, uint32_t surface_id)
     popup_dismiss(popup_by_surface_id(state, surface_id));
 }
 
+void xdg_shell_surface_unmapped(xwm_surface_data *surf)
+{
+    auto *xs = (xdg_surface_data *)wl_resource_get_user_data(surf->xdg_surface_res);
+    if (!xs->toplevel_res) return;
+    toplevel_unparent_children(xs->state, surf);
+    surf->title.clear();
+    surf->app_id.clear();
+    surf->wgeom_x = surf->wgeom_y = surf->wgeom_w = surf->wgeom_h = 0;
+    surf->min_w = surf->min_h = surf->max_w = surf->max_h = 0;
+    // Keep the role and decoration resources, discard the old window state.
+    auto *td            = (xdg_toplevel_data *)wl_resource_get_user_data(xs->toplevel_res);
+    auto *decoration    = td->decoration;
+    *td                 = xdg_toplevel_data{};
+    td->toplevel_res    = xs->toplevel_res;
+    td->xdg_surface_res = surf->xdg_surface_res;
+    td->decoration      = decoration;
+    xs->configured      = false;
+    xs->remapping       = true;
+    xs->remap_serial    = 0;
+}
+
+bool xdg_shell_buffer_allowed(wl_resource *res)
+{
+    auto *xs = (xdg_surface_data *)wl_resource_get_user_data(res);
+    if (!xs->remapping) return true;
+    wl_resource_post_error(res, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER,
+                           "buffer before remap configure acknowledgement");
+    return false;
+}
+
 void xdg_shell_surface_committed(struct wl_resource *xdg_surface_res)
 {
     auto *xs = (xdg_surface_data *)wl_resource_get_user_data(xdg_surface_res);
-    if (!xs || !xs->popup_res) return;
+    if (!xs) return;
+    if (xs->toplevel_res && xs->remapping && !xs->configured) {
+        auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(xs->toplevel_res);
+        toplevel_send_full_configure(xs->state, td, 0, 0, {});
+        xs->configured = true;
+    }
+    if (!xs->popup_res) return;
     auto *pd = (xdg_popup_data *)wl_resource_get_user_data(xs->popup_res);
     // The initial commit: now the popup gets its first configure.
     if (pd && !pd->initial_done && !pd->place_token && !pd->dismissed)
@@ -1115,8 +1159,13 @@ static void xdg_surface_set_window_geometry(wl_client *, wl_resource *res, int32
                   << std::endl;
 }
 
-static void xdg_surface_ack_configure(wl_client *, wl_resource * /*res*/, uint32_t serial)
+static void xdg_surface_ack_configure(wl_client *, wl_resource *res, uint32_t serial)
 {
+    auto *xs = (xdg_surface_data *)wl_resource_get_user_data(res);
+    if (xs->remapping && xs->configured && (int32_t)(serial - xs->remap_serial) >= 0) {
+        xs->remapping = false;
+        if (xs->surface_res) seat_set_keyboard_focus(xs->state, xs->surface_res);
+    }
     XWM_LOG_DEBUG << "xdg_surface.ack_configure serial=" << serial << std::endl;
 }
 

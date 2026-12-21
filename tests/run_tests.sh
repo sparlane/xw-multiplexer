@@ -97,6 +97,8 @@ WAYLAND_DISPLAY=$sock ./tests/test_input_region "$vsock"
 check test_input_region $?
 WAYLAND_DISPLAY=$sock ./tests/test_subsurface "$vsock"
 check test_subsurface $?
+WAYLAND_DISPLAY=$sock ./tests/test_unmap "$vsock"
+check test_unmap $?
 ./tests/test_viewer_uid "$vsock"
 check test_viewer_uid $?
 WAYLAND_DISPLAY=$sock ./tests/test_hostile_client
