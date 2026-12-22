@@ -38,7 +38,9 @@ static void apply_primary_selections(xwm_session *sess)
         const auto                           &mimes = v ? v->sel_mimes[kind] : none;
         const auto                           &now =
             kind == XWM_SEL_PRIMARY ? state->incoming_primary_mimes : state->incoming_mimes;
-        if (mimes != now) set_incoming(state, kind, mimes);
+        // Different owners can supply different data in the same formats.
+        // Only two absent selections are interchangeable.
+        if (!mimes.empty() || !now.empty()) set_incoming(state, kind, mimes);
     }
 }
 

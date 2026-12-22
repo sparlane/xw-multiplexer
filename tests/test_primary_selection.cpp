@@ -23,7 +23,8 @@
  *     gets both when it gains focus, before wl_keyboard.enter (telling an
  *     app that is still starting up crashes GTK 4.18).  The app losing
  *     focus keeps what it had until it gets focus back.
- * 10. With no viewer left, apps are offered no selection.
+ * 10. Matching formats still need fresh offers on takeover and disconnect.
+ * 11. With no viewer left, apps are offered no selection.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_primary_selection <viewer-socket-path>
  */
@@ -187,6 +188,7 @@ static void settle(App *a)
 
 // --- clipboard (8) ---
 struct DataDev {
+    wl_data_offer           *offer = nullptr;
     std::vector<std::string> pending_mimes, mimes;
     int                      selections = 0;
 };
@@ -214,6 +216,7 @@ static void dd_selection(void *d, wl_data_device *, wl_data_offer *o)
 {
     auto *dd = (DataDev *)d;
     dd->selections++;
+    dd->offer = o;
     dd->mimes = o ? dd->pending_mimes : std::vector<std::string>{};
 }
 static const wl_data_device_listener dd_listener        = {dd_data_offer, dd_enter, dd_leave,
@@ -288,30 +291,37 @@ int main(int argc, char **argv)
         CHECK(!strcmp(payload<xwm_sel_reply>(m).mime, "TEXT"), "step 2: PSEL_DATA mime");
     }
 
-    auto receive = [&](uint64_t &id) {
+    auto fetch_selection = [&](Viewer &owner, DataDev *clipboard, uint64_t &id) {
         int fds[2];
-        if (!d1.offer || pipe(fds) < 0) return -1;
-        zwp_primary_selection_offer_v1_receive(d1.offer, "UTF8_STRING", fds[1]);
+        if ((clipboard ? !clipboard->offer : !d1.offer) || pipe(fds) < 0) return -1;
+        if (clipboard)
+            wl_data_offer_receive(clipboard->offer, "UTF8_STRING", fds[1]);
+        else
+            zwp_primary_selection_offer_v1_receive(d1.offer, "UTF8_STRING", fds[1]);
         close(fds[1]);
         wl_display_flush(a.dpy);
-        Msg fetch;
-        CHECK(viewer_wait_type(&v, &a, XWM_MSG_PSEL_FETCH, 2000, &fetch), "no PSEL_FETCH");
+        Msg  fetch;
+        auto type = clipboard ? XWM_MSG_SEL_FETCH : XWM_MSG_PSEL_FETCH;
+        CHECK(viewer_wait_type(&owner, &a, type, 2000, &fetch), "missing fetch 0x%x", type);
         auto req = payload<xwm_sel_request>(fetch);
         id       = req.request_id;
         CHECK(id && !strcmp(req.mime, "UTF8_STRING"), "missing ID or wrong MIME");
         return fds[0];
     };
-    auto answer = [&](uint64_t id, const std::string &bytes) {
+    auto send_reply = [&](Viewer &owner, bool clipboard, uint64_t id, const std::string &bytes) {
         xwm_sel_reply        hdr{"UTF8_STRING", (uint32_t)bytes.size(), id};
         std::vector<uint8_t> data(sizeof(hdr));
         memcpy(data.data(), &hdr, sizeof(hdr));
         data.insert(data.end(), bytes.begin(), bytes.end());
-        viewer_send(&v, XWM_MSG_PSEL_FETCHED, data.data(), (uint32_t)data.size());
+        viewer_send(&owner, clipboard ? XWM_MSG_SEL_FETCHED : XWM_MSG_PSEL_FETCHED, data.data(),
+                    (uint32_t)data.size());
     };
-    auto expect = [](int fd, const std::string &bytes) {
+    auto receive = [&](uint64_t &id) { return fetch_selection(v, nullptr, id); };
+    auto answer  = [&](uint64_t id, const std::string &bytes) { send_reply(v, false, id, bytes); };
+    auto expect  = [](int fd, const std::string &bytes) {
         std::string got;
         CHECK(fd >= 0 && read_all(fd, &got, 2000) && got == bytes,
-              "expected '%s' then EOF, got '%s'", bytes.c_str(), got.c_str());
+               "expected '%s' then EOF, got '%s'", bytes.c_str(), got.c_str());
         if (fd >= 0) close(fd);
     };
 
@@ -559,13 +569,76 @@ int main(int argc, char **argv)
         pmgr = amgr;
     }
 
-    // 10. With no viewer left there's no real selection
+    // 10. Two viewers with identical formats but different contents.
+    {
+        DataDev dd;
+        auto   *device = wl_data_device_manager_get_data_device(a.ddm, a.seat);
+        wl_data_device_add_listener(device, &dd_listener, &dd);
+        auto list = mime_list({"text/plain", "UTF8_STRING"});
+        viewer_send(&v, XWM_MSG_SEL_INCOMING, list.data(), (uint32_t)list.size());
+        settle(&a);
+        Viewer other;
+        CHECK(viewer_connect(&other, argv[1]), "second viewer");
+        for (auto type : {XWM_MSG_SEL_INCOMING, XWM_MSG_PSEL_INCOMING})
+            viewer_send(&other, type, list.data(), (uint32_t)list.size());
+
+        auto handoff = [&](Viewer &from, Viewer &to, const std::string &text, auto change_owner) {
+            uint64_t id      = 0;
+            int      clip    = fetch_selection(from, &dd, id);
+            int      primary = fetch_selection(from, nullptr, id);
+            int      clips = dd.selections, primaries = d1.selections;
+            change_owner();
+            expect(clip, "");
+            expect(primary, "");
+            settle(&a);
+            CHECK(dd.offer && dd.selections == clips + 1, "%s: clipboard offer count",
+                  text.c_str());
+            CHECK(d1.offer && d1.selections == primaries + 1, "%s: primary offer count",
+                  text.c_str());
+
+            clips     = dd.selections;
+            primaries = d1.selections;
+            xwm_viewer_features features{};
+            viewer_send(&to, XWM_MSG_VIEWER_FEATURES, &features, sizeof(features));
+            clip = fetch_selection(to, &dd, id);
+            send_reply(to, true, id, text + " clipboard");
+            expect(clip, text + " clipboard");
+            primary = fetch_selection(to, nullptr, id);
+            send_reply(to, false, id, text + " primary");
+            expect(primary, text + " primary");
+            settle(&a);
+            CHECK(dd.selections == clips && d1.selections == primaries,
+                  "%s: unexpected offers after feature update", text.c_str());
+        };
+        auto take_control = [&](Viewer &target) {
+            xwm_input_key key{};
+            key.surface_id = a_sid;
+            key.key        = KEY_A;
+            key.state      = WL_KEYBOARD_KEY_STATE_PRESSED;
+            viewer_send(&target, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+            key.state = WL_KEYBOARD_KEY_STATE_RELEASED;
+            viewer_send(&target, XWM_MSG_INPUT_KEY, &key, sizeof(key));
+        };
+        handoff(v, other, "second", [&] { take_control(other); });
+        handoff(other, v, "first", [&] { viewer_close(&other); });
+
+        Viewer empty;
+        CHECK(viewer_connect(&empty, argv[1]), "empty viewer");
+        take_control(empty);
+        settle(&a);
+        CHECK(!dd.offer && !d1.offer, "empty viewer did not clear both selections");
+        viewer_close(&empty);
+        settle(&a);
+        wl_data_device_release(device);
+    }
+
+    // 11. With no viewer left there's no real selection
     uint64_t last_id = 0;
     int      last    = receive(last_id);
     viewer_close(&v);
     expect(last, "");
     settle(&a);
-    CHECK(!d1.offer, "step 10: selection still offered with no viewer");
+    CHECK(!d1.offer, "step 11: selection still offered with no viewer");
 
     app_close(&a);
     if (failures) return 1;
