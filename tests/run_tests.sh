@@ -175,22 +175,29 @@ check test_positioner $?
 if [ -n "$viewer" ]; then
     if [ -n "$real_display" ]; then
         vlog=$XDG_RUNTIME_DIR/xwm-$label-$$.viewer.log
-        XWM_LOG=debug WAYLAND_DISPLAY=$real_display "$viewer" --server "$vsock" >"$vlog" 2>&1 &
+        # Use the same software renderer as test_configure on headless Weston.
+        GSK_RENDERER=cairo GTK_A11Y=none XWM_LOG=debug WAYLAND_DISPLAY=$real_display \
+            "$viewer" --server "$vsock" >"$vlog" 2>&1 &
         xvpid=$!
-        # Attached once it has handled HELLO (its main loop is running).
+        # GTK startup under sanitizers can take more than ten seconds on CI.
+        # The short-lived client must not exit before the viewer handles HELLO.
         i=0
         while ! grep -q "connected to session" "$vlog" && kill -0 $xvpid 2>/dev/null &&
-            [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+            [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
         if kill -0 $xvpid 2>/dev/null; then
-            grep -q "connected to session" "$vlog" || check xw-view-attach 1
-            WAYLAND_DISPLAY=$sock ./tests/test_client >/dev/null 2>&1
-            check xw-view/test_client $?
-            # The app's window reached the viewer.
-            i=0
-            while ! grep -q "new surface id=" "$vlog" && [ $i -lt 50 ]; do
-                sleep 0.1; i=$((i + 1))
-            done
-            grep -q "new surface id=" "$vlog" || check xw-view-surface 1
+            if grep -q "connected to session" "$vlog"; then
+                WAYLAND_DISPLAY=$sock ./tests/test_client >/dev/null 2>&1
+                check xw-view/test_client $?
+                # The app's window reached the viewer.
+                i=0
+                while ! grep -q "new surface id=" "$vlog" && [ $i -lt 50 ]; do
+                    sleep 0.1; i=$((i + 1))
+                done
+                grep -q "new surface id=" "$vlog" || check xw-view-surface 1
+            else
+                echo "$label: timed out waiting for xw-view to attach"
+                check xw-view-attach 1
+            fi
             kill -TERM $xvpid 2>/dev/null
             wait $xvpid; check xw-view $?
         else
