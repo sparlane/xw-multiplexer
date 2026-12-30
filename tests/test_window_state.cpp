@@ -32,6 +32,10 @@
  *     the toplevel or its descendant is invalid_parent.
  *  8. show_window_menu with a press serial sends the primary viewer
  *     SURFACE_WINDOW_MENU (x, y as given); with another serial, nothing.
+ *  9. SURFACE_CLOSE from a viewer, the primary or not, is one
+ *     xdg_toplevel.close for that toplevel's app; the window stays until the
+ *     app destroys it.  One for an unknown surface, cut short, or from a viewer
+ *     at 27 does nothing.
  *
  * Usage: WAYLAND_DISPLAY=<sock> test_window_state <viewer-socket-path>
  */
@@ -43,6 +47,7 @@ struct TlState {
     bool                  caps_before_configure = false;
     std::vector<uint32_t> caps;
     int                   configures = 0;
+    int                   closes     = 0;
     int32_t               w = -1, h = -1;
     std::vector<uint32_t> states;
 };
@@ -56,7 +61,7 @@ static void tl_configure(void *data, xdg_toplevel *, int32_t w, int32_t h, wl_ar
     const auto *p = (const uint32_t *)states->data;
     for (size_t i = 0; i < states->size / sizeof(uint32_t); ++i) s->states.push_back(p[i]);
 }
-static void tl_close(void *, xdg_toplevel *) {}
+static void tl_close(void *data, xdg_toplevel *) { ((TlState *)data)->closes++; }
 static void tl_bounds(void *, xdg_toplevel *, int32_t, int32_t) {}
 static void tl_caps(void *data, xdg_toplevel *, wl_array *caps)
 {
@@ -145,6 +150,13 @@ static bool wait_for(Viewer *v, App *a, uint32_t type, uint32_t id, int ms = 200
             return m.type == type && m.data.size() >= 4 && payload<uint32_t>(m) == id;
         },
         ms);
+}
+
+// Run the app until it has been asked to close n times.
+static bool wait_closes(Viewer *v, App *a, const TlState &s, int n)
+{
+    for (const long end = now_ms() + 5000; s.closes < n && now_ms() < end;) pump(a, v, 20);
+    return s.closes == n;
 }
 
 static uint32_t wait_new(Viewer *v, App *a)
@@ -412,6 +424,53 @@ int main(int argc, char **argv)
         CHECK(app_protocol_error(&e, &xdg_toplevel_interface, XDG_TOPLEVEL_ERROR_INVALID_PARENT),
               "7: a loop isn't invalid_parent");
         app_close(&e);
+    }
+
+    // 9. Closing: the app is asked, and decides
+    {
+        Toplevel other;
+        TlState  os;
+        CHECK(make_toplevel(&a, &other, &os), "9: toplevel");
+        draw(&a, &other, 32, 32);
+        const uint32_t oid = wait_new(&v, &a);
+        CHECK(oid != 0, "9: no SURFACE_NEW");
+        Viewer second; // not the primary
+        CHECK(viewer_connect(&second, argv[1]), "9: second viewer connect");
+        // The first two do nothing.  The server handles a viewer's messages in
+        // order, so the third arriving says they have been.
+        xwm_surface_close c{oid};
+        viewer_send(&v, XWM_MSG_SURFACE_CLOSE, &c, sizeof(c) - 1);
+        c.surface_id = 0x7fffffff;
+        viewer_send(&v, XWM_MSG_SURFACE_CLOSE, &c, sizeof(c));
+        c.surface_id = oid;
+        viewer_send(&v, XWM_MSG_SURFACE_CLOSE, &c, sizeof(c));
+        CHECK(wait_closes(&v, &a, os, 1), "9: primary: %d close(s)", os.closes);
+        viewer_send(&second, XWM_MSG_SURFACE_CLOSE, &c, sizeof(c));
+        CHECK(wait_closes(&v, &a, os, 2), "9: second viewer: %d close(s), want 2", os.closes);
+
+        // A viewer at 27 doesn't have the message.  The answer to its next one
+        // says that the server is past it.
+        Viewer older;
+        CHECK(viewer_connect(&older, argv[1], 27), "9: viewer at 27 connect");
+        viewer_send(&older, XWM_MSG_SURFACE_CLOSE, &c, sizeof(c));
+        xwm_sel_request req{};
+        req.request_id = 1;
+        snprintf(req.mime, sizeof(req.mime), "text/plain");
+        viewer_send(&older, XWM_MSG_SEL_REQ, &req, sizeof(req));
+        CHECK(viewer_wait_type(&older, &a, XWM_MSG_SEL_DATA, 5000), "9: no SEL_DATA");
+        wl_display_roundtrip(a.dpy);
+        CHECK(os.closes == 2 && s.closes == 0,
+              "9: %d close(s), and %d for the other window, want 2 and 0", os.closes, s.closes);
+        viewer_close(&older);
+
+        // It ignored them, so its window is still there
+        draw(&a, &other, 40, 30);
+        CHECK(wait_for(&v, &a, XWM_MSG_FRAME, oid), "9: no FRAME after the app ignored a close");
+        destroy_toplevel(&other);
+        wl_display_flush(a.dpy);
+        CHECK(wait_for(&v, &a, XWM_MSG_SURFACE_DEL, oid), "9: no SURFACE_DEL");
+        viewer_close(&second);
+        pump(&a, &v, 50);
     }
 
     // 8. The window menu, after a press

@@ -16,6 +16,8 @@ bool xdg_shell_client_responsive(struct xwm_state *state, struct wl_client *clie
 void xdg_shell_handle_surface_configure(struct xwm_state *state, uint32_t surface_id,
                                         uint32_t width, uint32_t height,
                                         const std::vector<uint32_t> &states);
+// A viewer's user asked to close a toplevel: pass it on to the app.
+void xdg_shell_close(struct xwm_state *state, uint32_t surface_id);
 // Send popup_done to the grabbed popup if clicked_surface_id is outside it
 // The output changed: send each configured toplevel new bounds (and its last
 // configure again).

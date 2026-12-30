@@ -43,6 +43,7 @@ enum xwm_msg_type : uint32_t {
     XWM_MSG_POPUP_DONE           = 0x34, // viewer→server: the real compositor dismissed a popup
     XWM_MSG_RUN                  = 0x35, // viewer→server: start a program in the session
     XWM_MSG_VIEWER_FEATURES      = 0x36, // viewer→server: what its real compositor can do (v22)
+    XWM_MSG_SURFACE_CLOSE        = 0x37, // viewer→server: ask an app to close a toplevel (v28)
     XWM_MSG_RUN_RESULT           = 0x1A, // server→viewer: answer to XWM_MSG_RUN
     XWM_MSG_SURFACE_RESPONSIVE   = 0x40, // server→viewer: the app (not) answering pings
     XWM_MSG_CURSOR_SHAPE         = 0x41, // server→viewer: a named cursor shape (v13)
@@ -157,7 +158,8 @@ static constexpr uint32_t XWM_FRAME_BAND          = 1u << 31u;
 //      XWM_POPUP_PLACE_PARENT_CONFIGURE (set_parent_size/_configure)
 //  26: SEL, PSEL and DND requests and data replies carry request IDs.
 //  27: FRAME can replace a surface in consecutive full-width bands.
-static constexpr uint32_t XWM_PROTOCOL_VERSION     = 27;
+//  28: SURFACE_CLOSE (a viewer asks an app to close a toplevel)
+static constexpr uint32_t XWM_PROTOCOL_VERSION     = 28;
 static constexpr uint32_t XWM_PROTOCOL_MIN_VERSION = 10;
 
 // The version two sides use: the lower newest version, or 0 if they share
@@ -458,6 +460,17 @@ struct __attribute__((packed)) xwm_surface_configure {
     uint32_t state;
 };
 static inline uint32_t xwm_configure_state_bit(uint32_t s) { return s < 32 ? 1u << s : 0; }
+
+// ---------------------------------------------------------------------------
+// XWM_MSG_SURFACE_CLOSE payload (v28): the user asked to close toplevel
+// `surface_id`; the server sends its app xdg_toplevel.close.  The app decides
+// what to do: SURFACE_DEL follows if the window goes, nothing if it doesn't
+// (it may ask about unsaved work first).  Any attached viewer may send it,
+// not only the primary.  An older server skips it.
+// ---------------------------------------------------------------------------
+struct __attribute__((packed)) xwm_surface_close {
+    uint32_t surface_id;
+};
 
 // ---------------------------------------------------------------------------
 // Dirty rect (used inside XWM_MSG_FRAME)

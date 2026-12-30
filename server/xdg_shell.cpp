@@ -350,16 +350,29 @@ static uint32_t toplevel_state_since(uint32_t s)
     }
 }
 
+// The xdg_surface of a toplevel that viewers know, or nullptr.
+static xdg_surface_data *announced_toplevel(xwm_state *state, uint32_t surface_id)
+{
+    wl_resource *surface_res = find_surface_resource_by_id(state, surface_id);
+    if (!surface_res) return nullptr;
+    auto *surf_d = surface_data_from_resource(surface_res);
+    if (!surf_d || !surf_d->announced || !surf_d->xdg_surface_res) return nullptr;
+    auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf_d->xdg_surface_res);
+    return xdg_d && xdg_d->toplevel_res ? xdg_d : nullptr;
+}
+
+void xdg_shell_close(struct xwm_state *state, uint32_t surface_id)
+{
+    if (auto *xdg_d = announced_toplevel(state, surface_id))
+        xdg_toplevel_send_close(xdg_d->toplevel_res);
+}
+
 void xdg_shell_handle_surface_configure(struct xwm_state *state, uint32_t surface_id,
                                         uint32_t width, uint32_t height,
                                         const std::vector<uint32_t> &states)
 {
-    wl_resource *surface_res = find_surface_resource_by_id(state, surface_id);
-    if (!surface_res) return;
-    auto *surf_d = surface_data_from_resource(surface_res);
-    if (!surf_d || !surf_d->announced || !surf_d->xdg_surface_res) return;
-    auto *xdg_d = (xdg_surface_data *)wl_resource_get_user_data(surf_d->xdg_surface_res);
-    if (!xdg_d || !xdg_d->toplevel_res) return;
+    auto *xdg_d = announced_toplevel(state, surface_id);
+    if (!xdg_d) return;
     auto *td = (xdg_toplevel_data *)wl_resource_get_user_data(xdg_d->toplevel_res);
     if (!td) return;
     // Only states the app's xdg_toplevel version has, each once.

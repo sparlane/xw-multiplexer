@@ -787,6 +787,12 @@ static void handle_viewer_message(viewer_conn *v, const xwm_msg_header &hdr, con
         if (primary && read_payload(data, size, &c)) handle_surface_configure(state, v, &c);
         break;
     }
+    // Any viewer's user may ask an app to close its window.
+    case XWM_MSG_SURFACE_CLOSE: {
+        xwm_surface_close c;
+        if (v->version >= 28 && read_payload(data, size, &c)) xdg_shell_close(state, c.surface_id);
+        break;
+    }
     case XWM_MSG_SEL_REQ:
         on_source_req(v, data, size, XWM_SOURCE_SELECTION);
         break;
